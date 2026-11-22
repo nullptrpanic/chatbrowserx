@@ -154,3 +154,42 @@ extensionTest(
     ).resolves.toEqual({ connected: true });
   },
 );
+
+extensionTest(
+  'keeps the composer tools on one row as the panel narrows',
+  async ({ extensionSession: { sidePanelPage: panel } }) => {
+    await sendExtensionMessage(panel, {
+      version: 1,
+      requestId: 'composer_layout_language',
+      type: 'settings.save',
+      payload: { language: 'en', reasoningEffort: 'low', systemPrompt: '' },
+    });
+    const toolbar = panel.locator('.composer-toolbar');
+    const buttons = toolbar.locator('button');
+    const toolNames = ['Images', 'Screenshot', 'Translate region'];
+    for (const width of [380, 320, 560]) {
+      await panel.setViewportSize({ width, height: 700 });
+      const visibleLabels = width === 560 ? toolNames : ['', '', ''];
+      await expect(buttons).toHaveText([...visibleLabels, 'Send'], { useInnerText: true });
+      for (const name of toolNames) {
+        const tool = toolbar.getByRole('button', { name, exact: true });
+        await expect(tool.locator('svg').first()).toBeVisible();
+      }
+      const boxes = await buttons.evaluateAll((elements) =>
+        elements.map((element) => {
+          const { top, left, right } = element.getBoundingClientRect();
+          return { top, left, right };
+        }),
+      );
+      for (const [index, box] of boxes.entries()) {
+        expect(box.top).toBe(boxes[0]?.top);
+        expect(box.left).toBeGreaterThanOrEqual(boxes[index - 1]?.right ?? 0);
+        expect(box.right).toBeLessThanOrEqual(width);
+      }
+    }
+    await panel.setViewportSize({ width: 320, height: 700 });
+    await toolbar.getByRole('button', { name: 'Screenshot', exact: true }).click();
+    await expect(toolbar.getByRole('menuitem', { name: 'Select region' })).toBeInViewport();
+    await expect(toolbar.getByRole('menuitem', { name: 'Current viewport' })).toBeInViewport();
+  },
+);

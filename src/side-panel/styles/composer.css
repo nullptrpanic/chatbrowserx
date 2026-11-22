@@ -109,6 +109,21 @@
   margin-top: 7px;
 }
 
+.composer-tools {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: inherit;
+  container: composer-tools / inline-size;
+}
+
+@container composer-tools (max-width: 22rem) {
+  .composer-tool-label {
+    display: none;
+  }
+}
+
 .composer-tool,
 .composer-stop-action,
 .primary-action {
@@ -122,6 +137,7 @@
   cursor: pointer;
   font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .composer-tool {
@@ -150,9 +166,9 @@
 }
 .composer-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 5px;
-  margin-left: auto;
 }
 
 .composer-stop-action {

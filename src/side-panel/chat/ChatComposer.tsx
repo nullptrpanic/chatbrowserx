@@ -208,63 +208,73 @@ export function ChatComposer({
             void draft.addFiles(files, 'file');
           }}
         />
-        <button
-          type="button"
-          className="composer-tool"
-          disabled={busy || inputLocked}
-          onClick={() => fileInput.current?.click()}
-        >
-          <ImagePlus size={16} /> {t('image')}
-        </button>
-        <div className="screenshot-control">
+        <div className="composer-tools">
           <button
             type="button"
             className="composer-tool"
             disabled={busy || inputLocked}
-            aria-expanded={screenshotMenu}
-            onClick={() => setScreenshotMenu((value) => !value)}
+            aria-label={t('image')}
+            title={t('addImage')}
+            onClick={() => fileInput.current?.click()}
           >
-            <Camera size={16} /> {t('screenshot')} <ChevronDown size={13} />
+            <ImagePlus size={16} />
+            <span className="composer-tool-label">{t('image')}</span>
           </button>
-          {screenshotMenu && !inputLocked ? (
-            <div className="screenshot-menu" role="menu">
-              <button type="button" role="menuitem" onClick={() => void capture('region')}>
-                {t('regionScreenshot')}
-              </button>
-              <button type="button" role="menuitem" onClick={() => void capture('viewport')}>
-                {t('viewportScreenshot')}
-              </button>
-            </div>
-          ) : null}
+          <div className="screenshot-control">
+            <button
+              type="button"
+              className="composer-tool"
+              disabled={busy || inputLocked}
+              aria-label={t('screenshot')}
+              title={t('screenshot')}
+              aria-expanded={screenshotMenu}
+              onClick={() => setScreenshotMenu((value) => !value)}
+            >
+              <Camera size={16} />
+              <span className="composer-tool-label">{t('screenshot')}</span>
+              <ChevronDown size={13} />
+            </button>
+            {screenshotMenu && !inputLocked ? (
+              <div className="screenshot-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => void capture('region')}>
+                  {t('regionScreenshot')}
+                </button>
+                <button type="button" role="menuitem" onClick={() => void capture('viewport')}>
+                  {t('viewportScreenshot')}
+                </button>
+              </div>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="composer-tool"
+            disabled={busy}
+            aria-pressed={regionTranslationActive}
+            aria-label={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
+            title={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
+            onClick={() => {
+              if (!hasToken && !regionTranslationActive) {
+                onOpenSettings();
+                return;
+              }
+              setBusy(true);
+              setError(null);
+              void client
+                .toggleRegionTranslation()
+                .catch((error: unknown) =>
+                  setError(
+                    error instanceof Error && error.message === 'INVALID_MESSAGE'
+                      ? 'translationReloadRequired'
+                      : 'translationError',
+                  ),
+                )
+                .finally(() => setBusy(false));
+            }}
+          >
+            <Languages size={16} />
+            <span className="composer-tool-label">{t('regionTranslation')}</span>
+          </button>
         </div>
-        <button
-          type="button"
-          className="composer-tool"
-          disabled={busy}
-          aria-pressed={regionTranslationActive}
-          aria-label={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
-          title={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
-          onClick={() => {
-            if (!hasToken && !regionTranslationActive) {
-              onOpenSettings();
-              return;
-            }
-            setBusy(true);
-            setError(null);
-            void client
-              .toggleRegionTranslation()
-              .catch((error: unknown) =>
-                setError(
-                  error instanceof Error && error.message === 'INVALID_MESSAGE'
-                    ? 'translationReloadRequired'
-                    : 'translationError',
-                ),
-              )
-              .finally(() => setBusy(false));
-          }}
-        >
-          <Languages size={16} /> {t('regionTranslation')}
-        </button>
         <div className="composer-actions">
           {running ? (
             <button
