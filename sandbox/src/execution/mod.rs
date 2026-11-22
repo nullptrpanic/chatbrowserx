@@ -133,6 +133,26 @@ impl ExecutionService {
         self.audit.execution_by_request_id(request_id)
     }
 
+    pub(crate) async fn list_skills(&self) -> anyhow::Result<crate::skills::SkillCatalog> {
+        use anyhow::{Context, ensure};
+        use futures_util::TryFutureExt;
+        // 60 KB of metadata plus JSON escaping and entry keys.
+        const MAX_JSON_BYTES: usize = 512 * 1024;
+        timeout(self.timeout, async {
+            let mut worker = self.runtime.spawn_skill_scan().await?;
+            let stdout = worker
+                .take_stdout()
+                .context("missing Skill scanner output")?;
+            let mut output = BoundedOutput::default();
+            let read =
+                read_bounded(stdout, MAX_JSON_BYTES, &mut output).map_err(anyhow::Error::from);
+            let (exit, ()) = tokio::try_join!(worker.wait(), read)?;
+            ensure!(exit.code == 0, "sandbox Skill scanner failed");
+            Ok(serde_json::from_slice(&output.bytes)?)
+        })
+        .await?
+    }
+
     pub(crate) async fn execute_once(
         &self,
         command: ShellCommand,

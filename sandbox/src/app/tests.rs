@@ -13,6 +13,16 @@ const EXPIRED_AUTHORIZATION: &str = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
 const LEGACY_AUTHORIZATION_WITHOUT_EXPIRATION: &str = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LXBsdWdpbiIsImlhdCI6MTcyNDMyODAwMH0.gzXZPhR9NajLbPblME61DooewJjRB5CLrtBjtu1PgAw";
 
 #[tokio::test]
+async fn requires_authentication_to_list_skills() {
+    let app = router(TEST_SECRET.to_owned(), Duration::from_secs(1));
+    let response = app
+        .oneshot(Request::get("/skills").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn returns_the_authenticated_console_url() {
     let app = router(TEST_SECRET.to_string(), Duration::from_secs(1));
     let request = Request::get("/console")

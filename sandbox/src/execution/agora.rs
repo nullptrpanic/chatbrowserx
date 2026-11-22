@@ -83,6 +83,17 @@ fn filesystem_config(
 
 #[async_trait]
 impl ShellRuntime for AgoraRuntime {
+    async fn spawn_skill_scan(&self) -> Result<Box<dyn RunningCommand>> {
+        let command = SandboxCommand::new(std::env::current_exe()?)
+            .arg("scan-skills")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let sandbox = Sandbox::new(self.config.clone(), |_: Event| async { Decision::Allow });
+        let child = sandbox.spawn(command).await?;
+        Ok(Box::new(AgoraCommand { child }))
+    }
+
     async fn spawn(
         &self,
         request: ShellCommand,

@@ -38,6 +38,8 @@ pub(crate) struct RuntimeExit {
 
 #[async_trait]
 pub(crate) trait ShellRuntime: Send + Sync {
+    async fn spawn_skill_scan(&self) -> anyhow::Result<Box<dyn RunningCommand>>;
+
     async fn spawn(
         &self,
         command: ShellCommand,

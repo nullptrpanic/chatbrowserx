@@ -8,6 +8,20 @@ pub(crate) struct DirectRuntime;
 
 #[async_trait]
 impl ShellRuntime for DirectRuntime {
+    async fn spawn_skill_scan(&self) -> Result<Box<dyn RunningCommand>> {
+        let child = Command::new(std::env::current_exe()?)
+            .arg("scan-skills")
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Box::new(DirectCommand {
+            pid: child.id(),
+            child,
+        }))
+    }
+
     async fn spawn(
         &self,
         request: ShellCommand,

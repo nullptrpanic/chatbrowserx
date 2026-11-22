@@ -82,6 +82,7 @@ pub(crate) fn router_with_service(
         .route("/exec", post(run_exec))
         .route("/exec/{execution_id}", get(get_exec))
         .route("/console", get(get_console))
+        .route("/skills", get(get_skills))
         .route("/credentials/read", post(credentials::read_credential))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(AppState {
@@ -224,6 +225,22 @@ async fn get_exec(
             StatusCode::INTERNAL_SERVER_ERROR,
             "execution receipt unavailable",
         ),
+    }
+}
+
+async fn get_skills(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_authorized(&headers, &state.secret) {
+        return error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let Ok(_permit) = state.commands.try_acquire() else {
+        return error(StatusCode::TOO_MANY_REQUESTS, "command capacity is full");
+    };
+    match state.executor.list_skills().await {
+        Ok(catalog) => ([(header::CACHE_CONTROL, "no-store")], Json(catalog)).into_response(),
+        Err(cause) => {
+            crate::logger::error!("failed to list sandbox Skills: {cause:#}");
+            error(StatusCode::SERVICE_UNAVAILABLE, "Skill catalog unavailable")
+        }
     }
 }
 

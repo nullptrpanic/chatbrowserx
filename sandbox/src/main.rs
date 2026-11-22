@@ -4,6 +4,7 @@ mod auth;
 mod config;
 mod execution;
 pub mod logger;
+mod skills;
 mod web;
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +22,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
+    // Run the native scanner in the filesystem view of the selected runtime.
+    #[command(hide = true)]
+    ScanSkills,
     Daemon {
         #[arg(short = 'c', long)]
         config: PathBuf,
@@ -41,14 +45,13 @@ enum Command {
     },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    run(Arguments::parse()).await
-}
-
-async fn run(arguments: Arguments) -> Result<()> {
-    match arguments.command {
-        Command::Daemon { config } => run_sandbox(&config).await,
+fn main() -> Result<()> {
+    match Arguments::parse().command {
+        Command::ScanSkills => {
+            serde_json::to_writer(std::io::stdout().lock(), &skills::list()?)?;
+            Ok(())
+        }
+        Command::Daemon { config } => run_sandbox(&config),
         Command::Key {
             config,
             plugin_identifier,
@@ -57,6 +60,7 @@ async fn run(arguments: Arguments) -> Result<()> {
     }
 }
 
+#[tokio::main]
 async fn run_sandbox(config_path: &Path) -> Result<()> {
     let config = config::Config::load(config_path)?;
     logger::init(open_log(config.log_file())?, logger::LevelFilter::Info)?;

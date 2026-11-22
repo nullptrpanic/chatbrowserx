@@ -133,6 +133,10 @@ async fn deadline_includes_runtime_startup() {
     struct SlowRuntime;
     #[async_trait::async_trait]
     impl super::ShellRuntime for SlowRuntime {
+        async fn spawn_skill_scan(&self) -> anyhow::Result<Box<dyn super::RunningCommand>> {
+            unreachable!()
+        }
+
         async fn spawn(
             &self,
             _command: ShellCommand,

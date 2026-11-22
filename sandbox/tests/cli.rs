@@ -1,8 +1,11 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -117,6 +120,57 @@ fn serves_exec_and_writes_json_logs() {
     assert!(log.contains(r#""message":"bash command completed""#));
     assert!(log.contains(r#""code":0"#));
     assert!(!log.contains(token));
+}
+
+#[test]
+fn lists_skills_from_the_other_root_when_one_is_unreadable() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let set_mode = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let binary = env!("CARGO_BIN_EXE_chatbrowserx-sandbox");
+    let mut scanner = Command::new(binary);
+    if unsafe { libc::geteuid() } == 0 {
+        // Root bypasses mode bits. Run an accessible copy under an unprivileged UID.
+        let copy = home.path().join("scanner");
+        fs::copy(binary, &copy).unwrap();
+        set_mode(&copy, 0o755);
+        set_mode(home.path(), 0o711);
+        scanner = Command::new(copy);
+        scanner.gid(65534).uid(65534);
+    }
+    scanner.arg("scan-skills").env("HOME", home.path());
+
+    let roots = [".codex", ".agents"].map(|name| home.path().join(name).join("skills"));
+    for root in &roots {
+        let skill = root.join("pdf");
+        fs::create_dir_all(&skill).unwrap();
+        for directory in [root.parent().unwrap(), root, &skill] {
+            set_mode(directory, 0o755);
+        }
+        let path = skill.join("SKILL.md");
+        fs::write(&path, "---\nname: pdf\ndescription: Read PDF files.\n---\n").unwrap();
+        set_mode(&path, 0o644);
+    }
+    for (blocked, readable) in [(&roots[0], &roots[1]), (&roots[1], &roots[0])] {
+        set_mode(blocked, 0o000);
+        let output = scanner.output();
+        set_mode(blocked, 0o755);
+        let output = output.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let catalog: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            catalog,
+            serde_json::json!({
+                "entries": [{"name": "pdf", "description": "Read PDF files.", "path": readable.join("pdf/SKILL.md")}],
+                "truncated": true
+            })
+        );
+    }
 }
 
 #[test]
