@@ -23,6 +23,35 @@ function createClient(
   );
 }
 
+describe('SandboxClient Skill catalog', () => {
+  const catalog = {
+    entries: [
+      { name: 'pdf', description: '读取 PDF。', path: '/home/demo/.agents/skills/pdf/SKILL.md' },
+    ],
+    truncated: false,
+  };
+
+  it('gets the authenticated catalog in a single GET', async () => {
+    const fetch = vi.fn<SandboxFetchPort>(async () => jsonResponse(catalog));
+    await expect(createClient(fetch).listSkills(SIGNAL)).resolves.toEqual(catalog);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      'https://sandbox.example.com/root/skills',
+      expect.objectContaining({
+        method: 'GET',
+        signal: SIGNAL,
+        cache: 'no-store',
+        headers: expect.objectContaining({ Authorization: 'Bearer sandbox-token' }),
+      }),
+    );
+  });
+
+  it('rejects an incomplete catalog', async () => {
+    await expect(
+      createClient(async () => jsonResponse({ entries: [] })).listSkills(SIGNAL),
+    ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  });
+});
+
 describe('SandboxClient configuration', () => {
   it('uses the private credential endpoint rather than auditable exec and exposes only the access token', async () => {
     const fetch = vi.fn<SandboxFetchPort>(async () =>

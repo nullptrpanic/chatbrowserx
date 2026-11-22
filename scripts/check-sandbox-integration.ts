@@ -75,7 +75,7 @@ async function stopProcess(child: ChildProcess | null): Promise<void> {
   }
 }
 
-async function checkSandbox(): Promise<void> {
+async function checkSandbox(mode: 'direct' | 'agora'): Promise<void> {
   currentStage = 'create fixture';
   const temporaryHome = await mkdtemp(join(tmpdir(), 'chatbrowserx-sandbox-check-'));
   let sandbox: ChildProcess | null = null;
@@ -107,12 +107,18 @@ async function checkSandbox(): Promise<void> {
         secret: randomBytes(32).toString('hex'),
         log_file: join(temporaryHome, 'sandbox.log'),
         timeout_seconds: 10,
+        ...(mode === 'agora' && {
+          sandbox: {
+            workspace: join(temporaryHome, 'workspace'),
+            log_file: 'audit.jsonl',
+            filesystem: {},
+            tls: 'off',
+          },
+        }),
       }),
       { mode: 0o600 },
     );
 
-    currentStage = 'build sandbox';
-    await execFileAsync('cargo', ['build', '--quiet', '--manifest-path', sandboxManifest]);
     currentStage = 'issue token';
     const issued = await execFileAsync(sandboxBinary, [
       'key',
@@ -146,12 +152,17 @@ async function checkSandbox(): Promise<void> {
     const client = new SandboxClient(settings, {
       getSandboxToken: async () => token,
     });
-    let requestCount = 0;
+    let catalogRequests = 0;
+    let execRequests = 0;
     const countedClient: SandboxClientPort = {
       isConfigured: () => client.isConfigured(),
       configurationKey: () => client.configurationKey(),
+      listSkills: (signal) => {
+        catalogRequests += 1;
+        return client.listSkills(signal);
+      },
       execute: (request, signal) => {
-        requestCount += 1;
+        execRequests += 1;
         return client.execute(request, signal);
       },
       getExecution: (executionId, signal) => client.getExecution(executionId, signal),
@@ -165,25 +176,58 @@ async function checkSandbox(): Promise<void> {
     services.bind(sandboxService, createSandboxToolService(executor));
     const runtime = bindToolRuntime(toolCatalog.seal(), services);
 
+    const privatePath = join(temporaryHome, '.agents', 'skills', 'private-skill', 'SKILL.md');
+    const privateBody =
+      '---\nname: private-skill\ndescription: >-\n  Only visible\n  inside Agora.\n---\nPrivate instructions.\n';
+    const modifiedBody =
+      '---\nname: fixture-skill\ndescription: Updated inside Agora.\n---\nUpdated instructions.\n';
+    const original = await readFile(skillPath, 'utf8');
+    if (mode === 'agora') {
+      currentStage = 'create and modify Skills inside Agora';
+      const write = await client.execute(
+        {
+          command:
+            'set -eu\nmkdir -p "$HOME/.agents/skills/private-skill"\nprintf %s "$PRIVATE_BODY" > "$PRIVATE_PATH"\nprintf %s "$UPDATED_BODY" > "$UPDATED_PATH"',
+          env: {
+            PRIVATE_BODY: privateBody,
+            PRIVATE_PATH: privatePath,
+            UPDATED_BODY: modifiedBody,
+            UPDATED_PATH: skillPath,
+          },
+        },
+        signal,
+      );
+      assert.equal(write.code, 0, write.stderr);
+      assert.equal(await readFile(skillPath, 'utf8'), original);
+      await assert.rejects(readFile(privatePath), { code: 'ENOENT' });
+    }
+
     currentStage = 'load Skill prompt';
     const toolContract = await runtime.contract({}, signal);
     assert.deepEqual(
       toolContract.definitions.map(({ name }) => name),
-      ['sandbox_read', 'sandbox_exec'],
+      ['sandbox.read', 'sandbox.exec'],
     );
     assert.match(toolContract.systemPrompt, /fixture-skill/);
+    if (mode === 'agora') {
+      assert.ok(toolContract.systemPrompt.includes(privatePath));
+      assert.match(toolContract.systemPrompt, /Only visible inside Agora/);
+      assert.match(toolContract.systemPrompt, /Updated inside Agora/);
+      assert.ok(!toolContract.systemPrompt.includes('Private instructions.'));
+    }
     assert.equal(toolContract.systemPrompt.includes(skillPath), true);
-    assert.equal(requestCount, 1);
+    assert.equal(catalogRequests, 1);
+    assert.equal(execRequests, 0);
     const nextContract = await runtime.contract({}, signal);
     assert.equal(nextContract.systemPrompt, toolContract.systemPrompt);
-    assert.equal(requestCount, 1);
+    assert.equal(catalogRequests, 1);
 
     currentStage = 'read Skill';
     const readResult = JSON.parse(
       await executor.execute(
         toolContract.parse({
           callId: 'call_read',
-          name: 'sandbox_read',
+          name: 'sandbox.read',
           argumentsJson: JSON.stringify({
             path: skillPath,
             startLine: 1,
@@ -196,14 +240,14 @@ async function checkSandbox(): Promise<void> {
     currentStage = `read Skill response (code=${String(readResult.code)})`;
     assert.equal(readResult.code, 0);
     assert.equal(readResult.truncated, false);
-    assert.equal(readResult.content, await readFile(skillPath, 'utf8'));
+    assert.equal(readResult.content, mode === 'agora' ? modifiedBody : original);
 
     currentStage = 'execute Skill';
     const execResult = JSON.parse(
       await executor.execute(
         toolContract.parse({
           callId: 'call_exec',
-          name: 'sandbox_exec',
+          name: 'sandbox.exec',
           argumentsJson: JSON.stringify({
             command: 'bash scripts/run.sh',
             cwd: skillDirectory,
@@ -216,6 +260,44 @@ async function checkSandbox(): Promise<void> {
     assert.equal(execResult.stdout, 'fixture-ok');
     assert.equal(execResult.stderr, '');
     assert.equal(execResult.truncated, false);
+
+    if (mode === 'agora') {
+      currentStage = 'list and read Agora-only contents';
+      const catalog = await client.listSkills(signal);
+      assert.deepEqual(catalog, {
+        entries: [
+          { name: 'fixture-skill', description: 'Updated inside Agora.', path: skillPath },
+          { name: 'private-skill', description: 'Only visible inside Agora.', path: privatePath },
+        ],
+        truncated: false,
+      });
+      const privateEntry = catalog.entries.find((entry) => entry.name === 'private-skill');
+      assert.ok(privateEntry);
+      const read = await executor.execute(
+        toolContract.parse({
+          callId: 'read_private_skill',
+          name: 'sandbox.read',
+          argumentsJson: JSON.stringify({ path: privateEntry.path, startLine: 1, maxLines: 400 }),
+        }) as SandboxToolCall,
+        signal,
+      );
+      assert.equal(JSON.parse(read).content, privateBody);
+      currentStage = 'delete a host-backed Skill inside Agora';
+      assert.equal(
+        (
+          await client.execute(
+            { command: 'rm "$SKILL_PATH"', env: { SKILL_PATH: skillPath } },
+            signal,
+          )
+        ).code,
+        0,
+      );
+      assert.deepEqual(
+        (await client.listSkills(signal)).entries.map((entry) => entry.name),
+        ['private-skill'],
+      );
+      assert.equal(await readFile(skillPath, 'utf8'), original);
+    }
   } finally {
     await stopProcess(sandbox);
     await rm(temporaryHome, { recursive: true, force: true });
@@ -223,9 +305,16 @@ async function checkSandbox(): Promise<void> {
 }
 
 try {
-  await checkSandbox();
-  console.log('sandbox integration check passed');
-} catch {
+  currentStage = 'build sandbox';
+  await execFileAsync('cargo', ['build', '--quiet', '--manifest-path', sandboxManifest]);
+  await checkSandbox('direct');
+  console.log('direct sandbox integration check passed');
+  if (process.platform === 'darwin') {
+    await checkSandbox('agora');
+    console.log('Agora sandbox integration check passed');
+  }
+} catch (error) {
   console.error(`sandbox integration check failed: ${currentStage}`);
+  console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;
 }

@@ -1,5 +1,5 @@
 import type { SandboxToolCall } from '../tools/sandbox/contract';
-import type { SandboxClientPort } from './sandbox-client';
+import type { SandboxClientPort, SandboxSkillCatalog } from './sandbox-client';
 
 const MAX_STREAM_BYTES = 64 * 1024;
 const OMITTED_OUTPUT_MARKER = '\n[... middle output omitted; tail follows ...]\n';
@@ -20,6 +20,7 @@ LC_ALL=C awk -v start="$start" -v limit="$limit" 'NR >= start && NR < start + li
 
 export interface SandboxExecutionPort {
   configurationKey(): Promise<object | null>;
+  listSkills(signal: AbortSignal): Promise<SandboxSkillCatalog>;
   execute(
     call: SandboxToolCall,
     signal: AbortSignal,
@@ -99,6 +100,10 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
 
   configurationKey(): Promise<object | null> {
     return this.#client.configurationKey();
+  }
+
+  listSkills(signal: AbortSignal): Promise<SandboxSkillCatalog> {
+    return this.#client.listSkills(signal);
   }
 
   async execute(

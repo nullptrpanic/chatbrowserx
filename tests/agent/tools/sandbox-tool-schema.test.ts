@@ -20,13 +20,8 @@ services.bind(
     async configurationKey() {
       return this;
     },
-    execute: async () =>
-      JSON.stringify({
-        code: 0,
-        stdout: '__CHATBROWSERX_SCAN_END__\0' + '0\0',
-        stderr: '',
-        truncated: false,
-      }),
+    execute: vi.fn(),
+    listSkills: async () => ({ entries: [], truncated: false }),
     recover: async () => ({ status: 'not_found' }),
   }),
 );
@@ -85,15 +80,10 @@ describe('registered Sandbox tool parsing', () => {
       if (!reachable) throw new Error('temporarily unavailable');
       return new Response(
         JSON.stringify({
-          code: 0,
-          stdout: [
-            '/home/test/.codex/skills/example/SKILL.md',
-            `name: example\ndescription: Catalog ${server} ${token}`,
-            '__CHATBROWSERX_SCAN_END__',
-            '0',
-            '',
-          ].join('\0'),
-          stderr: '',
+          entries: [
+            { name: 'example', description: `Catalog ${server} ${token}`, path: READ.path },
+          ],
+          truncated: false,
         }),
         { headers: { 'Content-Type': 'application/json' } },
       );
@@ -232,21 +222,18 @@ describe('registered Sandbox tool parsing', () => {
         async configurationKey() {
           return this;
         },
-        execute: async () =>
-          JSON.stringify({
-            code: 0,
-            stdout: [
-              '/home/test/.codex/skills/example/SKILL.md',
-              'name: example\ndescription: Run the example workflow.',
-              '/home/test/.agents/skills/other/SKILL.md',
-              'name: other\ndescription: Run another workflow.',
-              '__CHATBROWSERX_SCAN_END__',
-              '0',
-              '',
-            ].join('\0'),
-            stderr: '',
-            truncated: false,
-          }),
+        execute: vi.fn(),
+        listSkills: async () => ({
+          entries: [
+            { name: 'example', description: 'Run the example workflow.', path: READ.path },
+            {
+              name: 'other',
+              description: 'Run another workflow.',
+              path: '/home/test/.agents/skills/other/SKILL.md',
+            },
+          ],
+          truncated: false,
+        }),
         recover: async () => ({ status: 'not_found' }),
       }),
     );
@@ -264,22 +251,12 @@ describe('registered Sandbox tool parsing', () => {
 
   it('keeps Sandbox tools and the last catalog when an expired snapshot cannot refresh', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
-    const execute = vi
+    const listSkills = vi
       .fn()
-      .mockResolvedValueOnce(
-        JSON.stringify({
-          code: 0,
-          stdout: [
-            '/home/test/.codex/skills/example/SKILL.md',
-            'name: example\ndescription: Run the example workflow.',
-            '__CHATBROWSERX_SCAN_END__',
-            '0',
-            '',
-          ].join('\0'),
-          stderr: '',
-          truncated: false,
-        }),
-      )
+      .mockResolvedValueOnce({
+        entries: [{ name: 'example', description: 'Run the example workflow.', path: READ.path }],
+        truncated: false,
+      })
       .mockRejectedValueOnce(new Error('Sandbox unavailable'));
     const changingServices = new ToolServiceResolver();
     changingServices.bind(
@@ -288,7 +265,8 @@ describe('registered Sandbox tool parsing', () => {
         async configurationKey() {
           return this;
         },
-        execute,
+        execute: vi.fn(),
+        listSkills,
         recover: async () => ({ status: 'not_found' }),
       }),
     );
@@ -306,9 +284,9 @@ describe('registered Sandbox tool parsing', () => {
       expect(available.systemPrompt).toContain('Run the example workflow.');
       expect(stale.definitions.map(({ name }) => name)).toEqual(['sandbox.read', 'sandbox.exec']);
       expect(stale.systemPrompt).toContain('Run the example workflow.');
-      expect(execute).toHaveBeenCalledTimes(2);
+      expect(listSkills).toHaveBeenCalledTimes(2);
       now.mockReturnValue(1_210_000);
-      execute.mockRejectedValue(new Error('Still unavailable'));
+      listSkills.mockRejectedValue(new Error('Still unavailable'));
       const expired = await changingRuntime.contract({});
       expect(expired.definitions.map(({ name }) => name)).toEqual(['sandbox.read', 'sandbox.exec']);
       expect(expired.systemPrompt).not.toContain('Run the example workflow.');

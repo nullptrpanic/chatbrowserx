@@ -38,6 +38,7 @@ export type SandboxExecutionReceipt =
 export interface SandboxClientPort {
   isConfigured(): Promise<boolean>;
   configurationKey(): Promise<object | null>;
+  listSkills(signal: AbortSignal): Promise<SandboxSkillCatalog>;
   execute(request: SandboxExecRequest, signal: AbortSignal): Promise<SandboxExecResponse>;
   getExecution(executionId: string, signal: AbortSignal): Promise<SandboxExecutionReceipt>;
 }
@@ -45,6 +46,26 @@ export interface SandboxClientPort {
 export interface SandboxConsoleClientPort {
   getConsoleUrl(signal: AbortSignal): Promise<string>;
 }
+
+const skillCatalogSchema = z.strictObject({
+  entries: z
+    .array(
+      z.strictObject({
+        name: z
+          .string()
+          .max(64)
+          .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+        description: z
+          .string()
+          .min(1)
+          .refine((value) => [...value].length <= 1_024),
+        path: z.string().max(4_096).startsWith('/').endsWith('/SKILL.md'),
+      }),
+    )
+    .max(256),
+  truncated: z.boolean(),
+});
+export type SandboxSkillCatalog = z.infer<typeof skillCatalogSchema>;
 
 const responseSchema = z
   .object({
@@ -218,12 +239,24 @@ export class SandboxClient implements SandboxClientPort, SandboxConsoleClientPor
   }
 
   async getConsoleUrl(signal: AbortSignal): Promise<string> {
+    const parsed = consoleResponseSchema.safeParse(await this.#getJson('/console', signal));
+    if (!parsed.success) throw clientError('INVALID_RESPONSE', 'definitely_not_dispatched');
+    return parsed.data.url;
+  }
+
+  async listSkills(signal: AbortSignal): Promise<SandboxSkillCatalog> {
+    const parsed = skillCatalogSchema.safeParse(await this.#getJson('/skills', signal));
+    if (!parsed.success) throw clientError('INVALID_RESPONSE', 'definitely_not_dispatched');
+    return parsed.data;
+  }
+
+  async #getJson(path: string, signal: AbortSignal): Promise<unknown> {
     if (signal.aborted) throw clientError('ABORTED', 'definitely_not_dispatched');
     const { server, token } = await this.#getConnection();
 
     let response: Response;
     try {
-      response = await this.#fetch(`${server.replace(/\/+$/, '')}/console`, {
+      response = await this.#fetch(`${server.replace(/\/+$/, '')}${path}`, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -250,13 +283,7 @@ export class SandboxClient implements SandboxClientPort, SandboxConsoleClientPor
       throw clientError('UNAVAILABLE', 'definitely_not_dispatched');
     }
 
-    const parsed = consoleResponseSchema.safeParse(
-      await readBoundedJson(response, signal, 'definitely_not_dispatched'),
-    );
-    if (!parsed.success) {
-      throw clientError('INVALID_RESPONSE', 'definitely_not_dispatched');
-    }
-    return parsed.data.url;
+    return readBoundedJson(response, signal, 'definitely_not_dispatched');
   }
 
   /** Trusted settings/backend path; never exposed through Sandbox tool execution or receipts. */

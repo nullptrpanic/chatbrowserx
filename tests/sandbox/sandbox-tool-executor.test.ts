@@ -53,6 +53,7 @@ function fixture(
       return this;
     },
     isConfigured: vi.fn(async () => true),
+    listSkills: vi.fn(),
     execute,
     getExecution,
   };
@@ -143,6 +144,7 @@ describe('SandboxToolExecutor sandbox_read', () => {
         return this;
       },
       isConfigured: vi.fn(async () => true),
+      listSkills: vi.fn(),
       execute: vi.fn(async () => {
         throw new SandboxClientError('AUTH', 'definitely_not_dispatched');
       }),

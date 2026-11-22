@@ -2204,6 +2204,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         execute,
         recover: vi.fn(),
         async configurationKey() {
@@ -2291,6 +2292,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         execute,
         recover,
         async configurationKey() {
@@ -2386,6 +2388,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         execute,
         recover,
         async configurationKey() {
@@ -2455,6 +2458,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         execute,
         recover,
         async configurationKey() {
@@ -2512,6 +2516,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         async configurationKey() {
           return this;
         },
@@ -2581,6 +2586,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         async configurationKey() {
           return this;
         },
@@ -2651,6 +2657,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         execute,
         recover: vi.fn(),
         async configurationKey() {
@@ -2715,6 +2722,7 @@ describe('TaskExecutor', () => {
       fixture: fixturePort(),
       browser: browserPort(),
       sandbox: {
+        listSkills: async () => ({ entries: [], truncated: false }),
         execute,
         recover: vi.fn(),
         async configurationKey() {
