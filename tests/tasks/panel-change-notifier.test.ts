@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
-import { PanelChangeNotifier } from "../../src/tasks/panel-change-notifier";
+import { describe, expect, it, vi } from 'vitest';
+import { PanelChangeNotifier } from '../../src/tasks/panel-change-notifier';
 
-describe("PanelChangeNotifier", () => {
-  it("advances monotonically from wall-clock initialization and coalesces synchronous publications", async () => {
+describe('PanelChangeNotifier', () => {
+  it('advances monotonically from wall-clock initialization and coalesces synchronous publications', async () => {
     const publish = vi.fn(async () => undefined);
     const notifier = new PanelChangeNotifier({
       clock: { now: () => 1_000 },
@@ -18,12 +18,12 @@ describe("PanelChangeNotifier", () => {
     expect(publish).toHaveBeenCalledOnce();
     expect(publish).toHaveBeenCalledWith({
       version: 1,
-      type: "panel.stateChanged",
+      type: 'panel.stateChanged',
       stateVersion: 1_002,
     });
   });
 
-  it("starts at a strictly newer version after a service worker restart at a later timestamp", () => {
+  it('starts at a strictly newer version after a service worker restart at a later timestamp', () => {
     const first = new PanelChangeNotifier({
       clock: { now: () => 1_000 },
       publish: async () => undefined,

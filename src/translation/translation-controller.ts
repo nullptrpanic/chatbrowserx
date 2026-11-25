@@ -1,15 +1,15 @@
-import type { ModelProviderPort } from "../agent/model/model-provider";
-import type { AppSettings, SettingsStore } from "../persistence/settings-store";
-import { createTranslator, resolveLanguage } from "../shared/i18n/i18n";
-import { TranslationStateError } from "./translation-state-error";
-import { translateSelection } from "./selection-translation";
+import type { ModelProviderPort } from '../agent/model/model-provider';
+import type { AppSettings, SettingsStore } from '../persistence/settings-store';
+import { createTranslator, resolveLanguage } from '../shared/i18n/i18n';
+import { TranslationStateError } from './translation-state-error';
+import { translateSelection } from './selection-translation';
 import {
   translateTexts,
   MAX_TRANSLATION_TEXT_REQUESTS,
   type TranslationTexts,
   type TranslationLensOptions,
   type TranslationProgress,
-} from "./region-translation";
+} from './region-translation';
 
 interface TranslationPorts {
   toggle(tabId: number, options: TranslationLensOptions): Promise<boolean>;
@@ -17,7 +17,7 @@ interface TranslationPorts {
   closeLens?(tabId: number): Promise<void>;
   onStateChanged?(tabId: number): void;
   readonly provider: ModelProviderPort;
-  readonly settings: Pick<SettingsStore, "get">;
+  readonly settings: Pick<SettingsStore, 'get'>;
   progress?(tabId: number, value: TranslationProgress): Promise<void>;
 }
 
@@ -25,16 +25,16 @@ type TranslationRequest = { id: string; abort: AbortController };
 
 const cacheKey = (settings: AppSettings) =>
   JSON.stringify([
-    settings.providerId ?? "",
+    settings.providerId ?? '',
     settings.model,
     settings.reasoningEffort,
     resolveLanguage(settings.language, navigator.language),
   ]);
 
 const languageLabels = {
-  "zh-CN": "languageChinese",
-  en: "languageEnglish",
-  ja: "languageJapanese",
+  'zh-CN': 'languageChinese',
+  en: 'languageEnglish',
+  ja: 'languageJapanese',
 } as const;
 
 /** The page owns lens state; the worker owns only cancellable, bounded translation requests. */
@@ -51,16 +51,14 @@ export class TranslationController {
     const toggle = this.ports.settings
       .get()
       .then(async (settings) => {
-        const t = createTranslator(
-          resolveLanguage(settings.language, navigator.language),
-        );
+        const t = createTranslator(resolveLanguage(settings.language, navigator.language));
         const active = await this.ports.toggle(tabId, {
           sessionId: crypto.randomUUID(),
-          loadingText: t("translationLoading"),
-          errorText: t("translationFailed"),
-          unsupportedText: t("translationUnsupported"),
-          retryText: t("translationRetry"),
-          refreshText: t("translationRefreshHint"),
+          loadingText: t('translationLoading'),
+          errorText: t('translationFailed'),
+          unsupportedText: t('translationUnsupported'),
+          retryText: t('translationRetry'),
+          refreshText: t('translationRefreshHint'),
           cacheKey: cacheKey(settings),
         });
         if (active) this.#activeLensTabs.add(tabId);
@@ -73,15 +71,11 @@ export class TranslationController {
     return toggle;
   }
 
-  async getState(
-    tabId: number,
-    expectedSessionId?: string,
-  ): Promise<{ active: boolean }> {
+  async getState(tabId: number, expectedSessionId?: string): Promise<{ active: boolean }> {
     const sessionId = await this.ports.getSession(tabId);
     return {
       active:
-        sessionId !== null &&
-        (expectedSessionId === undefined || sessionId === expectedSessionId),
+        sessionId !== null && (expectedSessionId === undefined || sessionId === expectedSessionId),
     };
   }
 
@@ -115,8 +109,7 @@ export class TranslationController {
   }
 
   cancelTab(tabId: number): void {
-    for (const request of this.#requests.get(tabId) ?? [])
-      request.abort.abort();
+    for (const request of this.#requests.get(tabId) ?? []) request.abort.abort();
     this.#requests.delete(tabId);
     if (this.#activeLensTabs.delete(tabId)) {
       this.ports.onStateChanged?.(tabId);
@@ -125,9 +118,7 @@ export class TranslationController {
 
   /** Pushes lens closure to background tabs when focus shifts away from them. */
   async deactivateOtherTabs(activeTabId: number | null): Promise<void> {
-    const toClose = [...this.#activeLensTabs].filter(
-      (tabId) => tabId !== activeTabId,
-    );
+    const toClose = [...this.#activeLensTabs].filter((tabId) => tabId !== activeTabId);
     await Promise.all(
       toClose.map(async (tabId) => {
         this.cancelTab(tabId);
@@ -140,31 +131,28 @@ export class TranslationController {
     const sessionId = await this.ports.getSession(tabId);
     signal.throwIfAborted();
     if (sessionId === null || sessionId !== expected)
-      throw new TranslationStateError("TRANSLATION_SESSION_CLOSED");
+      throw new TranslationStateError('TRANSLATION_SESSION_CLOSED');
   }
 
   async read(tabId: number, selection: TranslationTexts, requestId?: string) {
     const requests = this.#requests;
     const pending = requests.get(tabId) ?? new Set<TranslationRequest>();
     if (pending.size >= MAX_TRANSLATION_TEXT_REQUESTS)
-      throw new TranslationStateError("TRANSLATION_BUSY");
+      throw new TranslationStateError('TRANSLATION_BUSY');
     const abort = new AbortController();
     const request = { id: selection.sessionId, abort };
     pending.add(request);
     requests.set(tabId, pending);
-    const signal = AbortSignal.any([
-      abort.signal,
-      AbortSignal.timeout(120_000),
-    ]);
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120_000)]);
     const report =
       requestId && this.ports.progress
-        ? (result: TranslationProgress["result"]) => {
+        ? (result: TranslationProgress['result']) => {
             signal.throwIfAborted();
             // Page delivery must not block the model or invalidate a completed response.
             void this.ports
               .progress?.(tabId, {
                 version: 1,
-                type: "translation.progress",
+                type: 'translation.progress',
                 sessionId: selection.sessionId,
                 requestId,
                 result,
@@ -194,14 +182,13 @@ export class TranslationController {
       if (
         signal.aborted &&
         signal.reason instanceof DOMException &&
-        signal.reason.name === "TimeoutError"
+        signal.reason.name === 'TimeoutError'
       )
         throw signal.reason;
       throw error;
     } finally {
       pending.delete(request);
-      if (requests.get(tabId) === pending && !pending.size)
-        requests.delete(tabId);
+      if (requests.get(tabId) === pending && !pending.size) requests.delete(tabId);
     }
   }
 }

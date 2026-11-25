@@ -1,24 +1,19 @@
-import { z } from "zod";
-import type { PageObservationContentPort } from "../../browser/observation/page-observer";
-import type { IdGenerator } from "../../shared/ids";
-import {
-  PROTOCOL_VERSION,
-  type PageCommand,
-} from "../../shared/protocol/message-types";
-import type { ContentScriptInstaller } from "./content-script-installer";
+import { z } from 'zod';
+import type { PageObservationContentPort } from '../../browser/observation/page-observer';
+import type { IdGenerator } from '../../shared/ids';
+import { PROTOCOL_VERSION, type PageCommand } from '../../shared/protocol/message-types';
+import type { ContentScriptInstaller } from './content-script-installer';
 import {
   DEFAULT_PAGE_COMMAND_TIMEOUT_MS,
   ensureTabContentScript,
   isSuccessfulExtensionResponse,
   sendTabMessageWithTimeout,
-} from "./page-command-client";
+} from './page-command-client';
 
 const headingSchema = z
   .object({ level: z.number().int().min(1).max(6), text: z.string().max(500) })
   .strict();
-const linkSchema = z
-  .object({ text: z.string().max(500), url: z.string().max(4_096) })
-  .strict();
+const linkSchema = z.object({ text: z.string().max(500), url: z.string().max(4_096) }).strict();
 const contentSchema = z
   .object({
     title: z.string().max(500),
@@ -31,10 +26,10 @@ const contentSchema = z
   .strict();
 const pageActionResultSchema = z
   .object({
-    action: z.literal("scroll"),
+    action: z.literal('scroll'),
     applied: z.boolean(),
     url: z.string().max(4_096),
-    reason: z.literal("scroll_target_not_found").optional(),
+    reason: z.literal('scroll_target_not_found').optional(),
     moved: z.boolean(),
     actualDeltaX: z.number().finite(),
     actualDeltaY: z.number().finite(),
@@ -50,25 +45,24 @@ const overlayStateSchema = z
 
 export type PageActionInput = Extract<
   PageCommand,
-  { readonly type: "page.action.perform" }
->["payload"];
+  { readonly type: 'page.action.perform' }
+>['payload'];
 export type PageActionOutput = z.infer<typeof pageActionResultSchema>;
 
-export type PageObservationPortErrorCode =
-  "PAGE_UNAVAILABLE" | "INVALID_PAGE_RESPONSE";
+export type PageObservationPortErrorCode = 'PAGE_UNAVAILABLE' | 'INVALID_PAGE_RESPONSE';
 
 export class PageObservationPortError extends Error {
   readonly code: PageObservationPortErrorCode;
 
   constructor(code: PageObservationPortErrorCode, message: string) {
     super(message);
-    this.name = "PageObservationPortError";
+    this.name = 'PageObservationPortError';
     this.code = code;
   }
 }
 
 export interface ChromePageObservationDependencies {
-  readonly installer: Pick<ContentScriptInstaller, "ensureInstalled">;
+  readonly installer: Pick<ContentScriptInstaller, 'ensureInstalled'>;
   readonly tabs: {
     get(tabId: number): Promise<{ readonly url?: string | undefined }>;
     sendMessage(
@@ -77,7 +71,7 @@ export interface ChromePageObservationDependencies {
       options: { readonly frameId: number },
     ): Promise<unknown>;
   };
-  readonly ids: Pick<IdGenerator, "create">;
+  readonly ids: Pick<IdGenerator, 'create'>;
 }
 
 /** Calls the guarded isolated page bundle and validates every untrusted DOM-derived response. */
@@ -94,22 +88,19 @@ export class ChromePageObservationPort implements PageObservationContentPort {
       await this.#send(tabId, (requestId) => ({
         version: PROTOCOL_VERSION,
         requestId,
-        type: "page.content.read",
+        type: 'page.content.read',
         payload: {},
       })),
     );
   }
 
-  async performAction(
-    tabId: number,
-    action: PageActionInput,
-  ): Promise<PageActionOutput> {
+  async performAction(tabId: number, action: PageActionInput): Promise<PageActionOutput> {
     return this.#parse(
       pageActionResultSchema,
       await this.#send(tabId, (requestId) => ({
         version: PROTOCOL_VERSION,
         requestId,
-        type: "page.action.perform",
+        type: 'page.action.perform',
         payload: action,
       })),
     );
@@ -121,14 +112,14 @@ export class ChromePageObservationPort implements PageObservationContentPort {
       await this.#send(tabId, (requestId) => ({
         version: PROTOCOL_VERSION,
         requestId,
-        type: "page.overlays.setHidden",
+        type: 'page.overlays.setHidden',
         payload: { hidden },
       })),
     );
     if (state.hidden !== hidden) {
       throw new PageObservationPortError(
-        "INVALID_PAGE_RESPONSE",
-        "The page returned an invalid observation.",
+        'INVALID_PAGE_RESPONSE',
+        'The page returned an invalid observation.',
       );
     }
   }
@@ -137,22 +128,19 @@ export class ChromePageObservationPort implements PageObservationContentPort {
     const parsed = schema.safeParse(value);
     if (!parsed.success) {
       throw new PageObservationPortError(
-        "INVALID_PAGE_RESPONSE",
-        "The page returned an invalid observation.",
+        'INVALID_PAGE_RESPONSE',
+        'The page returned an invalid observation.',
       );
     }
     return parsed.data;
   }
 
-  async #send(
-    tabId: number,
-    command: (requestId: string) => PageCommand,
-  ): Promise<unknown> {
-    const requestId = this.#dependencies.ids.create("pageCommand").trim();
+  async #send(tabId: number, command: (requestId: string) => PageCommand): Promise<unknown> {
+    const requestId = this.#dependencies.ids.create('pageCommand').trim();
     if (requestId.length === 0 || requestId.length > 128) {
       throw new PageObservationPortError(
-        "PAGE_UNAVAILABLE",
-        "The page command could not be created.",
+        'PAGE_UNAVAILABLE',
+        'The page command could not be created.',
       );
     }
     try {
@@ -162,13 +150,10 @@ export class ChromePageObservationPort implements PageObservationContentPort {
         tabId,
       );
       if (
-        installation.status === "permission_required" ||
-        installation.status === "unsupported_origin"
+        installation.status === 'permission_required' ||
+        installation.status === 'unsupported_origin'
       ) {
-        throw new PageObservationPortError(
-          "PAGE_UNAVAILABLE",
-          "This page cannot be observed.",
-        );
+        throw new PageObservationPortError('PAGE_UNAVAILABLE', 'This page cannot be observed.');
       }
       const raw = await sendTabMessageWithTimeout(
         this.#dependencies.tabs,
@@ -178,8 +163,8 @@ export class ChromePageObservationPort implements PageObservationContentPort {
       );
       if (!isSuccessfulExtensionResponse(raw, requestId)) {
         throw new PageObservationPortError(
-          "INVALID_PAGE_RESPONSE",
-          "The page returned an invalid observation.",
+          'INVALID_PAGE_RESPONSE',
+          'The page returned an invalid observation.',
         );
       }
       return raw.data;
@@ -187,14 +172,11 @@ export class ChromePageObservationPort implements PageObservationContentPort {
       if (error instanceof PageObservationPortError) throw error;
       if (error instanceof z.ZodError) {
         throw new PageObservationPortError(
-          "INVALID_PAGE_RESPONSE",
-          "The page returned an invalid observation.",
+          'INVALID_PAGE_RESPONSE',
+          'The page returned an invalid observation.',
         );
       }
-      throw new PageObservationPortError(
-        "PAGE_UNAVAILABLE",
-        "The page could not be observed.",
-      );
+      throw new PageObservationPortError('PAGE_UNAVAILABLE', 'The page could not be observed.');
     }
   }
 }

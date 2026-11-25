@@ -1,5 +1,5 @@
-import { parseToolCallArguments } from "./tool-call-envelope";
-import type { ToolServiceResolver } from "./service-resolver";
+import { parseToolCallArguments } from './tool-call-envelope';
+import type { ToolServiceResolver } from './service-resolver';
 import type {
   ModelToolContract,
   RegisteredTool,
@@ -7,7 +7,7 @@ import type {
   ToolRuntimeHooks,
   ToolRuntimePort,
   ValidatedToolCall,
-} from "./types";
+} from './types';
 
 type ErasedDeclaration = ToolDeclaration<unknown>;
 
@@ -37,13 +37,11 @@ export function bindToolRuntime(
       declarationsForRuntime.push(declaration);
     }
   }
-  const runtimes = groups.flatMap(({ runtime }) =>
-    runtime === undefined ? [] : [runtime],
-  );
+  const runtimes = groups.flatMap(({ runtime }) => (runtime === undefined ? [] : [runtime]));
 
   const parse = (
     declaration: ErasedDeclaration,
-    source: Parameters<ModelToolContract["parse"]>[0],
+    source: Parameters<ModelToolContract['parse']>[0],
     schema = declaration.schema,
   ): ValidatedToolCall => {
     const parsed = schema.parse(parseToolCallArguments(source));
@@ -71,20 +69,16 @@ export function bindToolRuntime(
 
     async preflight(call, context, signal) {
       return (
-        (await byName
-          .get(call.name)
-          ?.runtime?.preflight?.(call, context, services, signal)) ?? null
+        (await byName.get(call.name)?.runtime?.preflight?.(call, context, services, signal)) ?? null
       );
     },
 
     async contextCompacted() {
-      for (const runtime of runtimes)
-        await runtime.contextCompacted?.(services);
+      for (const runtime of runtimes) await runtime.contextCompacted?.(services);
     },
 
     async release(ownerId) {
-      for (const runtime of runtimes)
-        await runtime.release?.(ownerId, services);
+      for (const runtime of runtimes) await runtime.release?.(ownerId, services);
     },
 
     policyFor(name, call) {
@@ -101,8 +95,7 @@ export function bindToolRuntime(
 
     callsUsed(name, context) {
       const declaration = declarationFor(name);
-      if (declaration.callsUsed !== undefined)
-        return declaration.callsUsed(context);
+      if (declaration.callsUsed !== undefined) return declaration.callsUsed(context);
       const results = context.toolResults ?? [];
       const currentRunId = context.checkpoint?.runId;
       return results.filter(
@@ -117,10 +110,7 @@ export function bindToolRuntime(
       return parse(declarationFor(source.name), source);
     },
 
-    async contract(
-      context,
-      signal = new AbortController().signal,
-    ): Promise<ModelToolContract> {
+    async contract(context, signal = new AbortController().signal): Promise<ModelToolContract> {
       const available = new Map<string, ErasedDeclaration>();
       const definitions = [];
       const forced: string[] = [];
@@ -128,17 +118,12 @@ export function bindToolRuntime(
       let preparedContext = context;
       for (const group of groups) {
         if (forced.length === 0) {
-          const preparation = await group.runtime?.prepare?.(
-            preparedContext,
-            services,
-            signal,
-          );
+          const preparation = await group.runtime?.prepare?.(preparedContext, services, signal);
           if (preparation?.context !== undefined) {
             preparedContext = { ...preparedContext, ...preparation.context };
           }
           for (const declaration of group.declarations) {
-            if ((await declaration.available?.(preparedContext)) === false)
-              continue;
+            if ((await declaration.available?.(preparedContext)) === false) continue;
             const exposure =
               declaration.model === undefined
                 ? { definition: declaration.definition }
@@ -156,21 +141,18 @@ export function bindToolRuntime(
           if (prompt) toolSystemPrompts.push(prompt);
         }
       }
-      if (forced.length > 1)
-        throw new Error("Multiple tools requested a forced model choice.");
+      if (forced.length > 1) throw new Error('Multiple tools requested a forced model choice.');
 
       return Object.freeze({
         definitions: Object.freeze(definitions),
         ...(forced[0] === undefined
           ? {}
-          : { toolChoice: { type: "function" as const, name: forced[0] } }),
-        systemPrompt: toolSystemPrompts.join("\n\n"),
+          : { toolChoice: { type: 'function' as const, name: forced[0] } }),
+        systemPrompt: toolSystemPrompts.join('\n\n'),
         parse(source) {
           const declaration = available.get(source.name);
           if (declaration === undefined) {
-            throw new Error(
-              `Tool is not available in the current model turn: ${source.name}`,
-            );
+            throw new Error(`Tool is not available in the current model turn: ${source.name}`);
           }
           return parse(declaration, source);
         },

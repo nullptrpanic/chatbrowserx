@@ -1,61 +1,61 @@
-import type { Checkpoint } from "../../tasks/checkpoint-types";
-import { materializeContinuationItems } from "../../tasks/continuation-materialization";
-import type { MaterializedContinuationItem } from "../../tasks/continuation-types";
-import type { MaterializedToolResult } from "../../tasks/tool-result-types";
-import type { ModelToolChoice, ModelToolDefinition } from "../model-tool";
+import type { Checkpoint } from '../../tasks/checkpoint-types';
+import { materializeContinuationItems } from '../../tasks/continuation-materialization';
+import type { MaterializedContinuationItem } from '../../tasks/continuation-types';
+import type { MaterializedToolResult } from '../../tasks/tool-result-types';
+import type { ModelToolChoice, ModelToolDefinition } from '../model-tool';
 import {
   BROWSER_TOOL_DEFINITIONS,
   BROWSER_TOOL_SPEC_BY_NAME,
   type BrowserToolName,
-} from "./contract";
-import { browserHistoryCall, isBrowserTool } from "./public-contract";
+} from './contract';
+import { browserHistoryCall, isBrowserTool } from './public-contract';
 
 const DISCOVERY_TOOL_NAMES = new Set<BrowserToolName>([
-  "browser_list_tabs",
-  "browser_open_tab",
-  "browser_switch_tab",
-  "browser_close_tab",
-  "browser_navigate",
-  "browser_reload",
-  "browser_inspect",
-  "browser_capture_screenshot",
-  "browser_wait",
-  "browser_network_start",
-  "browser_network_stop",
-  "browser_network_list",
-  "browser_network_get",
+  'browser_list_tabs',
+  'browser_open_tab',
+  'browser_switch_tab',
+  'browser_close_tab',
+  'browser_navigate',
+  'browser_reload',
+  'browser_inspect',
+  'browser_capture_screenshot',
+  'browser_wait',
+  'browser_network_start',
+  'browser_network_stop',
+  'browser_network_list',
+  'browser_network_get',
 ]);
 
 const INTERACTIVE_TOOL_NAMES = new Set<BrowserToolName>([
-  "browser_click",
-  "browser_set_checked",
-  "browser_type",
-  "browser_keypress",
-  "browser_scroll",
-  "browser_hover",
-  "browser_select",
-  "browser_drag",
+  'browser_click',
+  'browser_set_checked',
+  'browser_type',
+  'browser_keypress',
+  'browser_scroll',
+  'browser_hover',
+  'browser_select',
+  'browser_drag',
 ]);
 
 const VISUAL_INVALIDATING_TOOLS = new Set<BrowserToolName>([
-  "browser_open_tab",
-  "browser_switch_tab",
-  "browser_close_tab",
-  "browser_navigate",
-  "browser_reload",
-  "browser_paste_image",
-  "browser_click",
-  "browser_set_checked",
-  "browser_set_checked_many",
-  "browser_type",
-  "browser_keypress",
-  "browser_scroll",
-  "browser_hover",
-  "browser_select",
-  "browser_drag",
-  "browser_wait",
-  "browser_click_point",
-  "browser_drag_point",
+  'browser_open_tab',
+  'browser_switch_tab',
+  'browser_close_tab',
+  'browser_navigate',
+  'browser_reload',
+  'browser_paste_image',
+  'browser_click',
+  'browser_set_checked',
+  'browser_set_checked_many',
+  'browser_type',
+  'browser_keypress',
+  'browser_scroll',
+  'browser_hover',
+  'browser_select',
+  'browser_drag',
+  'browser_wait',
+  'browser_click_point',
+  'browser_drag_point',
 ]);
 
 interface CapabilityState {
@@ -69,30 +69,27 @@ interface CapabilityState {
 }
 
 type NetworkCapabilityState =
-  | { readonly phase: "idle" }
+  | { readonly phase: 'idle' }
   | {
-      readonly phase: "capturing" | "frozen" | "listed";
+      readonly phase: 'capturing' | 'frozen' | 'listed';
       readonly tabId: number;
       readonly generation: number | null;
     };
 
 type MaterializedFunctionOutput = Extract<
   MaterializedContinuationItem,
-  { readonly type: "function_call_output" }
+  { readonly type: 'function_call_output' }
 >;
 
 interface BrowserToolHistory {
   readonly items: readonly MaterializedContinuationItem[];
-  readonly outputRecords: Map<
-    MaterializedFunctionOutput,
-    Readonly<Record<string, unknown>> | null
-  >;
+  readonly outputRecords: Map<MaterializedFunctionOutput, Readonly<Record<string, unknown>> | null>;
   readonly currentRunCallIds: ReadonlySet<string>;
 }
 
 export interface BrowserScrollContinuation {
-  readonly next: "inspect" | "scroll";
-  readonly mode: "distance" | "traverse";
+  readonly next: 'inspect' | 'scroll';
+  readonly mode: 'distance' | 'traverse';
   readonly tabId: number;
   readonly target: string;
   readonly targetOptions?: readonly string[];
@@ -114,13 +111,11 @@ const MAX_EXPOSED_ASSET_IDS = 8;
 const MAX_BOUND_SCROLL_REFS = 32;
 
 export interface BrowserToolState {
-  readonly checkpoint: Pick<Checkpoint, "continuationItems" | "runId">;
+  readonly checkpoint: Pick<Checkpoint, 'continuationItems' | 'runId'>;
   readonly toolResults: readonly MaterializedToolResult[];
 }
 
-function availableAssetIds(
-  toolResults: readonly MaterializedToolResult[],
-): readonly string[] {
+function availableAssetIds(toolResults: readonly MaterializedToolResult[]): readonly string[] {
   const ids = [
     ...new Set(
       toolResults.flatMap((result) =>
@@ -135,11 +130,8 @@ function bindAvailableAssets(
   definition: ModelToolDefinition,
   assetIds: readonly string[],
 ): ModelToolDefinition {
-  if (definition.name !== "browser_paste_image" || assetIds.length === 0)
-    return definition;
-  const properties = definition.parameters.properties as Readonly<
-    Record<string, unknown>
-  >;
+  if (definition.name !== 'browser_paste_image' || assetIds.length === 0) return definition;
+  const properties = definition.parameters.properties as Readonly<Record<string, unknown>>;
   const assetId = properties.assetId as Readonly<Record<string, unknown>>;
   return {
     ...definition,
@@ -158,15 +150,13 @@ function bindScrollableTargets(
   refs: ReadonlySet<string>,
 ): ModelToolDefinition {
   if (
-    definition.name !== "browser_scroll" ||
+    definition.name !== 'browser_scroll' ||
     refs.size === 0 ||
     refs.size > MAX_BOUND_SCROLL_REFS
   ) {
     return definition;
   }
-  const properties = definition.parameters.properties as Readonly<
-    Record<string, unknown>
-  >;
+  const properties = definition.parameters.properties as Readonly<Record<string, unknown>>;
   const target = properties.target as Readonly<Record<string, unknown>>;
   return {
     ...definition,
@@ -185,18 +175,14 @@ function bindNetworkCapture(
   network: NetworkCapabilityState,
 ): ModelToolDefinition {
   if (
-    network.phase === "idle" ||
-    ![
-      "browser_network_stop",
-      "browser_network_list",
-      "browser_network_get",
-    ].includes(definition.name)
+    network.phase === 'idle' ||
+    !['browser_network_stop', 'browser_network_list', 'browser_network_get'].includes(
+      definition.name,
+    )
   ) {
     return definition;
   }
-  const properties = definition.parameters.properties as Readonly<
-    Record<string, unknown>
-  >;
+  const properties = definition.parameters.properties as Readonly<Record<string, unknown>>;
   const tabId = properties.tabId as Readonly<Record<string, unknown>>;
   return {
     ...definition,
@@ -207,7 +193,7 @@ function bindNetworkCapture(
         tabId: {
           ...tabId,
           enum: [network.tabId],
-          description: "Use the exact tab that owns this network capture.",
+          description: 'Use the exact tab that owns this network capture.',
         },
       },
     },
@@ -217,9 +203,7 @@ function bindNetworkCapture(
 function jsonRecord(value: string): Readonly<Record<string, unknown>> | null {
   try {
     const parsed: unknown = JSON.parse(value);
-    return typeof parsed === "object" &&
-      parsed !== null &&
-      !Array.isArray(parsed)
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? (parsed as Readonly<Record<string, unknown>>)
       : null;
   } catch {
@@ -247,8 +231,7 @@ function outputRecord(
   history: BrowserToolHistory,
   output: MaterializedFunctionOutput,
 ): Readonly<Record<string, unknown>> | null {
-  if (history.outputRecords.has(output))
-    return history.outputRecords.get(output) ?? null;
+  if (history.outputRecords.has(output)) return history.outputRecords.get(output) ?? null;
   const record = jsonRecord(output.output);
   history.outputRecords.set(output, record);
   return record;
@@ -267,17 +250,17 @@ function childRecord(
   key: string,
 ): Readonly<Record<string, unknown>> | null {
   const child = value[key];
-  return typeof child === "object" && child !== null && !Array.isArray(child)
+  return typeof child === 'object' && child !== null && !Array.isArray(child)
     ? (child as Readonly<Record<string, unknown>>)
     : null;
 }
 
 function isSemanticInspectionMode(value: unknown): boolean {
-  return value === "interactive" || value === "interactive_deep";
+  return value === 'interactive' || value === 'interactive_deep';
 }
 
 function integerContinuationDelta(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   return Math.sign(value) * Math.ceil(Math.abs(value));
 }
 
@@ -285,31 +268,26 @@ function embeddedInteractiveObservations(
   data: Readonly<Record<string, unknown>> | null,
 ): readonly Readonly<Record<string, unknown>>[] {
   if (data === null) return [];
-  const direct = [
-    childRecord(data, "verification"),
-    childRecord(data, "pageVerification"),
-  ].filter(
+  const direct = [childRecord(data, 'verification'), childRecord(data, 'pageVerification')].filter(
     (value): value is Readonly<Record<string, unknown>> => value !== null,
   );
   const segmented = Array.isArray(data.observations)
     ? data.observations.filter(
         (value): value is Readonly<Record<string, unknown>> =>
-          typeof value === "object" && value !== null && !Array.isArray(value),
+          typeof value === 'object' && value !== null && !Array.isArray(value),
       )
     : [];
   return [...direct, ...segmented].filter(
-    (value) =>
-      isSemanticInspectionMode(value.mode) &&
-      typeof value.snapshot === "string",
+    (value) => isSemanticInspectionMode(value.mode) && typeof value.snapshot === 'string',
   );
 }
 
 const SCROLL_INVALIDATING_TOOLS = new Set([
-  "browser_open_tab",
-  "browser_switch_tab",
-  "browser_close_tab",
-  "browser_navigate",
-  "browser_reload",
+  'browser_open_tab',
+  'browser_switch_tab',
+  'browser_close_tab',
+  'browser_navigate',
+  'browser_reload',
 ]);
 
 /** Reconstructs one unfinished virtualized scroll without adding mutable checkpoint state. */
@@ -319,12 +297,10 @@ export function browserScrollContinuationForCheckpoint(
   return browserScrollContinuation(browserToolHistory(state));
 }
 
-function browserScrollContinuation(
-  history: BrowserToolHistory,
-): BrowserScrollContinuation | null {
+function browserScrollContinuation(history: BrowserToolHistory): BrowserScrollContinuation | null {
   const calls = new Map<
     string,
-    Extract<MaterializedContinuationItem, { readonly type: "function_call" }>
+    Extract<MaterializedContinuationItem, { readonly type: 'function_call' }>
   >();
   const state: {
     continuation: BrowserScrollContinuation | null;
@@ -332,18 +308,18 @@ function browserScrollContinuation(
     inspectionFailures: number;
   } = { continuation: null, continuationFailures: 0, inspectionFailures: 0 };
   for (const item of history.items) {
-    if (item.type === "compaction") {
+    if (item.type === 'compaction') {
       calls.clear();
       state.continuation = null;
       state.continuationFailures = 0;
       state.inspectionFailures = 0;
       continue;
     }
-    if (item.type === "function_call") {
+    if (item.type === 'function_call') {
       calls.set(item.callId, browserHistoryCall(item));
       continue;
     }
-    if (item.type !== "function_call_output") continue;
+    if (item.type !== 'function_call_output') continue;
     const call = calls.get(item.callId);
     calls.delete(item.callId);
     if (!call) continue;
@@ -354,18 +330,15 @@ function browserScrollContinuation(
       state.inspectionFailures = 0;
       continue;
     }
-    if (call.name === "browser_inspect" && state.continuation !== null) {
+    if (call.name === 'browser_inspect' && state.continuation !== null) {
       if (output === null) {
         state.inspectionFailures += 1;
         // A forced inspection must not trap the model behind an unavailable debugger or guard.
-        if (
-          outputRecord(history, item)?.retryable === false ||
-          state.inspectionFailures >= 2
-        ) {
+        if (outputRecord(history, item)?.retryable === false || state.inspectionFailures >= 2) {
           state.continuation = null;
           state.continuationFailures = 0;
         } else {
-          state.continuation = { ...state.continuation, next: "inspect" };
+          state.continuation = { ...state.continuation, next: 'inspect' };
         }
         continue;
       }
@@ -380,22 +353,18 @@ function browserScrollContinuation(
           state.continuation = null;
           state.continuationFailures = 0;
         } else if (state.continuationFailures > 0) {
-          const refs = scrollableRefs(childRecord(output, "data"));
+          const refs = scrollableRefs(childRecord(output, 'data'));
           const target = refs.includes(state.continuation.target)
             ? state.continuation.target
             : refs.length === 1
               ? refs[0]
               : undefined;
-          if (
-            target === undefined &&
-            state.continuation.mode === "traverse" &&
-            refs.length > 1
-          ) {
+          if (target === undefined && state.continuation.mode === 'traverse' && refs.length > 1) {
             state.continuation = {
               ...state.continuation,
               target: refs[0] as string,
               targetOptions: refs,
-              next: "scroll",
+              next: 'scroll',
             };
           } else if (target === undefined) {
             state.continuation = null;
@@ -404,13 +373,13 @@ function browserScrollContinuation(
             state.continuation = {
               ...state.continuation,
               target,
-              next: "scroll",
+              next: 'scroll',
             };
           }
         } else {
           state.continuation = {
             ...state.continuation,
-            next: "scroll",
+            next: 'scroll',
           };
         }
       } else {
@@ -419,34 +388,31 @@ function browserScrollContinuation(
       }
       continue;
     }
-    if (call.name !== "browser_scroll") continue;
+    if (call.name !== 'browser_scroll') continue;
     state.inspectionFailures = 0;
     if (output === null) {
       if (state.continuation !== null) {
         state.continuationFailures += 1;
-        state.continuation = { ...state.continuation, next: "inspect" };
+        state.continuation = { ...state.continuation, next: 'inspect' };
       }
       continue;
     }
-    const data = childRecord(output, "data");
-    if (data?.action === "scroll" && data.mode === "traverse") {
+    const data = childRecord(output, 'data');
+    if (data?.action === 'scroll' && data.mode === 'traverse') {
       const arguments_ = jsonRecord(call.argumentsJson);
-      if (
-        data?.stopReason === "evidence_budget" ||
-        data?.stopReason === "segment_limit"
-      ) {
+      if (data?.stopReason === 'evidence_budget' || data?.stopReason === 'segment_limit') {
         state.continuation = null;
         state.continuationFailures = 0;
         continue;
       }
       if (
-        data?.action !== "scroll" ||
-        data.mode !== "traverse" ||
+        data?.action !== 'scroll' ||
+        data.mode !== 'traverse' ||
         data.continuationRequired !== true ||
-        typeof arguments_?.target !== "string" ||
-        typeof arguments_.maxSegments !== "number" ||
+        typeof arguments_?.target !== 'string' ||
+        typeof arguments_.maxSegments !== 'number' ||
         !Number.isInteger(arguments_.maxSegments) ||
-        typeof arguments_.stopText !== "string"
+        typeof arguments_.stopText !== 'string'
       ) {
         state.continuation = null;
         state.continuationFailures = 0;
@@ -454,10 +420,8 @@ function browserScrollContinuation(
       }
       const requestedDeltaX = integerContinuationDelta(arguments_.deltaX);
       const requestedDeltaY = integerContinuationDelta(arguments_.deltaY);
-      const nextDeltaX =
-        integerContinuationDelta(data.nextDeltaX) ?? requestedDeltaX;
-      const nextDeltaY =
-        integerContinuationDelta(data.nextDeltaY) ?? requestedDeltaY;
+      const nextDeltaX = integerContinuationDelta(data.nextDeltaX) ?? requestedDeltaX;
+      const nextDeltaY = integerContinuationDelta(data.nextDeltaY) ?? requestedDeltaY;
       if (
         requestedDeltaX === null ||
         requestedDeltaY === null ||
@@ -470,15 +434,12 @@ function browserScrollContinuation(
         continue;
       }
       state.continuationFailures =
-        state.continuation?.mode === "traverse"
-          ? state.continuationFailures + 1
-          : 1;
+        state.continuation?.mode === 'traverse' ? state.continuationFailures + 1 : 1;
       state.continuation = {
-        next: "inspect",
-        mode: "traverse",
+        next: 'inspect',
+        mode: 'traverse',
         tabId:
-          typeof arguments_.tabId === "number" &&
-          Number.isInteger(arguments_.tabId)
+          typeof arguments_.tabId === 'number' && Number.isInteger(arguments_.tabId)
             ? arguments_.tabId
             : 0,
         target: arguments_.target,
@@ -497,13 +458,13 @@ function browserScrollContinuation(
     const requestedDeltaY = arguments_?.deltaY;
     const needsBoundaryProbe = data?.needsBoundaryProbe === true;
     const incomplete =
-      data?.action === "scroll" &&
+      data?.action === 'scroll' &&
       data.requestedDeltaApplied === false &&
       data.boundaryVerified !== true &&
       remainingDeltaX !== null &&
       remainingDeltaY !== null &&
       (remainingDeltaX !== 0 || remainingDeltaY !== 0) &&
-      typeof arguments_?.target === "string";
+      typeof arguments_?.target === 'string';
     // A blocked wheel event is not unfinished virtualized traversal. Inspect once,
     // then allow the model to dismiss an overlay or choose another scroll target.
     const stalled =
@@ -518,27 +479,26 @@ function browserScrollContinuation(
       embeddedInteractiveObservations(data).length > 0 &&
       data?.verificationUnavailable !== true &&
       data?.continuationFailure === undefined;
-    if (data?.action !== "scroll" || typeof arguments_?.target !== "string") {
+    if (data?.action !== 'scroll' || typeof arguments_?.target !== 'string') {
       state.continuation = null;
       continue;
     }
     state.continuation = {
-      next: hasInteractiveEvidence ? "scroll" : "inspect",
-      mode: "distance",
+      next: hasInteractiveEvidence ? 'scroll' : 'inspect',
+      mode: 'distance',
       tabId:
-        typeof arguments_?.tabId === "number" &&
-        Number.isInteger(arguments_.tabId)
+        typeof arguments_?.tabId === 'number' && Number.isInteger(arguments_.tabId)
           ? arguments_.tabId
           : 0,
       target: arguments_.target as string,
       maxSegments: 1,
-      stopText: "",
+      stopText: '',
       remainingDeltaX: incomplete && !stalled ? (remainingDeltaX ?? 0) : 0,
       remainingDeltaY: incomplete && !stalled ? (remainingDeltaY ?? 0) : 0,
       ...(needsBoundaryProbe &&
-      typeof requestedDeltaX === "number" &&
+      typeof requestedDeltaX === 'number' &&
       Number.isFinite(requestedDeltaX) &&
-      typeof requestedDeltaY === "number" &&
+      typeof requestedDeltaY === 'number' &&
       Number.isFinite(requestedDeltaY) &&
       (requestedDeltaX !== 0 || requestedDeltaY !== 0)
         ? {
@@ -561,35 +521,27 @@ function browserScrollContinuation(
 }
 
 function refWithAction(value: unknown, action: string): string | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return null;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const entry = value as Readonly<Record<string, unknown>>;
   const actions = Array.isArray(entry.a)
     ? entry.a
     : Array.isArray(entry.actions)
       ? entry.actions
       : [];
-  return typeof entry.ref === "string" && actions.includes(action)
-    ? entry.ref
-    : null;
+  return typeof entry.ref === 'string' && actions.includes(action) ? entry.ref : null;
 }
 
-function semanticUpsertEntry(
-  value: unknown,
-): Readonly<Record<string, unknown>> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return null;
+function semanticUpsertEntry(value: unknown): Readonly<Record<string, unknown>> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const item = value as Readonly<Record<string, unknown>>;
-  return childRecord(item, "e") ?? item;
+  return childRecord(item, 'e') ?? item;
 }
 
 function scrollableRefFromEntry(value: unknown): string | null {
-  return refWithAction(value, "scroll");
+  return refWithAction(value, 'scroll');
 }
 
-function scrollableRefs(
-  data: Readonly<Record<string, unknown>> | null,
-): readonly string[] {
+function scrollableRefs(data: Readonly<Record<string, unknown>> | null): readonly string[] {
   if (data === null || !isSemanticInspectionMode(data.mode)) return [];
   const refs = new Set<string>();
   if (Array.isArray(data.elements)) {
@@ -608,25 +560,21 @@ function scrollableRefs(
   return [...refs];
 }
 
-function coverageScrollTargets(
-  data: Readonly<Record<string, unknown>>,
-): readonly string[] {
-  const coverage = childRecord(data, "coverage");
+function coverageScrollTargets(data: Readonly<Record<string, unknown>>): readonly string[] {
+  const coverage = childRecord(data, 'coverage');
   if (!Array.isArray(coverage?.targets)) return [];
   return coverage.targets.filter(
     (target): target is string =>
-      typeof target === "string" && target.length > 0 && target.length <= 128,
+      typeof target === 'string' && target.length > 0 && target.length <= 128,
   );
 }
 
 function browserToolName(value: string): BrowserToolName | null {
-  return Object.hasOwn(BROWSER_TOOL_SPEC_BY_NAME, value)
-    ? (value as BrowserToolName)
-    : null;
+  return Object.hasOwn(BROWSER_TOOL_SPEC_BY_NAME, value) ? (value as BrowserToolName) : null;
 }
 
 function selectableRefFromEntry(value: unknown): string | null {
-  return refWithAction(value, "set_checked");
+  return refWithAction(value, 'set_checked');
 }
 
 function applySemanticRefState(
@@ -634,7 +582,7 @@ function applySemanticRefState(
   refs: Set<string>,
   refFromEntry: (value: unknown) => string | null,
 ): void {
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return;
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return;
   const record = data as Readonly<Record<string, unknown>>;
   if (isSemanticInspectionMode(record.mode) && Array.isArray(record.elements)) {
     refs.clear();
@@ -645,23 +593,22 @@ function applySemanticRefState(
   }
   if (Array.isArray(record.remove)) {
     for (const identity of record.remove) {
-      if (typeof identity === "string" && identity.startsWith("ref:"))
+      if (typeof identity === 'string' && identity.startsWith('ref:'))
         refs.delete(identity.slice(4));
     }
   }
   if (Array.isArray(record.upsert)) {
     for (const item of record.upsert) {
-      if (typeof item !== "object" || item === null || Array.isArray(item))
-        continue;
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
       const value = item as Readonly<Record<string, unknown>>;
       const entry = semanticUpsertEntry(value);
       const identity =
-        typeof value.k === "string"
+        typeof value.k === 'string'
           ? value.k
-          : typeof entry?.ref === "string"
+          : typeof entry?.ref === 'string'
             ? `ref:${entry.ref}`
-            : "";
-      if (identity.startsWith("ref:")) refs.delete(identity.slice(4));
+            : '';
+      if (identity.startsWith('ref:')) refs.delete(identity.slice(4));
       const ref = refFromEntry(entry);
       if (ref) refs.add(ref);
     }
@@ -675,14 +622,12 @@ function applySuccessfulBrowserResult(
   currentRun: boolean,
 ): void {
   const data =
-    typeof result.data === "object" &&
-    result.data !== null &&
-    !Array.isArray(result.data)
+    typeof result.data === 'object' && result.data !== null && !Array.isArray(result.data)
       ? (result.data as Readonly<Record<string, unknown>>)
       : null;
   state.inspectSatisfiedByLatestScroll = false;
-  if (name === "browser_inspect") {
-    state.visualSnapshotCurrent = data?.mode === "screenshot";
+  if (name === 'browser_inspect') {
+    state.visualSnapshotCurrent = data?.mode === 'screenshot';
     state.semanticSnapshotCurrent = isSemanticInspectionMode(data?.mode);
     applySemanticRefState(data, state.selectableRefs, selectableRefFromEntry);
     applySemanticRefState(data, state.scrollableRefs, scrollableRefFromEntry);
@@ -700,10 +645,10 @@ function applySuccessfulBrowserResult(
     state.semanticSnapshotCurrent = false;
   }
   if (
-    name === "browser_navigate" ||
-    name === "browser_reload" ||
-    name === "browser_switch_tab" ||
-    name === "browser_close_tab"
+    name === 'browser_navigate' ||
+    name === 'browser_reload' ||
+    name === 'browser_switch_tab' ||
+    name === 'browser_close_tab'
   ) {
     state.selectableRefs.clear();
     state.scrollableRefs.clear();
@@ -711,24 +656,16 @@ function applySuccessfulBrowserResult(
   if (currentRun) applySuccessfulNetworkResult(name, result, data, state);
   const embeddedObservations = embeddedInteractiveObservations(data);
   state.inspectSatisfiedByLatestScroll =
-    name === "browser_scroll" &&
-    data?.mode !== "traverse" &&
+    name === 'browser_scroll' &&
+    data?.mode !== 'traverse' &&
     data?.verificationUnavailable !== true &&
     data?.continuationFailure === undefined &&
     embeddedObservations.length > 0 &&
     embeddedObservations.every((observation) => observation.truncated !== true);
   for (const observation of embeddedObservations) {
     state.semanticSnapshotCurrent = true;
-    applySemanticRefState(
-      observation,
-      state.selectableRefs,
-      selectableRefFromEntry,
-    );
-    applySemanticRefState(
-      observation,
-      state.scrollableRefs,
-      scrollableRefFromEntry,
-    );
+    applySemanticRefState(observation, state.selectableRefs, selectableRefFromEntry);
+    applySemanticRefState(observation, state.scrollableRefs, scrollableRefFromEntry);
     const coverageTargets = coverageScrollTargets(observation);
     if (coverageTargets.length > 0) {
       state.scrollableRefs.clear();
@@ -738,15 +675,11 @@ function applySuccessfulBrowserResult(
 }
 
 function safeTabId(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : null;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function safeGeneration(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : null;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function applySuccessfulNetworkResult(
@@ -756,33 +689,33 @@ function applySuccessfulNetworkResult(
   state: CapabilityState,
 ): void {
   const tabId = safeTabId(result.tabId);
-  if (name === "browser_network_start") {
+  if (name === 'browser_network_start') {
     if (tabId === null) return;
     state.network = {
-      phase: "capturing",
+      phase: 'capturing',
       tabId,
       generation: safeGeneration(data?.generation),
     };
     return;
   }
-  if (state.network.phase === "idle" || tabId !== state.network.tabId) return;
-  if (name === "browser_network_stop" && state.network.phase === "capturing") {
+  if (state.network.phase === 'idle' || tabId !== state.network.tabId) return;
+  if (name === 'browser_network_stop' && state.network.phase === 'capturing') {
     state.network =
       data?.startedAt === null
-        ? { phase: "idle" }
+        ? { phase: 'idle' }
         : {
-            phase: "frozen",
+            phase: 'frozen',
             tabId: state.network.tabId,
             generation: state.network.generation,
           };
     return;
   }
   if (
-    name === "browser_network_list" &&
-    (state.network.phase === "frozen" || state.network.phase === "listed")
+    name === 'browser_network_list' &&
+    (state.network.phase === 'frozen' || state.network.phase === 'listed')
   ) {
     state.network = {
-      phase: "listed",
+      phase: 'listed',
       tabId: state.network.tabId,
       generation: state.network.generation,
     };
@@ -797,7 +730,7 @@ function availableBrowserToolDefinitions(
   const state: CapabilityState = {
     semanticSnapshotCurrent: false,
     visualSnapshotCurrent: false,
-    network: { phase: "idle" },
+    network: { phase: 'idle' },
     inspectSatisfiedByLatestScroll: false,
     selectableRefs: new Set(),
     scrollableRefs: new Set(),
@@ -805,13 +738,13 @@ function availableBrowserToolDefinitions(
   };
   const pendingCalls = new Map<
     string,
-    Extract<MaterializedContinuationItem, { readonly type: "function_call" }>
+    Extract<MaterializedContinuationItem, { readonly type: 'function_call' }>
   >();
   for (const item of history.items) {
-    if (item.type === "compaction") {
+    if (item.type === 'compaction') {
       state.semanticSnapshotCurrent = false;
       state.visualSnapshotCurrent = false;
-      state.network = { phase: "idle" };
+      state.network = { phase: 'idle' };
       state.inspectSatisfiedByLatestScroll = false;
       state.selectableRefs.clear();
       state.scrollableRefs.clear();
@@ -819,11 +752,11 @@ function availableBrowserToolDefinitions(
       pendingCalls.clear();
       continue;
     }
-    if (item.type === "function_call") {
+    if (item.type === 'function_call') {
       pendingCalls.set(item.callId, browserHistoryCall(item));
       continue;
     }
-    if (item.type !== "function_call_output") continue;
+    if (item.type !== 'function_call_output') continue;
     const call = pendingCalls.get(item.callId);
     pendingCalls.delete(item.callId);
     if (!call) continue;
@@ -832,30 +765,17 @@ function availableBrowserToolDefinitions(
     state.usedTools.add(name);
     const output = successfulOutputRecord(history, item);
     if (output) {
-      applySuccessfulBrowserResult(
-        name,
-        output,
-        state,
-        history.currentRunCallIds.has(item.callId),
-      );
+      applySuccessfulBrowserResult(name, output, state, history.currentRunCallIds.has(item.callId));
       continue;
     }
     state.inspectSatisfiedByLatestScroll = false;
     const failed = outputRecord(history, item);
     for (const observation of embeddedInteractiveObservations(
-      failed === null ? null : childRecord(failed, "data"),
+      failed === null ? null : childRecord(failed, 'data'),
     )) {
       state.semanticSnapshotCurrent = true;
-      applySemanticRefState(
-        observation,
-        state.selectableRefs,
-        selectableRefFromEntry,
-      );
-      applySemanticRefState(
-        observation,
-        state.scrollableRefs,
-        scrollableRefFromEntry,
-      );
+      applySemanticRefState(observation, state.selectableRefs, selectableRefFromEntry);
+      applySemanticRefState(observation, state.scrollableRefs, scrollableRefFromEntry);
       const coverageTargets = coverageScrollTargets(observation);
       if (coverageTargets.length > 0) {
         state.scrollableRefs.clear();
@@ -874,40 +794,33 @@ function availableBrowserToolDefinitions(
   ]);
   // A successful scroll already returns the latest interactive state. Suppress one immediately
   // redundant inspection, while preserving it whenever evidence was unavailable or truncated.
-  if (state.inspectSatisfiedByLatestScroll) enabled.delete("browser_inspect");
+  if (state.inspectSatisfiedByLatestScroll) enabled.delete('browser_inspect');
   if (state.visualSnapshotCurrent) {
-    enabled.add("browser_click_point");
-    enabled.add("browser_drag_point");
+    enabled.add('browser_click_point');
+    enabled.add('browser_drag_point');
   } else {
-    enabled.delete("browser_click_point");
-    enabled.delete("browser_drag_point");
+    enabled.delete('browser_click_point');
+    enabled.delete('browser_drag_point');
   }
-  if (state.selectableRefs.size >= 2) enabled.add("browser_set_checked_many");
+  if (state.selectableRefs.size >= 2) enabled.add('browser_set_checked_many');
 
   const assetIds = availableAssetIds(source.toolResults);
-  if (assetIds.length > 0) enabled.add("browser_paste_image");
-  return BROWSER_TOOL_DEFINITIONS.filter(({ name }) =>
-    enabled.has(name as BrowserToolName),
-  ).map((definition) =>
-    bindNetworkCapture(
-      bindScrollableTargets(
-        bindAvailableAssets(definition, assetIds),
-        state.scrollableRefs,
+  if (assetIds.length > 0) enabled.add('browser_paste_image');
+  return BROWSER_TOOL_DEFINITIONS.filter(({ name }) => enabled.has(name as BrowserToolName)).map(
+    (definition) =>
+      bindNetworkCapture(
+        bindScrollableTargets(bindAvailableAssets(definition, assetIds), state.scrollableRefs),
+        state.network,
       ),
-      state.network,
-    ),
   );
 }
 
 function constrainedContinuationDefinition(
   continuation: BrowserScrollContinuation,
 ): ModelToolDefinition {
-  const name =
-    continuation.next === "inspect" ? "browser_inspect" : "browser_scroll";
+  const name = continuation.next === 'inspect' ? 'browser_inspect' : 'browser_scroll';
   const definition = BROWSER_TOOL_SPEC_BY_NAME[name].definition;
-  const properties = definition.parameters.properties as Readonly<
-    Record<string, unknown>
-  >;
+  const properties = definition.parameters.properties as Readonly<Record<string, unknown>>;
   const hasRemainingDistance =
     continuation.remainingDeltaX !== 0 || continuation.remainingDeltaY !== 0;
   const requiresBoundaryProbe =
@@ -922,21 +835,21 @@ function constrainedContinuationDefinition(
   return {
     ...definition,
     description:
-      continuation.next === "inspect"
-        ? continuation.mode === "traverse"
-          ? "A bounded traversal still requires more evidence, but its latest page state was unavailable or made no reliable progress. Inspect one fresh full interactive state, then resume the same traversal before any final answer."
+      continuation.next === 'inspect'
+        ? continuation.mode === 'traverse'
+          ? 'A bounded traversal still requires more evidence, but its latest page state was unavailable or made no reliable progress. Inspect one fresh full interactive state, then resume the same traversal before any final answer.'
           : hasRemainingDistance
-            ? "A virtualized scroll still has unconsumed distance. Inspect the newly exposed interactive batch before any further scrolling or final answer."
+            ? 'A virtualized scroll still has unconsumed distance. Inspect the newly exposed interactive batch before any further scrolling or final answer.'
             : requiresBoundaryProbe
-              ? "The scroll only just reached an apparent boundary. Inspect the exposed batch, then verify the boundary with one same-direction probe before any final answer."
-              : "Inspect the current interactive state and any blocking overlay after the scroll attempt before any further action or final answer."
-        : continuation.mode === "traverse"
+              ? 'The scroll only just reached an apparent boundary. Inspect the exposed batch, then verify the boundary with one same-direction probe before any final answer.'
+              : 'Inspect the current interactive state and any blocking overlay after the scroll attempt before any further action or final answer.'
+        : continuation.mode === 'traverse'
           ? continuation.targetOptions !== undefined
-            ? "Continue the same unfinished bounded traversal. Choose the semantically matching target from the fresh schema-constrained refs, preserve its direction, stop marker, and segment bound, and do not finish while continuation is required."
-            : "Continue the same unfinished bounded traversal. Preserve its direction, stop marker, and segment bound; do not switch strategy or finish while continuation is required."
+            ? 'Continue the same unfinished bounded traversal. Choose the semantically matching target from the fresh schema-constrained refs, preserve its direction, stop marker, and segment bound, and do not finish while continuation is required.'
+            : 'Continue the same unfinished bounded traversal. Preserve its direction, stop marker, and segment bound; do not switch strategy or finish while continuation is required.'
           : requiresBoundaryProbe && !hasRemainingDistance
-            ? "Verify the apparent boundary with one same-direction scroll probe. Use the schema-constrained distance and current scrollable ref; do not finish yet."
-            : "Continue the unfinished virtualized scroll after reading the exposed batch. Use the schema-constrained distance and the current scrollable ref; do not finish yet.",
+            ? 'Verify the apparent boundary with one same-direction scroll probe. Use the schema-constrained distance and current scrollable ref; do not finish yet.'
+            : 'Continue the unfinished virtualized scroll after reading the exposed batch. Use the schema-constrained distance and the current scrollable ref; do not finish yet.',
     parameters: {
       ...definition.parameters,
       properties: {
@@ -945,15 +858,15 @@ function constrainedContinuationDefinition(
           ...(properties.tabId as Readonly<Record<string, unknown>>),
           enum: [continuation.tabId],
         },
-        ...(continuation.next === "inspect"
+        ...(continuation.next === 'inspect'
           ? {
               mode: {
                 ...(properties.mode as Readonly<Record<string, unknown>>),
-                enum: ["interactive"],
+                enum: ['interactive'],
               },
               since: {
                 ...(properties.since as Readonly<Record<string, unknown>>),
-                enum: [""],
+                enum: [''],
               },
             }
           : {
@@ -970,9 +883,7 @@ function constrainedContinuationDefinition(
                 enum: [nextDeltaY],
               },
               maxSegments: {
-                ...(properties.maxSegments as Readonly<
-                  Record<string, unknown>
-                >),
+                ...(properties.maxSegments as Readonly<Record<string, unknown>>),
                 enum: [continuation.maxSegments],
               },
               stopText: {
@@ -986,19 +897,14 @@ function constrainedContinuationDefinition(
 }
 
 /** Preserves unconsumed virtualized distance and forces only genuinely missing evidence. */
-export function browserToolContractForCheckpoint(
-  state: BrowserToolState,
-): BrowserToolContract {
+export function browserToolContractForCheckpoint(state: BrowserToolState): BrowserToolContract {
   const history = browserToolHistory(state);
   const scrollContinuation = browserScrollContinuation(history);
   if (scrollContinuation !== null) {
-    const name =
-      scrollContinuation.next === "inspect"
-        ? "browser_inspect"
-        : "browser_scroll";
+    const name = scrollContinuation.next === 'inspect' ? 'browser_inspect' : 'browser_scroll';
     return {
       tools: [constrainedContinuationDefinition(scrollContinuation)],
-      toolChoice: { type: "function", name },
+      toolChoice: { type: 'function', name },
       scrollContinuation,
     };
   }

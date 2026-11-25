@@ -1,10 +1,10 @@
 import type {
   TranslationTexts,
   TranslationLensOptions,
-} from "../../translation/region-translation";
-import type { ReasoningEffort } from "../reasoning-effort";
-import type { SelectionTranslationPageOptions } from "../../translation/selection-translation";
-import type { CredentialSyncSelection } from "../../providers/provider";
+} from '../../translation/region-translation';
+import type { ReasoningEffort } from '../reasoning-effort';
+import type { SelectionTranslationPageOptions } from '../../translation/selection-translation';
+import type { CredentialSyncSelection } from '../../providers/provider';
 
 export const PROTOCOL_VERSION = 1 as const;
 
@@ -16,100 +16,90 @@ export interface Message<TType extends string, TPayload> {
 }
 
 export type ExtensionMessage =
-  | Message<"system.ping", Record<string, never>>
-  | Message<"panel.getStateVersion", Record<string, never>>
+  | Message<'system.ping', Record<string, never>>
+  | Message<'panel.getStateVersion', Record<string, never>>
+  | Message<'panel.getSnapshot', { tabId: number; conversationId?: string | undefined }>
+  | Message<'panel.getTaskDetails', { taskId: string }>
   | Message<
-      "panel.getSnapshot",
-      { tabId: number; conversationId?: string | undefined }
-    >
-  | Message<"panel.getTaskDetails", { taskId: string }>
-  | Message<
-      "chat.submit",
+      'chat.submit',
       {
         tabId: number;
         conversationId?: string | undefined;
         text: string;
         attachmentIds: readonly string[];
-        replyTo?:
-          { readonly messageId: string; readonly taskId: string } | undefined;
+        replyTo?: { readonly messageId: string; readonly taskId: string } | undefined;
       }
     >
+  | Message<'chat.supplement', { taskId: string; text: string; attachmentIds: readonly string[] }>
+  | Message<'conversation.clear', { conversationId: string }>
+  | Message<'sandbox.getConsole', Record<string, never>>
+  | Message<'settings.get', Record<string, never>>
+  | Message<'settings.syncProviderToken', CredentialSyncSelection>
   | Message<
-      "chat.supplement",
-      { taskId: string; text: string; attachmentIds: readonly string[] }
-    >
-  | Message<"conversation.clear", { conversationId: string }>
-  | Message<"sandbox.getConsole", Record<string, never>>
-  | Message<"settings.get", Record<string, never>>
-  | Message<"settings.syncProviderToken", CredentialSyncSelection>
-  | Message<
-      "settings.save",
+      'settings.save',
       {
         providerId?: string | undefined;
         model?: string | undefined;
         reasoningEffort: ReasoningEffort;
-        credentialSource?: "manual" | "sandbox" | undefined;
+        credentialSource?: 'manual' | 'sandbox' | undefined;
         authPath?: string | undefined;
         systemPrompt: string;
-        language: "system" | "zh-CN" | "en" | "ja";
+        language: 'system' | 'zh-CN' | 'en' | 'ja';
         accessToken?: string | undefined;
         sandboxServer?: string | undefined;
         sandboxToken?: string | undefined;
       }
     >
-  | Message<"task.getSnapshot", { taskId: string }>
-  | Message<"task.pause", { taskId: string }>
-  | Message<"task.resume", { taskId: string }>
-  | Message<"task.retry", { taskId: string }>
-  | Message<"task.cancel", { taskId: string }>
-  | Message<"task.clearContext", { taskId: string }>
-  | Message<
-      "screenshot.capture",
-      { tabId: number; mode: "viewport" | "region" }
-    >
-  | Message<"image.preview.open", { tabId: number; attachmentId: string }>
-  | Message<"page.features.ensure", { tabId: number }>
-  | Message<"translation.toggle", { tabId: number }>
-  | Message<"translation.getState", { tabId: number } | { sessionId: string }>
-  | Message<"translation.read", TranslationTexts>
-  | Message<"translation.cancel", { sessionId: string }>;
+  | Message<'task.getSnapshot', { taskId: string }>
+  | Message<'task.pause', { taskId: string }>
+  | Message<'task.resume', { taskId: string }>
+  | Message<'task.retry', { taskId: string }>
+  | Message<'task.cancel', { taskId: string }>
+  | Message<'task.clearContext', { taskId: string }>
+  | Message<'screenshot.capture', { tabId: number; mode: 'viewport' | 'region' }>
+  | Message<'image.preview.open', { tabId: number; attachmentId: string }>
+  | Message<'page.features.ensure', { tabId: number }>
+  | Message<'translation.toggle', { tabId: number }>
+  | Message<'translation.getState', { tabId: number } | { sessionId: string }>
+  | Message<'translation.read', TranslationTexts>
+  | Message<'translation.cancel', { sessionId: string }>;
 
 export interface PanelStateChangedNotification {
   readonly version: typeof PROTOCOL_VERSION;
-  readonly type: "panel.stateChanged";
+  readonly type: 'panel.stateChanged';
   readonly stateVersion: number;
 }
 
 export interface TranslationStateChangedNotification {
   readonly version: typeof PROTOCOL_VERSION;
-  readonly type: "translation.stateChanged";
+  readonly type: 'translation.stateChanged';
   readonly tabId: number;
 }
 
 export type PageCommand =
-  | Message<"page.ping", Record<string, never>>
-  | Message<"page.content.read", Record<string, never>>
+  | Message<'page.ping', Record<string, never>>
+  | Message<'page.content.read', Record<string, never>>
   | Message<
-      "page.action.perform",
-      { action: "scroll"; target: "viewport"; deltaX: number; deltaY: number }
+      'page.action.perform',
+      { action: 'scroll'; target: 'viewport'; deltaX: number; deltaY: number }
     >
   | Message<
-      "page.pointer.show",
+      'page.pointer.show',
       {
         x: number;
         y: number;
         fromX: number;
         fromY: number;
-        effect: "move" | "click" | "double_click" | "drag";
+        effect: 'move' | 'click' | 'double_click' | 'drag';
       }
     >
-  | Message<"page.screenshot.select", Record<string, never>>
-  | Message<"page.overlays.setHidden", { hidden: boolean }>
-  | Message<"page.imagePreview.open", { src: string; alt: string }>
-  | Message<"page.translation.toggle", TranslationLensOptions>
-  | Message<"page.translation.selection.open", SelectionTranslationPageOptions>
-  | Message<"page.translation.getState", Record<string, never>>
-  | Message<"page.translation.close", Record<string, never>>;
+  | Message<'page.screenshot.select', Record<string, never>>
+  | Message<'page.overlays.setHidden', { hidden: boolean }>
+  | Message<'page.imagePreview.open', { src: string; alt: string }>
+  | Message<'page.translation.toggle', TranslationLensOptions>
+  | Message<'page.translation.selection.open', SelectionTranslationPageOptions>
+  | Message<'page.translation.getState', Record<string, never>>
+  | Message<'page.translation.close', Record<string, never>>;
 
 export interface ExtensionError {
   code: string;

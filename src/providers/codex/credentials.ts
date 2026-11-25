@@ -1,8 +1,8 @@
-import type { SettingsStore } from "../../persistence/settings-store";
-import type { SandboxClient } from "../../sandbox/sandbox-client";
-import type { CredentialSyncStatus, ProviderCredentialSync } from "../provider";
-import { providerErrorFromCode } from "../provider-error";
-import { extractAccessTokenClaims } from "./access-token";
+import type { SettingsStore } from '../../persistence/settings-store';
+import type { SandboxClient } from '../../sandbox/sandbox-client';
+import type { CredentialSyncStatus, ProviderCredentialSync } from '../provider';
+import { providerErrorFromCode } from '../provider-error';
+import { extractAccessTokenClaims } from './access-token';
 
 const TOKEN_CACHE_MS = 5 * 60_000;
 const TOKEN_EXPIRY_SAFETY_MARGIN_MS = 30_000;
@@ -23,33 +23,27 @@ interface SandboxCredential {
 
 function isTokenUsable(token: CachedSandboxToken, now: number): boolean {
   if (now - token.syncedAt >= TOKEN_CACHE_MS) return false;
-  if (
-    token.expiresAtMs !== null &&
-    now >= token.expiresAtMs - TOKEN_EXPIRY_SAFETY_MARGIN_MS
-  ) {
+  if (token.expiresAtMs !== null && now >= token.expiresAtMs - TOKEN_EXPIRY_SAFETY_MARGIN_MS) {
     return false;
   }
   return true;
 }
 
-function awaitWithSignal<T>(
-  promise: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal === undefined) return promise;
-  if (signal.aborted) return Promise.reject(providerErrorFromCode("ABORTED"));
+  if (signal.aborted) return Promise.reject(providerErrorFromCode('ABORTED'));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
-      reject(providerErrorFromCode("ABORTED"));
+      reject(providerErrorFromCode('ABORTED'));
     };
-    signal.addEventListener("abort", onAbort, { once: true });
+    signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       (value) => {
-        signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener('abort', onAbort);
         resolve(value);
       },
       (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
+        signal.removeEventListener('abort', onAbort);
         reject(error);
       },
     );
@@ -61,41 +55,34 @@ export class CodexCredentials {
   private credential: SandboxCredential | null = null;
 
   readonly credentialSync: ProviderCredentialSync = {
-    getStatus: async () => (await this.currentCredential())?.status ?? "idle",
+    getStatus: async () => (await this.currentCredential())?.status ?? 'idle',
     refresh: async () => {
       const credential = await this.currentCredential();
-      if (!credential) return "idle";
+      if (!credential) return 'idle';
       return this.refresh(credential).then(
-        () => "synced",
-        () => "failed",
+        () => 'synced',
+        () => 'failed',
       );
     },
   };
 
   constructor(
     private readonly manual: { getAccessToken(): Promise<string | undefined> },
-    private readonly settings: Pick<SettingsStore, "get">,
-    private readonly sandbox: Pick<
-      SandboxClient,
-      "configurationKey" | "readCredential"
-    >,
+    private readonly settings: Pick<SettingsStore, 'get'>,
+    private readonly sandbox: Pick<SandboxClient, 'configurationKey' | 'readCredential'>,
   ) {}
 
   invalidate(staleToken?: string): void {
     if (!this.credential?.token) return;
-    if (
-      staleToken === undefined ||
-      this.credential.token.value === staleToken
-    ) {
+    if (staleToken === undefined || this.credential.token.value === staleToken) {
       delete this.credential.token;
     }
   }
 
   async getAccessToken(signal?: AbortSignal): Promise<string | undefined> {
-    if (signal?.aborted) throw providerErrorFromCode("ABORTED");
+    if (signal?.aborted) throw providerErrorFromCode('ABORTED');
     const credential = await awaitWithSignal(this.currentCredential(), signal);
-    if (!credential)
-      return awaitWithSignal(this.manual.getAccessToken(), signal);
+    if (!credential) return awaitWithSignal(this.manual.getAccessToken(), signal);
     const token = credential.token;
     if (token && isTokenUsable(token, Date.now())) return token.value;
     return awaitWithSignal(this.refresh(credential), signal);
@@ -103,20 +90,17 @@ export class CodexCredentials {
 
   private async currentCredential(): Promise<SandboxCredential | null> {
     const settings = await this.settings.get();
-    if (settings.credentialSource !== "sandbox") {
+    if (settings.credentialSource !== 'sandbox') {
       this.credential = null;
       return null;
     }
-    const path = settings.authPath || "~/.codex/auth.json";
+    const path = settings.authPath || '~/.codex/auth.json';
     const configuration = await this.sandbox.configurationKey();
-    if (
-      this.credential?.path !== path ||
-      this.credential.configuration !== configuration
-    ) {
+    if (this.credential?.path !== path || this.credential.configuration !== configuration) {
       this.credential = {
         path,
         configuration,
-        status: configuration ? "idle" : "failed",
+        status: configuration ? 'idle' : 'failed',
       };
     }
     return this.credential;
@@ -125,31 +109,25 @@ export class CodexCredentials {
   private async refresh(credential: SandboxCredential): Promise<string> {
     if (credential.pending) return credential.pending;
     if (!credential.configuration)
-      throw providerErrorFromCode("AUTH", { credentialSource: "sandbox" });
+      throw providerErrorFromCode('AUTH', { credentialSource: 'sandbox' });
     credential.pending = this.sandbox
-      .readCredential(
-        credential.path,
-        ["tokens", "access_token"],
-        AbortSignal.timeout(10_000),
-      )
+      .readCredential(credential.path, ['tokens', 'access_token'], AbortSignal.timeout(10_000))
       .then(async (token) => {
-        if (
-          (await this.sandbox.configurationKey()) !== credential.configuration
-        )
-          throw providerErrorFromCode("AUTH");
+        if ((await this.sandbox.configurationKey()) !== credential.configuration)
+          throw providerErrorFromCode('AUTH');
         const claims = extractAccessTokenClaims(token);
         credential.token = {
           value: token,
           syncedAt: Date.now(),
           expiresAtMs: claims.expiresAtMs,
         };
-        credential.status = "synced";
+        credential.status = 'synced';
         return token;
       })
       .catch(() => {
         delete credential.token;
-        credential.status = "failed";
-        throw providerErrorFromCode("AUTH", { credentialSource: "sandbox" });
+        credential.status = 'failed';
+        throw providerErrorFromCode('AUTH', { credentialSource: 'sandbox' });
       })
       .finally(() => {
         delete credential.pending;

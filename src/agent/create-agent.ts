@@ -1,44 +1,38 @@
-import type { BrowserExecutionPort } from "../browser/browser-execution-types";
-import type { AttachmentRepository } from "../persistence/attachment-repository";
-import type { ConversationRepository } from "../persistence/conversation-repository";
-import type { CredentialStore } from "../persistence/credential-store";
-import type { SettingsStore } from "../persistence/settings-store";
-import type { TaskRepository } from "../persistence/task-repository";
-import { createProviders } from "../providers/discover";
-import { SandboxClient } from "../sandbox/sandbox-client";
-import type { SandboxExecutionPort } from "../sandbox/sandbox-tool-executor";
-import type { IdGenerator } from "../shared/ids";
-import type { Clock } from "../shared/time";
-import { RecoveryScanner } from "../tasks/recovery-scanner";
-import { TaskCommandService } from "../tasks/task-command-service";
-import { TaskCoordinator } from "../tasks/task-coordinator";
-import type { TaskHistoryReaderPort } from "../tasks/task-history-reader";
-import { discoverTools } from "../tools/discover";
-import { bindToolRuntime } from "../tools/registry";
-import { ToolServiceResolver } from "../tools/service-resolver";
-import { browserService } from "../tools/browser/service";
-import { historyService } from "../tools/history/service";
-import {
-  createSandboxToolService,
-  sandboxService,
-} from "../tools/sandbox/service";
-import { AgentFacade, type Agent } from "./agent";
-import { AgentRuntime } from "./agent-runtime";
-import { TaskExecutor } from "./task-executor";
+import type { BrowserExecutionPort } from '../browser/browser-execution-types';
+import type { AttachmentRepository } from '../persistence/attachment-repository';
+import type { ConversationRepository } from '../persistence/conversation-repository';
+import type { CredentialStore } from '../persistence/credential-store';
+import type { SettingsStore } from '../persistence/settings-store';
+import type { TaskRepository } from '../persistence/task-repository';
+import { createProviders } from '../providers/discover';
+import { SandboxClient } from '../sandbox/sandbox-client';
+import type { SandboxExecutionPort } from '../sandbox/sandbox-tool-executor';
+import type { IdGenerator } from '../shared/ids';
+import type { Clock } from '../shared/time';
+import { RecoveryScanner } from '../tasks/recovery-scanner';
+import { TaskCommandService } from '../tasks/task-command-service';
+import { TaskCoordinator } from '../tasks/task-coordinator';
+import type { TaskHistoryReaderPort } from '../tasks/task-history-reader';
+import { discoverTools } from '../tools/discover';
+import { bindToolRuntime } from '../tools/registry';
+import { ToolServiceResolver } from '../tools/service-resolver';
+import { browserService } from '../tools/browser/service';
+import { historyService } from '../tools/history/service';
+import { createSandboxToolService, sandboxService } from '../tools/sandbox/service';
+import { AgentFacade, type Agent } from './agent';
+import { AgentRuntime } from './agent-runtime';
+import { TaskExecutor } from './task-executor';
 
 /** Host-owned services needed to bind one isolated Agent runtime. */
 export interface AgentHost {
   readonly tasks: TaskRepository;
   readonly conversations: ConversationRepository;
-  readonly attachments: Pick<AttachmentRepository, "get">;
+  readonly attachments: Pick<AttachmentRepository, 'get'>;
   readonly credentials: CredentialStore;
-  readonly settings: Pick<SettingsStore, "get">;
+  readonly settings: Pick<SettingsStore, 'get'>;
   readonly browser: BrowserExecutionPort;
   readonly sandbox?: SandboxExecutionPort;
-  readonly sandboxClient?: Pick<
-    SandboxClient,
-    "configurationKey" | "readCredential"
-  >;
+  readonly sandboxClient?: Pick<SandboxClient, 'configurationKey' | 'readCredential'>;
   readonly history?: TaskHistoryReaderPort;
   readonly clock: Clock;
   readonly ids: IdGenerator;
@@ -54,17 +48,11 @@ export async function createAgent(host: AgentHost): Promise<Agent> {
     services.bind(sandboxService, createSandboxToolService(host.sandbox));
   }
   const tools = bindToolRuntime(discoverTools(), services);
-  const commands = new TaskCommandService(
-    host.tasks,
-    host.clock,
-    host.ids,
-    host.conversations,
-  );
+  const commands = new TaskCommandService(host.tasks, host.clock, host.ids, host.conversations);
   const providers = createProviders({
     credentials: host.credentials,
     settings: host.settings,
-    sandbox:
-      host.sandboxClient ?? new SandboxClient(host.settings, host.credentials),
+    sandbox: host.sandboxClient ?? new SandboxClient(host.settings, host.credentials),
   });
   const runtime = new AgentRuntime({
     providers,
@@ -86,9 +74,7 @@ export async function createAgent(host: AgentHost): Promise<Agent> {
   const coordinator = new TaskCoordinator({
     executor,
     commands,
-    ...(host.onExecutionError === undefined
-      ? {}
-      : { onExecutionError: host.onExecutionError }),
+    ...(host.onExecutionError === undefined ? {} : { onExecutionError: host.onExecutionError }),
   });
   const recovery = new RecoveryScanner({
     repository: host.tasks,

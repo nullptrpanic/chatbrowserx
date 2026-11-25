@@ -2,20 +2,20 @@ import {
   PROTOCOL_VERSION,
   type ExtensionResponse,
   type PageCommand,
-} from "../shared/protocol/message-types";
-import { parsePageCommand } from "../shared/protocol/parse-message";
-import { extractReadableContent } from "../browser/observation/content-extractor";
-import { setPageOverlaysHidden } from "./page-overlay-registry";
-import { openPageImagePreview } from "./image-preview/mount-image-preview";
-import { selectScreenshotRegion } from "./screenshot/mount-screenshot-overlay";
-import { showVirtualPointer } from "./browser/mount-virtual-pointer";
-import { performPageAction } from "./browser/page-action-performer";
+} from '../shared/protocol/message-types';
+import { parsePageCommand } from '../shared/protocol/parse-message';
+import { extractReadableContent } from '../browser/observation/content-extractor';
+import { setPageOverlaysHidden } from './page-overlay-registry';
+import { openPageImagePreview } from './image-preview/mount-image-preview';
+import { selectScreenshotRegion } from './screenshot/mount-screenshot-overlay';
+import { showVirtualPointer } from './browser/mount-virtual-pointer';
+import { performPageAction } from './browser/page-action-performer';
 import {
   closeTranslationLens,
   getTranslationSession,
   toggleTranslationLens,
-} from "./translation/mount-translation-lens";
-import { openSelectionTranslation } from "./translation/mount-selection-translation";
+} from './translation/mount-translation-lens';
+import { openSelectionTranslation } from './translation/mount-selection-translation';
 
 export interface PageCommandEnvironment {
   readonly document: Document;
@@ -25,14 +25,14 @@ export interface PageCommandEnvironment {
 /**
  * Returns a sanitized page-boundary error without echoing untrusted command payload values.
  */
-function invalidPageCommandResponse(requestId = "invalid"): ExtensionResponse {
+function invalidPageCommandResponse(requestId = 'invalid'): ExtensionResponse {
   return {
     version: PROTOCOL_VERSION,
     requestId,
     ok: false,
     error: {
-      code: "INVALID_PAGE_COMMAND",
-      message: "Page command format is invalid.",
+      code: 'INVALID_PAGE_COMMAND',
+      message: 'Page command format is invalid.',
     },
   };
 }
@@ -51,7 +51,7 @@ export async function handlePageCommand(
     command = null;
   }
 
-  if (command?.type === "page.ping") {
+  if (command?.type === 'page.ping') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
@@ -60,22 +60,18 @@ export async function handlePageCommand(
     };
   }
 
-  if (command?.type === "page.translation.toggle") {
+  if (command?.type === 'page.translation.toggle') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
       ok: true,
       data: {
-        active: toggleTranslationLens(
-          command.payload,
-          environment.document,
-          environment.window,
-        ),
+        active: toggleTranslationLens(command.payload, environment.document, environment.window),
       },
     };
   }
 
-  if (command?.type === "page.translation.getState") {
+  if (command?.type === 'page.translation.getState') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
@@ -84,7 +80,7 @@ export async function handlePageCommand(
     };
   }
 
-  if (command?.type === "page.translation.close") {
+  if (command?.type === 'page.translation.close') {
     closeTranslationLens(environment.document);
     return {
       version: PROTOCOL_VERSION,
@@ -94,22 +90,18 @@ export async function handlePageCommand(
     };
   }
 
-  if (command?.type === "page.translation.selection.open") {
+  if (command?.type === 'page.translation.selection.open') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
       ok: true,
       data: {
-        opened: openSelectionTranslation(
-          command.payload,
-          environment.document,
-          environment.window,
-        ),
+        opened: openSelectionTranslation(command.payload, environment.document, environment.window),
       },
     };
   }
 
-  if (command?.type === "page.content.read") {
+  if (command?.type === 'page.content.read') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
@@ -118,25 +110,17 @@ export async function handlePageCommand(
     };
   }
 
-  if (command?.type === "page.action.perform") {
+  if (command?.type === 'page.action.perform') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
       ok: true,
-      data: await performPageAction(
-        command.payload,
-        environment.document,
-        environment.window,
-      ),
+      data: await performPageAction(command.payload, environment.document, environment.window),
     };
   }
 
-  if (command?.type === "page.pointer.show") {
-    await showVirtualPointer(
-      command.payload,
-      environment.document,
-      environment.window,
-    );
+  if (command?.type === 'page.pointer.show') {
+    await showVirtualPointer(command.payload, environment.document, environment.window);
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
@@ -145,24 +129,17 @@ export async function handlePageCommand(
     };
   }
 
-  if (command?.type === "page.screenshot.select") {
+  if (command?.type === 'page.screenshot.select') {
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
       ok: true,
-      data: await selectScreenshotRegion(
-        environment.document,
-        environment.window,
-      ),
+      data: await selectScreenshotRegion(environment.document, environment.window),
     };
   }
 
-  if (command?.type === "page.imagePreview.open") {
-    openPageImagePreview(
-      command.payload,
-      environment.document,
-      environment.window,
-    );
+  if (command?.type === 'page.imagePreview.open') {
+    openPageImagePreview(command.payload, environment.document, environment.window);
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,
@@ -171,7 +148,7 @@ export async function handlePageCommand(
     };
   }
 
-  if (command?.type === "page.overlays.setHidden") {
+  if (command?.type === 'page.overlays.setHidden') {
     try {
       await setPageOverlaysHidden(command.payload.hidden, environment.window);
     } catch {
@@ -180,8 +157,8 @@ export async function handlePageCommand(
         requestId: command.requestId,
         ok: false,
         error: {
-          code: "PAGE_RENDER_UNAVAILABLE",
-          message: "Page rendering is unavailable.",
+          code: 'PAGE_RENDER_UNAVAILABLE',
+          message: 'Page rendering is unavailable.',
         },
       };
     }

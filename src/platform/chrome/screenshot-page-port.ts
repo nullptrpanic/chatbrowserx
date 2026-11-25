@@ -1,20 +1,17 @@
-import type { ScreenshotSelection } from "../../page/screenshot/screenshot-types";
-import { ScreenshotError } from "../../attachments/screenshot-error";
-import {
-  PROTOCOL_VERSION,
-  type PageCommand,
-} from "../../shared/protocol/message-types";
-import type { IdGenerator } from "../../shared/ids";
-import type { ContentScriptInstaller } from "./content-script-installer";
+import type { ScreenshotSelection } from '../../page/screenshot/screenshot-types';
+import { ScreenshotError } from '../../attachments/screenshot-error';
+import { PROTOCOL_VERSION, type PageCommand } from '../../shared/protocol/message-types';
+import type { IdGenerator } from '../../shared/ids';
+import type { ContentScriptInstaller } from './content-script-installer';
 import {
   DEFAULT_PAGE_COMMAND_TIMEOUT_MS,
   ensureTabContentScript,
   isSuccessfulExtensionResponse,
   sendTabMessageWithTimeout,
-} from "./page-command-client";
+} from './page-command-client';
 
 export interface ScreenshotPagePortDependencies {
-  readonly installer: Pick<ContentScriptInstaller, "ensureInstalled">;
+  readonly installer: Pick<ContentScriptInstaller, 'ensureInstalled'>;
   readonly tabs: {
     get(tabId: number): Promise<{ readonly url?: string | undefined }>;
     sendMessage(
@@ -33,11 +30,11 @@ export interface PageImagePreview {
 
 /** Checks the complete finite geometry returned by the isolated selection overlay. */
 function isScreenshotSelection(value: unknown): value is ScreenshotSelection {
-  if (typeof value !== "object" || value === null) return false;
+  if (typeof value !== 'object' || value === null) return false;
   const selection = value as Partial<ScreenshotSelection>;
   const rect = selection.rect;
   return (
-    typeof rect === "object" &&
+    typeof rect === 'object' &&
     rect !== null &&
     [
       rect.x,
@@ -47,10 +44,7 @@ function isScreenshotSelection(value: unknown): value is ScreenshotSelection {
       selection.devicePixelRatio,
       selection.viewportWidth,
       selection.viewportHeight,
-    ].every(
-      (candidate) =>
-        typeof candidate === "number" && Number.isFinite(candidate),
-    ) &&
+    ].every((candidate) => typeof candidate === 'number' && Number.isFinite(candidate)) &&
     rect.width >= 8 &&
     rect.height >= 8 &&
     (selection.viewportWidth ?? 0) > 0 &&
@@ -61,7 +55,7 @@ function isScreenshotSelection(value: unknown): value is ScreenshotSelection {
 /** Reads the correlated success data from one page command response. */
 function readResponse(value: unknown, requestId: string): unknown {
   if (!isSuccessfulExtensionResponse(value, requestId)) {
-    throw new Error("Screenshot page command failed.");
+    throw new Error('Screenshot page command failed.');
   }
   return value.data;
 }
@@ -77,39 +71,35 @@ export class ChromeScreenshotPagePort {
   /** Opens the isolated region selector and returns null only for explicit user cancellation. */
   async selectRegion(tabId: number): Promise<ScreenshotSelection | null> {
     await this.#ensurePage(tabId);
-    const requestId = this.#dependencies.ids.create("page_request");
+    const requestId = this.#dependencies.ids.create('page_request');
     const response = await sendTabMessageWithTimeout(
       this.#dependencies.tabs,
       tabId,
       {
         version: PROTOCOL_VERSION,
         requestId,
-        type: "page.screenshot.select",
+        type: 'page.screenshot.select',
         payload: {},
       },
       { frameId: 0 },
     );
     const data = readResponse(response, requestId);
     if (data === null) return null;
-    if (!isScreenshotSelection(data))
-      throw new Error("Screenshot selection is invalid.");
+    if (!isScreenshotSelection(data)) throw new Error('Screenshot selection is invalid.');
     return data;
   }
 
   /** Displays one already validated image across the current page viewport. */
-  async openImagePreview(
-    tabId: number,
-    preview: PageImagePreview,
-  ): Promise<void> {
+  async openImagePreview(tabId: number, preview: PageImagePreview): Promise<void> {
     await this.#ensurePage(tabId);
-    const requestId = this.#dependencies.ids.create("page_request");
+    const requestId = this.#dependencies.ids.create('page_request');
     const response = await sendTabMessageWithTimeout(
       this.#dependencies.tabs,
       tabId,
       {
         version: PROTOCOL_VERSION,
         requestId,
-        type: "page.imagePreview.open",
+        type: 'page.imagePreview.open',
         payload: preview,
       },
       { frameId: 0, timeoutMs: DEFAULT_PAGE_COMMAND_TIMEOUT_MS },
@@ -121,35 +111,35 @@ export class ChromeScreenshotPagePort {
   async setOverlaysHidden(
     tabId: number,
     hidden: boolean,
-  ): Promise<Pick<ScreenshotSelection, "viewportWidth" | "viewportHeight">> {
+  ): Promise<Pick<ScreenshotSelection, 'viewportWidth' | 'viewportHeight'>> {
     // Restoration must be immediate and must not inject into a replacement document.
     if (hidden) await this.#ensurePage(tabId);
-    const requestId = this.#dependencies.ids.create("page_request");
+    const requestId = this.#dependencies.ids.create('page_request');
     const response = await sendTabMessageWithTimeout(
       this.#dependencies.tabs,
       tabId,
       {
         version: PROTOCOL_VERSION,
         requestId,
-        type: "page.overlays.setHidden",
+        type: 'page.overlays.setHidden',
         payload: { hidden },
       },
       { frameId: 0, timeoutMs: DEFAULT_PAGE_COMMAND_TIMEOUT_MS },
     );
     const data = readResponse(response, requestId);
     if (
-      typeof data !== "object" ||
+      typeof data !== 'object' ||
       data === null ||
-      !("viewportWidth" in data) ||
-      typeof data.viewportWidth !== "number" ||
-      !("viewportHeight" in data) ||
-      typeof data.viewportHeight !== "number" ||
+      !('viewportWidth' in data) ||
+      typeof data.viewportWidth !== 'number' ||
+      !('viewportHeight' in data) ||
+      typeof data.viewportHeight !== 'number' ||
       !Number.isFinite(data.viewportWidth) ||
       data.viewportWidth <= 0 ||
       !Number.isFinite(data.viewportHeight) ||
       data.viewportHeight <= 0
     ) {
-      throw new ScreenshotError("CAPTURE_GEOMETRY_CHANGED");
+      throw new ScreenshotError('CAPTURE_GEOMETRY_CHANGED');
     }
     return {
       viewportWidth: data.viewportWidth,
@@ -165,10 +155,10 @@ export class ChromeScreenshotPagePort {
       tabId,
     );
     if (
-      installation.status === "permission_required" ||
-      installation.status === "unsupported_origin"
+      installation.status === 'permission_required' ||
+      installation.status === 'unsupported_origin'
     ) {
-      throw new ScreenshotError("PAGE_ACCESS_UNAVAILABLE");
+      throw new ScreenshotError('PAGE_ACCESS_UNAVAILABLE');
     }
   }
 }

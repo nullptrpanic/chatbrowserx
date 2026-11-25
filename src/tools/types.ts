@@ -1,11 +1,11 @@
-import type { z } from "zod";
-import type { Checkpoint } from "../tasks/checkpoint-types";
-import type { PendingToolCall } from "../tasks/continuation-types";
-import type { MaterializedToolResult } from "../tasks/tool-result-types";
-import type { Task, TaskEvent } from "../tasks/task-types";
-import type { ModelToolChoice, ModelToolDefinition } from "./model-tool";
-import type { ModelToolCallSource } from "./tool-call-envelope";
-import type { ToolServiceResolver } from "./service-resolver";
+import type { z } from 'zod';
+import type { Checkpoint } from '../tasks/checkpoint-types';
+import type { PendingToolCall } from '../tasks/continuation-types';
+import type { MaterializedToolResult } from '../tasks/tool-result-types';
+import type { Task, TaskEvent } from '../tasks/task-types';
+import type { ModelToolChoice, ModelToolDefinition } from './model-tool';
+import type { ModelToolCallSource } from './tool-call-envelope';
+import type { ToolServiceResolver } from './service-resolver';
 
 export interface ToolExecutionPolicy {
   readonly budgetGroup: string;
@@ -23,7 +23,7 @@ export interface ToolRuntimeContext {
   readonly toolResults?: readonly MaterializedToolResult[];
   readonly events?: readonly TaskEvent[];
   readonly conversationTasks?: readonly Task[];
-  readonly executionState?: PendingToolCall["executionState"];
+  readonly executionState?: PendingToolCall['executionState'];
   readonly currentTabId?: number | null;
   readonly sessionOwnerId?: string;
   readonly availableAssetIds?: readonly string[];
@@ -31,9 +31,7 @@ export interface ToolRuntimeContext {
   readonly [name: string]: unknown;
 }
 
-export interface ValidatedToolCall<
-  TArguments = unknown,
-> extends ModelToolCallSource {
+export interface ValidatedToolCall<TArguments = unknown> extends ModelToolCallSource {
   readonly arguments: TArguments;
 }
 
@@ -44,11 +42,11 @@ export interface ToolModelExposure {
 
 export type ToolCompletionReview =
   | {
-      readonly type: "continue";
+      readonly type: 'continue';
       readonly toolName: string;
       readonly feedback: string;
     }
-  | { readonly type: "blocked"; readonly reason: string };
+  | { readonly type: 'blocked'; readonly reason: string };
 
 export interface ToolExecutionResult {
   readonly output: string;
@@ -62,39 +60,39 @@ export interface ToolExecutionResult {
 }
 
 export type ToolRecoveryResult =
-  | { readonly status: "finished"; readonly result: ToolExecutionResult }
-  | { readonly status: "not_found" }
+  | { readonly status: 'finished'; readonly result: ToolExecutionResult }
+  | { readonly status: 'not_found' }
   | {
-      readonly status: "running";
+      readonly status: 'running';
       readonly reason: string;
       readonly userMessage: string;
     };
 
 export type ToolFailureAction =
-  | { readonly type: "record"; readonly output: string }
+  | { readonly type: 'record'; readonly output: string }
   | {
-      readonly type: "auth";
+      readonly type: 'auth';
       readonly reason: string;
       readonly userMessage: string;
     }
   | {
-      readonly type: "pause";
+      readonly type: 'pause';
       readonly reason: string;
       readonly userMessage: string;
-      readonly code?: "RateLimitError" | "TransientProviderError";
+      readonly code?: 'RateLimitError' | 'TransientProviderError';
       readonly recoveryAction?: string;
     }
   | {
-      readonly type: "fail";
+      readonly type: 'fail';
       readonly reason: string;
-      readonly code: "InvalidProviderResponse" | "TaskInputError";
+      readonly code: 'InvalidProviderResponse' | 'TaskInputError';
       readonly recoveryAction: string;
       readonly userMessage: string;
     };
 
 export interface ToolFailureContext {
-  readonly phase: "execute" | "recover";
-  readonly executionState: "recorded" | "may_have_dispatched";
+  readonly phase: 'execute' | 'recover';
+  readonly executionState: 'recorded' | 'may_have_dispatched';
 }
 
 export interface ToolDeclaration<TArguments = unknown> {
@@ -105,14 +103,10 @@ export interface ToolDeclaration<TArguments = unknown> {
   readonly policy: ToolExecutionPolicy;
   mutates?(call: ValidatedToolCall<TArguments>): boolean;
   available?(context: ToolRuntimeContext): boolean | Promise<boolean>;
-  model?(
-    context: ToolRuntimeContext,
-  ): ToolModelExposure | null | Promise<ToolModelExposure | null>;
+  model?(context: ToolRuntimeContext): ToolModelExposure | null | Promise<ToolModelExposure | null>;
   reviewCompletion?(context: ToolRuntimeContext): ToolCompletionReview | null;
   callsUsed?(context: ToolRuntimeContext): number;
-  createCall?(
-    call: ValidatedToolCall<TArguments>,
-  ): ValidatedToolCall<TArguments>;
+  createCall?(call: ValidatedToolCall<TArguments>): ValidatedToolCall<TArguments>;
   execute(
     call: ValidatedToolCall<TArguments>,
     context: ToolRuntimeContext,
@@ -155,10 +149,7 @@ export interface ToolRuntimeHooks {
     signal: AbortSignal,
   ): ToolExecutionResult | null | Promise<ToolExecutionResult | null>;
   contextCompacted?(services: ToolServiceResolver): void | Promise<void>;
-  release?(
-    ownerId: string,
-    services: ToolServiceResolver,
-  ): void | Promise<void>;
+  release?(ownerId: string, services: ToolServiceResolver): void | Promise<void>;
 }
 
 /** One model-callable tool and its optional shared directory runtime. */
@@ -175,13 +166,8 @@ export interface ModelToolContract {
 }
 
 export interface ToolRuntimePort {
-  contract(
-    context: ToolRuntimeContext,
-    signal?: AbortSignal,
-  ): Promise<ModelToolContract>;
-  reviewCompletion?(
-    context: ToolRuntimeContext,
-  ): Promise<ToolCompletionReview | null>;
+  contract(context: ToolRuntimeContext, signal?: AbortSignal): Promise<ModelToolContract>;
+  reviewCompletion?(context: ToolRuntimeContext): Promise<ToolCompletionReview | null>;
   preflight(
     call: ValidatedToolCall,
     context: ToolRuntimeContext,

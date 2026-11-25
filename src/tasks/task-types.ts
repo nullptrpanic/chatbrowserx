@@ -5,17 +5,11 @@ import type {
   TaskEventId,
   TaskId,
   TaskRunId,
-} from "../shared/ids";
-import type { TaskError } from "./task-errors";
+} from '../shared/ids';
+import type { TaskError } from './task-errors';
 
 export type TaskStatus =
-  | "queued"
-  | "planning"
-  | "waiting_for_auth"
-  | "paused"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  'queued' | 'planning' | 'waiting_for_auth' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
 export interface TaskLease {
   readonly ownerId: string;
@@ -62,68 +56,68 @@ interface TaskEventBase {
 
 export type TaskEvent =
   | (TaskEventBase & {
-      readonly type: "message.recorded";
+      readonly type: 'message.recorded';
       readonly messageId: MessageId;
     })
   | (TaskEventBase & {
-      readonly type: "supplement.queued" | "supplement.applied";
+      readonly type: 'supplement.queued' | 'supplement.applied';
       readonly messageId: MessageId;
     })
   | (TaskEventBase & {
-      readonly type: "supplement.forwarded";
+      readonly type: 'supplement.forwarded';
       readonly messageId: MessageId;
       readonly nextTaskId: TaskId;
     })
   | (TaskEventBase & {
-      readonly type: "reasoning.summary";
+      readonly type: 'reasoning.summary';
       readonly summary: string;
     })
   | (TaskEventBase & {
-      readonly type: "assistant.commentary";
+      readonly type: 'assistant.commentary';
       readonly text: string;
       readonly itemId?: string;
       readonly callId?: string;
     })
   | (TaskEventBase & {
-      readonly type: "assistant.commentary-linked";
+      readonly type: 'assistant.commentary-linked';
       readonly itemId: string;
       readonly callId: string;
     })
   | (TaskEventBase & {
-      readonly type: "model.turn";
+      readonly type: 'model.turn';
       readonly metrics: TaskModelTurnMetrics;
     })
   | (TaskEventBase & {
-      readonly type: "tool.call";
+      readonly type: 'tool.call';
       readonly callId: string;
       readonly name: string;
       readonly argumentsJson: string;
     })
   | (TaskEventBase & {
-      readonly type: "tool.result";
+      readonly type: 'tool.result';
       readonly callId: string;
     })
   | (TaskEventBase & {
-      readonly type: "tool.dispatched";
+      readonly type: 'tool.dispatched';
       readonly callId: string;
     })
   | (TaskEventBase & {
-      readonly type: "status.changed";
+      readonly type: 'status.changed';
       readonly taskStatus: TaskStatus;
       readonly runStatus: TaskRunStatus;
       readonly reason: string;
       readonly error: TaskError | null;
     })
   | (TaskEventBase & {
-      readonly type: "context.compacted";
+      readonly type: 'context.compacted';
       readonly releasedTextCharacters: number;
       readonly releasedImages: number;
     })
-  | (TaskEventBase & { readonly type: "context.cleared" });
+  | (TaskEventBase & { readonly type: 'context.cleared' });
 
 /** Numeric-only model telemetry attached to its durable task boundary. */
 export interface TaskModelTurnMetrics {
-  readonly kind?: "generation" | "compaction";
+  readonly kind?: 'generation' | 'compaction';
   readonly inputItemCount: number;
   readonly elapsedMs: number;
   readonly firstEventMs: number;

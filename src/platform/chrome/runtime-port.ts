@@ -1,8 +1,5 @@
-import type {
-  ExtensionMessage,
-  ExtensionResponse,
-} from "../../shared/protocol/message-types";
-import { isMatchingExtensionResponse } from "./page-command-client";
+import type { ExtensionMessage, ExtensionResponse } from '../../shared/protocol/message-types';
+import { isMatchingExtensionResponse } from './page-command-client';
 
 export type RuntimeNotificationListener = (value: unknown) => void;
 
@@ -43,7 +40,7 @@ export class ChromeRuntimePort implements RuntimePort {
   async send(message: ExtensionMessage): Promise<ExtensionResponse> {
     const response = await this.#messenger.sendMessage(message);
     if (!isMatchingExtensionResponse(response, message.requestId)) {
-      throw new Error("Background returned an invalid protocol response.");
+      throw new Error('Background returned an invalid protocol response.');
     }
     return response;
   }

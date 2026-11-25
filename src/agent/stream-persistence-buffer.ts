@@ -1,12 +1,12 @@
-import type { ConversationRepository } from "../persistence/conversation-repository";
-import type { Clock } from "../shared/time";
-import type { MessageRecord, MessageStatus } from "../tasks/message-types";
+import type { ConversationRepository } from '../persistence/conversation-repository';
+import type { Clock } from '../shared/time';
+import type { MessageRecord, MessageStatus } from '../tasks/message-types';
 
 const FLUSH_INTERVAL_MS = 1_000;
 const FLUSH_BYTES = 8 * 1024;
 
 export class StreamPersistenceBuffer {
-  readonly #repository: Pick<ConversationRepository, "updateMessage">;
+  readonly #repository: Pick<ConversationRepository, 'updateMessage'>;
   readonly #clock: Clock;
   readonly #encoder = new TextEncoder();
   #message: MessageRecord;
@@ -18,14 +18,12 @@ export class StreamPersistenceBuffer {
 
   /** Creates a one-second/eight-KiB persistence buffer for one streaming assistant message. */
   constructor(
-    repository: Pick<ConversationRepository, "updateMessage">,
+    repository: Pick<ConversationRepository, 'updateMessage'>,
     message: MessageRecord,
     clock: Clock,
   ) {
-    if (message.role !== "assistant" || message.status !== "streaming") {
-      throw new Error(
-        "Stream persistence requires a streaming assistant message.",
-      );
+    if (message.role !== 'assistant' || message.status !== 'streaming') {
+      throw new Error('Stream persistence requires a streaming assistant message.');
     }
     this.#repository = repository;
     this.#message = message;
@@ -35,8 +33,8 @@ export class StreamPersistenceBuffer {
   /** Appends text in memory and flushes when the byte threshold is reached. */
   async append(delta: string): Promise<void> {
     this.#throwWriteFailure();
-    if (this.#message.status !== "streaming") {
-      throw new Error("Cannot append to a completed model stream.");
+    if (this.#message.status !== 'streaming') {
+      throw new Error('Cannot append to a completed model stream.');
     }
     if (delta.length === 0) return;
     this.#message = { ...this.#message, text: `${this.#message.text}${delta}` };
@@ -52,23 +50,23 @@ export class StreamPersistenceBuffer {
   /** Replaces the streaming draft as soon as the final answer starts. */
   async startFinalAnswer(text: string): Promise<void> {
     this.#throwWriteFailure();
-    if (this.#message.status !== "streaming") {
-      throw new Error("Cannot replace a completed model stream.");
+    if (this.#message.status !== 'streaming') {
+      throw new Error('Cannot replace a completed model stream.');
     }
-    this.#message = { ...this.#message, phase: "final_answer", text };
+    this.#message = { ...this.#message, phase: 'final_answer', text };
     this.#dirty = true;
     await this.#flush();
   }
 
   /** Finalizes the draft with the response's authoritative answer when available. */
   async complete(text?: string): Promise<void> {
-    if (text) this.#message = { ...this.#message, phase: "final_answer" };
-    await this.#finalize("complete", text);
+    if (text) this.#message = { ...this.#message, phase: 'final_answer' };
+    await this.#finalize('complete', text);
   }
 
   /** Forces all pending text and the interrupted status into durable storage. */
   async interrupt(): Promise<void> {
-    await this.#finalize("interrupted");
+    await this.#finalize('interrupted');
   }
 
   /** Schedules one timer for the oldest pending text batch. */
@@ -89,9 +87,7 @@ export class StreamPersistenceBuffer {
 
   /** Enqueues one immutable durable snapshot without allowing writes to reorder. */
   #persist(snapshot: MessageRecord): Promise<void> {
-    const write = this.#writes.then(() =>
-      this.#repository.updateMessage(snapshot),
-    );
+    const write = this.#writes.then(() => this.#repository.updateMessage(snapshot));
     this.#writes = write.catch((error: unknown) => {
       this.#writeFailure ??= error;
     });
@@ -114,7 +110,7 @@ export class StreamPersistenceBuffer {
 
   /** Applies one terminal status exactly once and waits for all prior writes. */
   async #finalize(
-    status: Extract<MessageStatus, "complete" | "interrupted" | "error">,
+    status: Extract<MessageStatus, 'complete' | 'interrupted' | 'error'>,
     text = this.#message.text,
   ): Promise<void> {
     this.#cancelTimer();
@@ -124,8 +120,8 @@ export class StreamPersistenceBuffer {
       this.#throwWriteFailure();
       return;
     }
-    if (this.#message.status !== "streaming") {
-      throw new Error("Model stream is already finalized.");
+    if (this.#message.status !== 'streaming') {
+      throw new Error('Model stream is already finalized.');
     }
     this.#dirty = false;
     this.#pendingBytes = 0;

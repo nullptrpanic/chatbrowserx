@@ -1,17 +1,14 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  AttachmentService,
-  AttachmentPolicyError,
-} from "../../attachments/attachment-service";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AttachmentService, AttachmentPolicyError } from '../../attachments/attachment-service';
 import {
   validateImageBatch,
   type ExistingImageUsage,
   type ImagePolicyErrorCode,
-} from "../../attachments/attachment-policy";
-import { ObjectUrlRegistry } from "../../attachments/object-url-registry";
-import type { AttachmentRecord } from "../../attachments/attachment-types";
-import { IndexedDbAttachmentRepository } from "../../persistence/attachment-repository";
-import { openChatBrowserDatabase } from "../../persistence/open-database";
+} from '../../attachments/attachment-policy';
+import { ObjectUrlRegistry } from '../../attachments/object-url-registry';
+import type { AttachmentRecord } from '../../attachments/attachment-types';
+import { IndexedDbAttachmentRepository } from '../../persistence/attachment-repository';
+import { openChatBrowserDatabase } from '../../persistence/open-database';
 
 export interface ImageDraftItem {
   readonly id: string;
@@ -22,7 +19,7 @@ export interface ImageDraftItem {
 export interface AttachmentDraftClient {
   addFiles(
     files: readonly File[],
-    source: "file" | "paste",
+    source: 'file' | 'paste',
     existing: ExistingImageUsage,
   ): Promise<readonly AttachmentRecord[]>;
   get(id: string): Promise<AttachmentRecord | undefined>;
@@ -37,19 +34,17 @@ export interface UseImageDraftOptions {
 export interface ImageDraftController {
   readonly items: readonly ImageDraftItem[];
   readonly attachmentIds: readonly string[];
-  readonly error: ImagePolicyErrorCode | "ATTACHMENT_FAILED" | null;
-  addFiles(files: readonly File[], source?: "file" | "paste"): Promise<void>;
+  readonly error: ImagePolicyErrorCode | 'ATTACHMENT_FAILED' | null;
+  addFiles(files: readonly File[], source?: 'file' | 'paste'): Promise<void>;
   addExisting(id: string): Promise<void>;
-  handlePaste(event: Pick<ClipboardEvent, "clipboardData">): void;
+  handlePaste(event: Pick<ClipboardEvent, 'clipboardData'>): void;
   remove(...ids: string[]): void;
   consume(...ids: string[]): void;
   clear(): void;
 }
 
 /** Reads image dimensions in a worker-safe browser primitive without retaining decoded pixels. */
-async function readImageDimensions(
-  blob: Blob,
-): Promise<{ width: number; height: number } | null> {
+async function readImageDimensions(blob: Blob): Promise<{ width: number; height: number } | null> {
   const bitmap = await createImageBitmap(blob);
   try {
     return { width: bitmap.width, height: bitmap.height };
@@ -98,19 +93,13 @@ function getSidePanelAttachmentServices(): Promise<SidePanelAttachmentServices> 
 
 const sharedSidePanelAttachmentClient: AttachmentDraftClient = {
   async addFiles(files, source, existing) {
-    return (await getSidePanelAttachmentServices()).service.addImages(
-      files,
-      source,
-      existing,
-    );
+    return (await getSidePanelAttachmentServices()).service.addImages(files, source, existing);
   },
   async get(id) {
     return (await getSidePanelAttachmentServices()).repository.get(id);
   },
   async deleteIfUnreferenced(ids) {
-    return (
-      await getSidePanelAttachmentServices()
-    ).repository.deleteIfUnreferenced(ids);
+    return (await getSidePanelAttachmentServices()).repository.deleteIfUnreferenced(ids);
   },
 };
 
@@ -129,20 +118,15 @@ function emptyDraft(): ImageDraft {
 }
 
 /** Owns a bounded multi-image draft while keeping only Blob-backed object URLs in UI state. */
-export function useImageDraft(
-  options: UseImageDraftOptions = {},
-): ImageDraftController {
+export function useImageDraft(options: UseImageDraftOptions = {}): ImageDraftController {
   const client = useMemo(
     () => options.client ?? createSidePanelAttachmentClient(),
     [options.client],
   );
-  const urls = useMemo(
-    () => options.urls ?? new ObjectUrlRegistry(),
-    [options.urls],
-  );
+  const urls = useMemo(() => options.urls ?? new ObjectUrlRegistry(), [options.urls]);
   const active = useRef<ImageDraft | null>(null);
   const [items, setItems] = useState<readonly ImageDraftItem[]>([]);
-  const [error, setError] = useState<ImageDraftController["error"]>(null);
+  const [error, setError] = useState<ImageDraftController['error']>(null);
   useLayoutEffect(() => {
     active.current = emptyDraft();
     return () => {
@@ -154,10 +138,7 @@ export function useImageDraft(
   // File reads and screenshot lookups share one quota and may outlive their draft.
   const append = useCallback(
     (
-      load: (
-        draft: ImageDraft,
-        usage: ExistingImageUsage,
-      ) => Promise<readonly AttachmentRecord[]>,
+      load: (draft: ImageDraft, usage: ExistingImageUsage) => Promise<readonly AttachmentRecord[]>,
     ) => {
       const draft = active.current;
       if (!draft) return Promise.resolve();
@@ -166,10 +147,7 @@ export function useImageDraft(
         try {
           const records = await load(draft, {
             count: draft.items.length,
-            bytes: draft.items.reduce(
-              (total, item) => total + item.record.byteSize,
-              0,
-            ),
+            bytes: draft.items.reduce((total, item) => total + item.record.byteSize, 0),
           });
           if (active.current !== draft || records.length === 0) return;
           draft.items = [
@@ -184,11 +162,7 @@ export function useImageDraft(
           setError(null);
         } catch (caught) {
           if (active.current === draft)
-            setError(
-              caught instanceof AttachmentPolicyError
-                ? caught.code
-                : "ATTACHMENT_FAILED",
-            );
+            setError(caught instanceof AttachmentPolicyError ? caught.code : 'ATTACHMENT_FAILED');
         }
       });
       return draft.pending;
@@ -198,14 +172,12 @@ export function useImageDraft(
 
   /** Adds newly selected files after duplicate and complete-draft policy checks. */
   const addFiles = useCallback(
-    (files: readonly File[], source: "file" | "paste" = "file") =>
+    (files: readonly File[], source: 'file' | 'paste' = 'file') =>
       append(async (draft, existing) => {
         const unique = [...new Set(files)].filter(
           (file) => !draft.items.some((item) => item.record.blob === file),
         );
-        return unique.length === 0
-          ? []
-          : client.addFiles(unique, source, existing);
+        return unique.length === 0 ? [] : client.addFiles(unique, source, existing);
       }),
     [append, client],
   );
@@ -216,7 +188,7 @@ export function useImageDraft(
       append(async (draft, existing) => {
         if (draft.items.some((item) => item.id === id)) return [];
         const record = await client.get(id);
-        if (record === undefined) throw new Error("Attachment is missing.");
+        if (record === undefined) throw new Error('Attachment is missing.');
         const checked = validateImageBatch([record.blob], existing);
         if (!checked.ok) throw new AttachmentPolicyError(checked.code);
         return [record];
@@ -226,13 +198,13 @@ export function useImageDraft(
 
   /** Extracts image File items from a paste while leaving pasted text behavior untouched. */
   const handlePaste = useCallback(
-    (event: Pick<ClipboardEvent, "clipboardData">): void => {
+    (event: Pick<ClipboardEvent, 'clipboardData'>): void => {
       const files = [...(event.clipboardData?.items ?? [])].flatMap((item) => {
-        if (item.kind !== "file" || !item.type.startsWith("image/")) return [];
+        if (item.kind !== 'file' || !item.type.startsWith('image/')) return [];
         const file = item.getAsFile();
         return file === null ? [] : [file];
       });
-      if (files.length > 0) void addFiles(files, "paste");
+      if (files.length > 0) void addFiles(files, 'paste');
     },
     [addFiles],
   );

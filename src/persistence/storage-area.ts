@@ -4,20 +4,16 @@ export interface StorageAreaPort {
 }
 
 export interface TrustedStorageAreaPort extends StorageAreaPort {
-  setAccessLevel(options: { accessLevel: "TRUSTED_CONTEXTS" }): Promise<void>;
+  setAccessLevel(options: { accessLevel: 'TRUSTED_CONTEXTS' }): Promise<void>;
 }
 
 export class ChromeLocalStorageArea implements TrustedStorageAreaPort {
   /**
    * Reads selected values from Chrome local storage in a trusted extension context.
    */
-  async get(
-    keys?: string | readonly string[],
-  ): Promise<Record<string, unknown>> {
+  async get(keys?: string | readonly string[]): Promise<Record<string, unknown>> {
     return chrome.storage.local.get(
-      keys === undefined
-        ? null
-        : [...(typeof keys === "string" ? [keys] : keys)],
+      keys === undefined ? null : [...(typeof keys === 'string' ? [keys] : keys)],
     );
   }
 
@@ -31,9 +27,7 @@ export class ChromeLocalStorageArea implements TrustedStorageAreaPort {
   /**
    * Restricts Chrome local storage access to trusted extension contexts.
    */
-  async setAccessLevel(options: {
-    accessLevel: "TRUSTED_CONTEXTS";
-  }): Promise<void> {
+  async setAccessLevel(options: { accessLevel: 'TRUSTED_CONTEXTS' }): Promise<void> {
     await chrome.storage.local.setAccessLevel(options);
   }
 }

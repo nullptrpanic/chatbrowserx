@@ -1,27 +1,18 @@
-import type { IDBPDatabase } from "idb";
+import type { IDBPDatabase } from 'idb';
 import type {
   AttachmentMetadata,
   AttachmentRecord,
   AttachmentReference,
   NewAttachment,
-} from "../attachments/attachment-types";
-import type { AttachmentId, ConversationId } from "../shared/ids";
-import type { ChatBrowserDatabase } from "./database-schema";
+} from '../attachments/attachment-types';
+import type { AttachmentId, ConversationId } from '../shared/ids';
+import type { ChatBrowserDatabase } from './database-schema';
 
 export interface AttachmentRepository {
   put(input: NewAttachment): Promise<AttachmentRecord>;
-  get(
-    id: AttachmentId,
-    conversationId?: ConversationId,
-  ): Promise<AttachmentRecord | undefined>;
-  addReference(
-    id: AttachmentId,
-    referenceId: AttachmentReference["referenceId"],
-  ): Promise<void>;
-  removeReference(
-    id: AttachmentId,
-    referenceId: AttachmentReference["referenceId"],
-  ): Promise<void>;
+  get(id: AttachmentId, conversationId?: ConversationId): Promise<AttachmentRecord | undefined>;
+  addReference(id: AttachmentId, referenceId: AttachmentReference['referenceId']): Promise<void>;
+  removeReference(id: AttachmentId, referenceId: AttachmentReference['referenceId']): Promise<void>;
   deleteUnreferenced(before: number): Promise<number>;
   deleteIfUnreferenced?(ids: readonly AttachmentId[]): Promise<number>;
 }
@@ -41,28 +32,23 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
    */
   async put(input: NewAttachment): Promise<AttachmentRecord> {
     if (input.id.trim().length === 0) {
-      throw new Error("Attachment ID is required.");
+      throw new Error('Attachment ID is required.');
     }
     if (input.byteSize !== input.blob.size || input.byteSize <= 0) {
-      throw new Error("Attachment byte size does not match its Blob.");
+      throw new Error('Attachment byte size does not match its Blob.');
     }
-    if (
-      input.mimeType.trim().length === 0 ||
-      !Number.isFinite(input.createdAt)
-    ) {
-      throw new Error("Attachment metadata is invalid.");
+    if (input.mimeType.trim().length === 0 || !Number.isFinite(input.createdAt)) {
+      throw new Error('Attachment metadata is invalid.');
     }
 
     const { blob, ...metadata }: AttachmentRecord = { ...input };
     const transaction = this.#database.transaction(
-      ["attachments", "attachment-blobs"],
-      "readwrite",
+      ['attachments', 'attachment-blobs'],
+      'readwrite',
     );
     await Promise.all([
-      transaction
-        .objectStore("attachments")
-        .add(metadata satisfies AttachmentMetadata),
-      transaction.objectStore("attachment-blobs").add(blob, metadata.id),
+      transaction.objectStore('attachments').add(metadata satisfies AttachmentMetadata),
+      transaction.objectStore('attachment-blobs').add(blob, metadata.id),
     ]);
     await transaction.done;
     return { ...metadata, blob };
@@ -78,43 +64,33 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
     if (conversationId !== undefined) {
       const transaction = this.#database.transaction(
         [
-          "attachments",
-          "attachment-blobs",
-          "attachment-references",
-          "messages",
-          "tool-results",
-          "tasks",
+          'attachments',
+          'attachment-blobs',
+          'attachment-references',
+          'messages',
+          'tool-results',
+          'tasks',
         ],
-        "readonly",
+        'readonly',
       );
       const references = await transaction
-        .objectStore("attachment-references")
-        .index("by-attachment")
+        .objectStore('attachment-references')
+        .index('by-attachment')
         .getAll(id);
       let owned = false;
       for (const { referenceId } of references) {
-        if (
-          typeof referenceId === "string" &&
-          referenceId.startsWith("message:")
-        ) {
+        if (typeof referenceId === 'string' && referenceId.startsWith('message:')) {
           const message = await transaction
-            .objectStore("messages")
-            .get(referenceId.slice("message:".length));
-          if (
-            message?.conversationId === conversationId &&
-            message.attachmentIds.includes(id)
-          ) {
+            .objectStore('messages')
+            .get(referenceId.slice('message:'.length));
+          if (message?.conversationId === conversationId && message.attachmentIds.includes(id)) {
             owned = true;
             break;
           }
         } else if (Array.isArray(referenceId)) {
-          const result = await transaction
-            .objectStore("tool-results")
-            .get(referenceId);
+          const result = await transaction.objectStore('tool-results').get(referenceId);
           if (result?.attachmentIds.includes(id)) {
-            const task = await transaction
-              .objectStore("tasks")
-              .get(result.taskId);
+            const task = await transaction.objectStore('tasks').get(result.taskId);
             if (task?.conversationId === conversationId) {
               owned = true;
               break;
@@ -124,25 +100,18 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
       }
       if (!owned) return undefined;
       const [metadata, blob] = await Promise.all([
-        transaction.objectStore("attachments").get(id),
-        transaction.objectStore("attachment-blobs").get(id),
+        transaction.objectStore('attachments').get(id),
+        transaction.objectStore('attachment-blobs').get(id),
       ]);
-      return metadata !== undefined && blob !== undefined
-        ? { ...metadata, blob }
-        : undefined;
+      return metadata !== undefined && blob !== undefined ? { ...metadata, blob } : undefined;
     }
 
-    const transaction = this.#database.transaction(
-      ["attachments", "attachment-blobs"],
-      "readonly",
-    );
+    const transaction = this.#database.transaction(['attachments', 'attachment-blobs'], 'readonly');
     const [metadata, blob] = await Promise.all([
-      transaction.objectStore("attachments").get(id),
-      transaction.objectStore("attachment-blobs").get(id),
+      transaction.objectStore('attachments').get(id),
+      transaction.objectStore('attachment-blobs').get(id),
     ]);
-    return metadata !== undefined && blob !== undefined
-      ? { ...metadata, blob }
-      : undefined;
+    return metadata !== undefined && blob !== undefined ? { ...metadata, blob } : undefined;
   }
 
   /**
@@ -150,23 +119,23 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
    */
   async addReference(
     id: AttachmentId,
-    referenceId: AttachmentReference["referenceId"],
+    referenceId: AttachmentReference['referenceId'],
   ): Promise<void> {
-    const parts = typeof referenceId === "string" ? [referenceId] : referenceId;
+    const parts = typeof referenceId === 'string' ? [referenceId] : referenceId;
     if (parts.some((part) => part.trim().length === 0)) {
-      throw new Error("Attachment reference ID is required.");
+      throw new Error('Attachment reference ID is required.');
     }
 
     const transaction = this.#database.transaction(
-      ["attachments", "attachment-references"],
-      "readwrite",
+      ['attachments', 'attachment-references'],
+      'readwrite',
     );
-    const key = await transaction.objectStore("attachments").getKey(id);
+    const key = await transaction.objectStore('attachments').getKey(id);
     if (key === undefined) {
-      throw new Error("Attachment does not exist.");
+      throw new Error('Attachment does not exist.');
     }
 
-    await transaction.objectStore("attachment-references").put({
+    await transaction.objectStore('attachment-references').put({
       attachmentId: id,
       referenceId,
     });
@@ -178,9 +147,9 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
    */
   async removeReference(
     id: AttachmentId,
-    referenceId: AttachmentReference["referenceId"],
+    referenceId: AttachmentReference['referenceId'],
   ): Promise<void> {
-    await this.#database.delete("attachment-references", [id, referenceId]);
+    await this.#database.delete('attachment-references', [id, referenceId]);
   }
 
   /**
@@ -188,24 +157,24 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
    */
   async deleteUnreferenced(before: number): Promise<number> {
     const transaction = this.#database.transaction(
-      ["attachments", "attachment-blobs", "attachment-references"],
-      "readwrite",
+      ['attachments', 'attachment-blobs', 'attachment-references'],
+      'readwrite',
     );
     const attachmentIds = await transaction
-      .objectStore("attachments")
-      .index("by-created-at")
+      .objectStore('attachments')
+      .index('by-created-at')
       .getAllKeys(IDBKeyRange.upperBound(before, true));
     let deleted = 0;
 
     for (const attachmentId of attachmentIds) {
       const referenceCount = await transaction
-        .objectStore("attachment-references")
-        .index("by-attachment")
+        .objectStore('attachment-references')
+        .index('by-attachment')
         .count(attachmentId);
       if (referenceCount === 0) {
         await Promise.all([
-          transaction.objectStore("attachments").delete(attachmentId),
-          transaction.objectStore("attachment-blobs").delete(attachmentId),
+          transaction.objectStore('attachments').delete(attachmentId),
+          transaction.objectStore('attachment-blobs').delete(attachmentId),
         ]);
         deleted += 1;
       }
@@ -223,22 +192,19 @@ export class IndexedDbAttachmentRepository implements AttachmentRepository {
     if (uniqueIds.length === 0) return 0;
 
     const transaction = this.#database.transaction(
-      ["attachments", "attachment-blobs", "attachment-references"],
-      "readwrite",
+      ['attachments', 'attachment-blobs', 'attachment-references'],
+      'readwrite',
     );
     let deleted = 0;
     for (const attachmentId of uniqueIds) {
       const [key, referenceCount] = await Promise.all([
-        transaction.objectStore("attachments").getKey(attachmentId),
-        transaction
-          .objectStore("attachment-references")
-          .index("by-attachment")
-          .count(attachmentId),
+        transaction.objectStore('attachments').getKey(attachmentId),
+        transaction.objectStore('attachment-references').index('by-attachment').count(attachmentId),
       ]);
       if (key !== undefined && referenceCount === 0) {
         await Promise.all([
-          transaction.objectStore("attachments").delete(attachmentId),
-          transaction.objectStore("attachment-blobs").delete(attachmentId),
+          transaction.objectStore('attachments').delete(attachmentId),
+          transaction.objectStore('attachment-blobs').delete(attachmentId),
         ]);
         deleted += 1;
       }

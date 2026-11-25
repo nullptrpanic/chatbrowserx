@@ -2,11 +2,8 @@ import {
   PROTOCOL_VERSION,
   type ExtensionResponse,
   type PageCommand,
-} from "../../shared/protocol/message-types";
-import type {
-  ContentScriptInstallation,
-  ContentScriptInstaller,
-} from "./content-script-installer";
+} from '../../shared/protocol/message-types';
+import type { ContentScriptInstallation, ContentScriptInstaller } from './content-script-installer';
 
 export interface TabMessagePort {
   sendMessage(
@@ -29,15 +26,15 @@ export function isMatchingExtensionResponse(
   value: unknown,
   requestId: string,
 ): value is ExtensionResponse {
-  if (typeof value !== "object" || value === null) return false;
+  if (typeof value !== 'object' || value === null) return false;
   return (
-    "version" in value &&
+    'version' in value &&
     value.version === PROTOCOL_VERSION &&
-    "requestId" in value &&
+    'requestId' in value &&
     value.requestId === requestId &&
-    "ok" in value &&
-    typeof value.ok === "boolean" &&
-    (value.ok ? "data" in value : "error" in value)
+    'ok' in value &&
+    typeof value.ok === 'boolean' &&
+    (value.ok ? 'data' in value : 'error' in value)
   );
 }
 
@@ -75,10 +72,7 @@ export async function sendTabMessageWithTimeout(
       tabs.sendMessage(tabId, message, { frameId }),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
-          () =>
-            reject(
-              new Error(options.timeoutMessage ?? "Page command timed out."),
-            ),
+          () => reject(new Error(options.timeoutMessage ?? 'Page command timed out.')),
           timeoutMs,
         );
       }),
@@ -93,7 +87,7 @@ export async function sendTabMessageWithTimeout(
  */
 export async function ensureTabContentScript(
   tabs: TabInfoPort,
-  installer: Pick<ContentScriptInstaller, "ensureInstalled">,
+  installer: Pick<ContentScriptInstaller, 'ensureInstalled'>,
   tabId: number,
   options: {
     readonly frameId?: number;
@@ -104,10 +98,10 @@ export async function ensureTabContentScript(
   if (options.replaceExisting !== undefined || options.frameId !== undefined) {
     return installer.ensureInstalled(
       tabId,
-      tab.url ?? "",
+      tab.url ?? '',
       options.replaceExisting ?? false,
       options.frameId ?? 0,
     );
   }
-  return installer.ensureInstalled(tabId, tab.url ?? "");
+  return installer.ensureInstalled(tabId, tab.url ?? '');
 }
