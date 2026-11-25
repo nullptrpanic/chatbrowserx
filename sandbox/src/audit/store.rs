@@ -215,7 +215,11 @@ impl AuditLog {
                         timestamp_ms,
                         data,
                     };
+                    state.append(&PersistedRecord::Event(event.clone()))?;
                     state.next_sequence += 1;
+                    if let Some(hidden) = state.hidden_executions.get_mut(&execution_id) {
+                        event.data.increment_count(hidden);
+                    }
                     return Ok(event);
                 }
                 bail!("unknown audit execution {execution_id}");

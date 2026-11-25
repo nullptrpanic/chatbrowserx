@@ -64,22 +64,25 @@ fn main() -> Result<()> {
 async fn run_sandbox(config_path: &Path) -> Result<()> {
     let config = config::Config::load(config_path)?;
     logger::init(open_log(config.log_file())?, logger::LevelFilter::Info)?;
-    logger::info!(
-        "sandbox starting address={} web_address={} timeout_seconds={}",
-        config.address(),
-        config.web_address(),
-        config.timeout().as_secs()
-    );
     let execution_listener = tokio::net::TcpListener::bind(config.address())
         .await
         .with_context(|| format!("failed to bind sandbox to {}", config.address()))?;
     let web_listener = tokio::net::TcpListener::bind(config.web_address())
         .await
         .with_context(|| format!("failed to bind sandbox web to {}", config.web_address()))?;
+    let execution_address = execution_listener.local_addr()?;
+    let web_address = web_listener.local_addr()?;
+    logger::info!(
+        "sandbox starting address={} web_address={} timeout_seconds={}",
+        execution_address,
+        web_address,
+        config.timeout().as_secs()
+    );
+    let fallback_audit_path = default_audit_log_path(config.log_file());
     let audit_path = config
         .sandbox()
         .map(config::SandboxSettings::log_file)
-        .unwrap_or_else(|| config.log_file());
+        .unwrap_or(fallback_audit_path.as_path());
     let audit = audit::AuditLog::open(audit_path)?;
     let runtime = execution::select_runtime(config.sandbox())?;
     let executor = execution::ExecutionService::new(
@@ -89,8 +92,8 @@ async fn run_sandbox(config_path: &Path) -> Result<()> {
         4 * 1024 * 1024,
         1024 * 1024,
     );
-    let viewer = web::ViewerGuard::new(config.web_address());
-    let console_url = web::launch_url(config.web_address(), viewer.token());
+    let viewer = web::ViewerGuard::new(web_address);
+    let console_url = web::launch_url(web_address, viewer.token());
     println!("Sandbox audit: {console_url}");
     let execution_server = axum::serve(
         execution_listener,
@@ -99,6 +102,17 @@ async fn run_sandbox(config_path: &Path) -> Result<()> {
     let web_server = axum::serve(web_listener, web::router(audit, viewer));
     tokio::try_join!(execution_server, web_server).context("sandbox server failed")?;
     Ok(())
+}
+
+/// Keeps the append-only audit log separate from the daemon logger file to avoid dual-fd interleaving.
+fn default_audit_log_path(log_file: &Path) -> PathBuf {
+    let file_name = log_file.file_name().and_then(|name| name.to_str());
+    let target = if file_name == Some("audit.jsonl") {
+        "audit.records.jsonl"
+    } else {
+        "audit.jsonl"
+    };
+    log_file.with_file_name(target)
 }
 
 fn issue_key(config_path: &Path, plugin_identifier: &str, expiration_days: u64) -> Result<()> {

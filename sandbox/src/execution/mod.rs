@@ -27,8 +27,10 @@ pub(crate) fn select_runtime(
         return Ok(Arc::new(AgoraRuntime::new(settings)?));
     }
     #[cfg(not(target_os = "macos"))]
-    if let Some(settings) = sandbox {
-        let _ = (settings.workspace(), settings.filesystem(), settings.tls());
+    if let Some(_settings) = sandbox {
+        anyhow::bail!(
+            "sandbox isolation requires macOS; remove the sandbox configuration to run directly"
+        );
     }
     Ok(Arc::new(DirectRuntime))
 }

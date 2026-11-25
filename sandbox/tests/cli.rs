@@ -120,6 +120,8 @@ fn serves_exec_and_writes_json_logs() {
     assert!(log.contains(r#""message":"bash command completed""#));
     assert!(log.contains(r#""code":0"#));
     assert!(!log.contains(token));
+    let audit_log = std::fs::read_to_string(directory.path().join("logs/audit.jsonl")).unwrap();
+    assert!(audit_log.contains(r#""record":"execution""#));
 }
 
 #[test]

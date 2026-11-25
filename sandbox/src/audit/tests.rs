@@ -591,3 +591,34 @@ fn redacts_common_credentials_from_persisted_commands() {
     assert!(command.starts_with("[redacted preview; not executable]"));
     assert!(command.contains("https://example.test"));
 }
+
+#[test]
+fn record_event_still_persists_hidden_running_execution_events_after_clear() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("audit.jsonl");
+    let log = AuditLog::open(&path).unwrap();
+    let id = log.start_execution("sleep 10", None).unwrap();
+
+    log.clear_executions().unwrap();
+    log.record_event(
+        id,
+        1_000,
+        AuditEventData::File {
+            event: "open".to_owned(),
+            pid: 42,
+            ppid: Some(1),
+            executable: "/bin/cat".to_owned(),
+            path: "/workspace/secret.txt".to_owned(),
+            access: Some("read".to_owned()),
+        },
+    )
+    .unwrap();
+    assert!(log.snapshot().events.is_empty());
+    drop(log);
+
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        raw.contains("/workspace/secret.txt"),
+        "hidden running execution event must still be persisted to audit.jsonl"
+    );
+}
