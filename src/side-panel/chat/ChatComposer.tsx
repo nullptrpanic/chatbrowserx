@@ -24,6 +24,7 @@ export interface ChatComposerProps {
   readonly client: PanelClient;
   readonly attachments: AttachmentDraftClient;
   readonly text?: string;
+  readonly initialText?: string;
   readonly running: boolean;
   readonly taskLocked: boolean;
   readonly hasToken: boolean;
@@ -83,6 +84,7 @@ export function ChatComposer({
   client,
   attachments,
   text: controlledText,
+  initialText = '',
   running,
   taskLocked,
   hasToken,
@@ -96,7 +98,7 @@ export function ChatComposer({
   onOpenSettings,
 }: ChatComposerProps) {
   const isControlled = controlledText !== undefined;
-  const [uncontrolledText, setUncontrolledText] = useState('');
+  const [uncontrolledText, setUncontrolledText] = useState(initialText);
   const text = isControlled ? controlledText : uncontrolledText;
   const draftRevisionRef = useRef(0);
   const updateText = useCallback(

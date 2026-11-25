@@ -137,6 +137,10 @@
       }
       if (!update || typeof update !== 'object') return;
       if (update.type === 'error') {
+        if (update.execution_id) {
+          state.loadingOutputs.delete(update.execution_id);
+          return;
+        }
         setConnection('error', update.message || 'REQUEST FAILED');
         return;
       }

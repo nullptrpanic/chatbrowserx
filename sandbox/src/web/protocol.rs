@@ -34,5 +34,7 @@ pub(super) enum ServerMessage {
     ExecutionsCleared,
     Error {
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        execution_id: Option<ExecutionId>,
     },
 }

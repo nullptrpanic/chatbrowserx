@@ -566,7 +566,7 @@ export class AgentRuntime implements AgentRuntimePort {
               items: compacted.items,
               lastInputTokens: null,
             };
-            await hooks.observe({
+            const compactedOutcome = await hooks.observe({
               type: 'context.compaction',
               phase: 'completed',
               session: next,
@@ -578,6 +578,9 @@ export class AgentRuntime implements AgentRuntimePort {
                 usage: compacted.usage,
               },
             });
+            if (compactedOutcome.checkpoint) {
+              snapshot = { ...compactedOutcome, checkpoint: compactedOutcome.checkpoint };
+            }
             session = next;
             lastPersistedSession = next;
             if (compactRequired) compactedAfterLimit = true;

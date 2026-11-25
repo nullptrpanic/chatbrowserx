@@ -48,6 +48,7 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
   const state = usePanelStore(client);
   const [view, setView] = useState<PanelView>('conversation');
   const composerRef = useRef<ChatComposerHandle | null>(null);
+  const draftTextRef = useRef('');
   const [replyTarget, setReplyTarget] = useState<PanelMessage | null>(null);
   const snapshot = state.snapshot;
   const language = resolveLanguage(snapshot?.settings.language ?? 'system', navigator.language);
@@ -66,7 +67,11 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
     ) ??
       false);
   const loadSettings = useCallback(() => client.getSettings(), [client]);
+  const handleDraftTextChange = useCallback((value: string) => {
+    draftTextRef.current = value;
+  }, []);
   const handleSuggestion = useCallback((value: string) => {
+    draftTextRef.current = value;
     composerRef.current?.setText(value);
   }, []);
   const handleOpenImagePreview = useCallback(
@@ -102,6 +107,7 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
   }, [taskLocked]);
 
   useLayoutEffect(() => {
+    draftTextRef.current = '';
     setReplyTarget(null);
   }, [state.conversationRevision]);
 
@@ -185,6 +191,8 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
           <ChatComposer
             key={state.conversationRevision}
             composerRef={composerRef}
+            initialText={draftTextRef.current}
+            onTextChange={handleDraftTextChange}
             client={client}
             attachments={attachments}
             running={running}
@@ -194,6 +202,7 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
             t={t}
             onDraftSent={() => {
               if (client.getSnapshot().conversationRevision !== state.conversationRevision) return;
+              draftTextRef.current = '';
               setReplyTarget((current) => (current?.id === replyTarget?.id ? null : current));
             }}
             replyTarget={replyTarget}

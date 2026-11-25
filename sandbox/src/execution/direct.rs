@@ -60,14 +60,23 @@ struct DirectCommand {
     exited: bool,
 }
 
+#[cfg(unix)]
+fn kill_process_group(process_id: u32) {
+    if let Ok(pgid) = i32::try_from(process_id)
+        && pgid > 0
+    {
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+}
+
 impl Drop for DirectCommand {
     fn drop(&mut self) {
         if !self.exited {
             #[cfg(unix)]
-            if let Some(process_id) = self.pid {
-                unsafe {
-                    libc::kill(-(process_id as i32), libc::SIGKILL);
-                }
+            if let Some(process_id) = self.pid.take() {
+                kill_process_group(process_id);
             }
         }
     }
@@ -106,13 +115,11 @@ impl RunningCommand for DirectCommand {
     }
 
     async fn terminate(&mut self) -> Result<()> {
-        if !self.exited {
-            #[cfg(unix)]
-            if let Some(process_id) = self.pid {
-                unsafe {
-                    libc::kill(-(process_id as i32), libc::SIGKILL);
-                }
-            }
+        // Always signal the process group on explicit termination (timeout/output-limit/failure),
+        // even if `/bin/bash` already exited while background children still hold open pipes.
+        #[cfg(unix)]
+        if let Some(process_id) = self.pid.take() {
+            kill_process_group(process_id);
         }
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;

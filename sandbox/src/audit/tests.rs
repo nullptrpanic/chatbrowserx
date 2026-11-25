@@ -621,6 +621,11 @@ fn record_event_still_persists_hidden_running_execution_events_after_clear() {
         raw.contains("/workspace/secret.txt"),
         "hidden running execution event must still be persisted to audit.jsonl"
     );
+    let reloaded = AuditLog::open(&path).unwrap();
+    assert!(
+        reloaded.snapshot().events.is_empty(),
+        "post-clear events from hidden executions must not reappear as orphaned snapshot events"
+    );
 }
 
 #[test]

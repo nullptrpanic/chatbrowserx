@@ -33,83 +33,156 @@ struct AuditWriter {
     tx: mpsc::Sender<WriteCommand>,
 }
 
-enum WriteCommand {
-    Append { line: Vec<u8>, ack: AckSender },
-    Flush { ack: AckSender },
+enum ExecutionPatch {
+    ProcessIdentity {
+        pid: Option<u32>,
+        ppid: Option<u32>,
+    },
+    UserCommandStarted {
+        timestamp_ms: u64,
+    },
+    Finish {
+        finish: ExecutionFinish,
+        finished_at_ms: u64,
+    },
 }
 
-enum AckSender {
+impl ExecutionPatch {
+    fn apply(self, execution: &mut ExecutionRecord) {
+        match self {
+            Self::ProcessIdentity { pid, ppid } => {
+                execution.pid = pid;
+                execution.ppid = ppid;
+            }
+            Self::UserCommandStarted { timestamp_ms } => {
+                execution.user_command_started_at_ms = Some(timestamp_ms);
+            }
+            Self::Finish {
+                finish,
+                finished_at_ms,
+            } => {
+                execution.status = finish.status;
+                execution.exit_code = finish.exit_code;
+                execution.duration_ms = Some(finish.duration_ms);
+                execution.finished_at_ms = Some(finished_at_ms);
+                execution.stdout = finish.stdout;
+                execution.stderr = finish.stderr;
+                execution.stdout_truncated = finish.stdout_truncated;
+                execution.stderr_truncated = finish.stderr_truncated;
+            }
+        }
+    }
+}
+
+enum ReplySender<T> {
     #[cfg(test)]
-    Sync(mpsc::SyncSender<Result<(), String>>),
-    Async(oneshot::Sender<Result<(), String>>),
+    Sync(mpsc::SyncSender<Result<T, String>>),
+    Async(oneshot::Sender<Result<T, String>>),
 }
 
-impl AckSender {
-    fn send(self, result: Result<(), String>) {
+impl<T> ReplySender<T> {
+    fn send(self, result: Result<T>) {
+        let mapped = result.map_err(|error| format!("{error:#}"));
         match self {
             #[cfg(test)]
             Self::Sync(tx) => {
-                let _ = tx.send(result);
+                let _ = tx.send(mapped);
             }
             Self::Async(tx) => {
-                let _ = tx.send(result);
+                let _ = tx.send(mapped);
             }
         }
     }
 }
 
-enum WriteAck {
-    Immediate,
-    #[cfg(test)]
-    Sync(mpsc::Receiver<Result<(), String>>),
-    Async(oneshot::Receiver<Result<(), String>>),
+enum WriteCommand {
+    StartExecution {
+        redacted_command: String,
+        cwd: Option<PathBuf>,
+        request_id: Option<String>,
+        reply: ReplySender<ExecutionStart>,
+    },
+    UpdateExecution {
+        id: ExecutionId,
+        patch: ExecutionPatch,
+        reply: ReplySender<()>,
+    },
+    #[cfg(any(target_os = "macos", test))]
+    RecordEvent {
+        execution_id: ExecutionId,
+        timestamp_ms: u64,
+        data: AuditEventData,
+        reply: ReplySender<AuditEvent>,
+    },
+    ClearExecutions {
+        reply: ReplySender<()>,
+    },
+    Flush {
+        reply: ReplySender<()>,
+    },
 }
 
-impl WriteAck {
-    #[cfg(test)]
-    fn wait_sync(self) -> Result<()> {
-        match self {
-            Self::Immediate => Ok(()),
-            Self::Sync(rx) => rx
-                .recv()
-                .map_err(|_| anyhow!("audit log writer thread exited unexpectedly"))?
-                .map_err(|message| anyhow!(message)),
-            Self::Async(_) => unreachable!("sync wait called on async write ack"),
-        }
-    }
-
-    async fn wait_async(self) -> Result<()> {
-        match self {
-            Self::Immediate => Ok(()),
-            Self::Async(rx) => rx
-                .await
-                .map_err(|_| anyhow!("audit log writer thread exited unexpectedly"))?
-                .map_err(|message| anyhow!(message)),
-            #[cfg(test)]
-            Self::Sync(_) => unreachable!("async wait called on sync write ack"),
-        }
-    }
-}
-
+/// Runs all audit mutations sequentially on a dedicated OS thread:
+/// 1. Reads/validates under a brief `Mutex<State>` (zero disk I/O under the lock).
+/// 2. Persists and flushes `audit.jsonl` without holding `Mutex<State>`.
+/// 3. Commits to `Mutex<State>` and broadcasts ONLY after disk persistence succeeds.
 impl AuditWriter {
-    fn spawn(mut file: File) -> Result<Self> {
+    fn spawn(
+        mut file: File,
+        inner: Arc<Mutex<State>>,
+        updates: broadcast::Sender<AuditUpdate>,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<WriteCommand>();
         std::thread::Builder::new()
             .name("audit-writer".to_owned())
             .spawn(move || {
                 while let Ok(command) = rx.recv() {
                     match command {
-                        WriteCommand::Append { line, ack } => {
-                            let result = file.write_all(&line).and_then(|()| file.flush()).map_err(
-                                |error| format!("failed to persist audit record: {error}"),
+                        WriteCommand::StartExecution {
+                            redacted_command,
+                            cwd,
+                            request_id,
+                            reply,
+                        } => {
+                            let result = handle_start_execution(
+                                &mut file,
+                                &inner,
+                                &updates,
+                                redacted_command,
+                                cwd,
+                                request_id,
                             );
-                            ack.send(result);
+                            reply.send(result);
                         }
-                        WriteCommand::Flush { ack } => {
-                            let result = file
-                                .flush()
-                                .map_err(|error| format!("failed to flush audit log: {error}"));
-                            ack.send(result);
+                        WriteCommand::UpdateExecution { id, patch, reply } => {
+                            let result =
+                                handle_update_execution(&mut file, &inner, &updates, id, patch);
+                            reply.send(result);
+                        }
+                        #[cfg(any(target_os = "macos", test))]
+                        WriteCommand::RecordEvent {
+                            execution_id,
+                            timestamp_ms,
+                            data,
+                            reply,
+                        } => {
+                            let result = handle_record_event(
+                                &mut file,
+                                &inner,
+                                &updates,
+                                execution_id,
+                                timestamp_ms,
+                                data,
+                            );
+                            reply.send(result);
+                        }
+                        WriteCommand::ClearExecutions { reply } => {
+                            let result = handle_clear_executions(&mut file, &inner, &updates);
+                            reply.send(result);
+                        }
+                        WriteCommand::Flush { reply } => {
+                            let result = file.flush().context("failed to flush audit log");
+                            reply.send(result);
                         }
                     }
                 }
@@ -119,48 +192,184 @@ impl AuditWriter {
     }
 
     #[cfg(test)]
-    fn enqueue_sync(&self, line: Vec<u8>) -> Result<WriteAck> {
-        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+    fn call_sync<T>(&self, build: impl FnOnce(ReplySender<T>) -> WriteCommand) -> Result<T> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.tx
-            .send(WriteCommand::Append {
-                line,
-                ack: AckSender::Sync(ack_tx),
-            })
+            .send(build(ReplySender::Sync(reply_tx)))
             .map_err(|_| anyhow!("audit log writer thread is unavailable"))?;
-        Ok(WriteAck::Sync(ack_rx))
+        reply_rx
+            .recv()
+            .map_err(|_| anyhow!("audit log writer thread exited unexpectedly"))?
+            .map_err(|message| anyhow!(message))
     }
 
-    fn enqueue_async(&self, line: Vec<u8>) -> Result<WriteAck> {
-        let (ack_tx, ack_rx) = oneshot::channel();
+    async fn call_async<T>(&self, build: impl FnOnce(ReplySender<T>) -> WriteCommand) -> Result<T> {
+        let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
-            .send(WriteCommand::Append {
-                line,
-                ack: AckSender::Async(ack_tx),
-            })
+            .send(build(ReplySender::Async(reply_tx)))
             .map_err(|_| anyhow!("audit log writer thread is unavailable"))?;
-        Ok(WriteAck::Async(ack_rx))
+        reply_rx
+            .await
+            .map_err(|_| anyhow!("audit log writer thread exited unexpectedly"))?
+            .map_err(|message| anyhow!(message))
     }
+}
 
-    #[cfg(test)]
-    fn flush_sync(&self) -> Result<()> {
-        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        self.tx
-            .send(WriteCommand::Flush {
-                ack: AckSender::Sync(ack_tx),
-            })
-            .map_err(|_| anyhow!("audit log writer thread is unavailable"))?;
-        WriteAck::Sync(ack_rx).wait_sync()
-    }
+fn persist_record(file: &mut File, record: &PersistedRecord) -> Result<()> {
+    let mut line = serde_json::to_vec(record).context("failed to serialize audit record")?;
+    line.push(b'\n');
+    file.write_all(&line)
+        .context("failed to append audit record")?;
+    file.flush().context("failed to flush audit record")?;
+    Ok(())
+}
 
-    async fn flush_async(&self) -> Result<()> {
-        let (ack_tx, ack_rx) = oneshot::channel();
-        self.tx
-            .send(WriteCommand::Flush {
-                ack: AckSender::Async(ack_tx),
-            })
-            .map_err(|_| anyhow!("audit log writer thread is unavailable"))?;
-        WriteAck::Async(ack_rx).wait_async().await
+fn lock_state(inner: &Mutex<State>) -> Result<MutexGuard<'_, State>> {
+    inner
+        .lock()
+        .map_err(|_| anyhow!("audit log lock is poisoned"))
+}
+
+fn handle_start_execution(
+    file: &mut File,
+    inner: &Mutex<State>,
+    updates: &broadcast::Sender<AuditUpdate>,
+    redacted_command: String,
+    cwd: Option<PathBuf>,
+    request_id: Option<String>,
+) -> Result<ExecutionStart> {
+    if let Some(req_id) = request_id.as_deref() {
+        let lookup = lock_state(inner)?.lookup_receipt_in_memory(req_id);
+        match lookup {
+            ReceiptLookup::Hit(execution) => {
+                return Ok(ExecutionStart::Existing(Box::new(execution)));
+            }
+            ReceiptLookup::DiskById { path, id } => {
+                file.flush().context("failed to flush audit log")?;
+                let execution = resolve_disk_receipt_by_id_direct(inner, &path, id)?;
+                return Ok(ExecutionStart::Existing(Box::new(execution)));
+            }
+            ReceiptLookup::DiskByRequestId { path } => {
+                file.flush().context("failed to flush audit log")?;
+                if let Some(execution) =
+                    resolve_disk_receipt_by_request_id_direct(inner, &path, req_id)?
+                {
+                    return Ok(ExecutionStart::Existing(Box::new(execution)));
+                }
+            }
+            ReceiptLookup::MissingBackingStore => {
+                bail!("execution receipt is no longer in memory");
+            }
+            ReceiptLookup::NotFound => {}
+        }
     }
+    let execution = ExecutionRecord {
+        id: Uuid::new_v4(),
+        request_id,
+        command: redacted_command,
+        cwd,
+        pid: None,
+        ppid: None,
+        user_command_started_at_ms: None,
+        started_at_ms: unix_time_ms()?,
+        finished_at_ms: None,
+        duration_ms: None,
+        status: ExecutionStatus::Running,
+        exit_code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        output_preview: false,
+        process_events: 0,
+        file_events: 0,
+        network_events: 0,
+    };
+    let id = execution.id;
+    persist_record(file, &PersistedRecord::Execution(execution.clone()))?;
+    let viewer_execution = preview_record(&execution);
+    let mut state = lock_state(inner)?;
+    state.remember(execution);
+    let _ = updates.send(AuditUpdate::Execution {
+        execution: viewer_execution,
+    });
+    Ok(ExecutionStart::Started(id))
+}
+
+fn handle_update_execution(
+    file: &mut File,
+    inner: &Mutex<State>,
+    updates: &broadcast::Sender<AuditUpdate>,
+    id: ExecutionId,
+    patch: ExecutionPatch,
+) -> Result<()> {
+    let mut execution = lock_state(inner)?
+        .execution(id)
+        .cloned()
+        .context("unknown audit execution")?;
+    patch.apply(&mut execution);
+    persist_record(file, &PersistedRecord::Execution(execution.clone()))?;
+    let viewer_execution = preview_record(&execution);
+    let mut state = lock_state(inner)?;
+    let visible = !state.hidden_executions.contains_key(&id);
+    state.remember(execution);
+    if visible {
+        let _ = updates.send(AuditUpdate::Execution {
+            execution: viewer_execution,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn handle_record_event(
+    file: &mut File,
+    inner: &Mutex<State>,
+    updates: &broadcast::Sender<AuditUpdate>,
+    execution_id: ExecutionId,
+    timestamp_ms: u64,
+    data: AuditEventData,
+) -> Result<AuditEvent> {
+    let event = {
+        let state = lock_state(inner)?;
+        if !state.executions.contains_key(&execution_id)
+            && !state.hidden_executions.contains_key(&execution_id)
+        {
+            bail!("unknown audit execution {execution_id}");
+        }
+        AuditEvent {
+            sequence: state.next_sequence,
+            execution_id,
+            timestamp_ms,
+            data,
+        }
+    };
+    persist_record(file, &PersistedRecord::Event(event.clone()))?;
+    let mut state = lock_state(inner)?;
+    state.next_sequence += 1;
+    if let Some(execution) = state.executions.get_mut(&execution_id) {
+        event.data.increment_count(execution);
+        state.events.push_back(event.clone());
+        trim_front(&mut state.events, MAX_EVENTS_IN_MEMORY);
+        let _ = updates.send(AuditUpdate::Event {
+            event: event.clone(),
+        });
+    } else if let Some(hidden) = state.hidden_executions.get_mut(&execution_id) {
+        event.data.increment_count(hidden);
+    }
+    Ok(event)
+}
+
+fn handle_clear_executions(
+    file: &mut File,
+    inner: &Mutex<State>,
+    updates: &broadcast::Sender<AuditUpdate>,
+) -> Result<()> {
+    persist_record(file, &PersistedRecord::ExecutionsCleared)?;
+    let mut state = lock_state(inner)?;
+    state.hide_executions();
+    let _ = updates.send(AuditUpdate::ExecutionsCleared);
+    Ok(())
 }
 
 enum ReceiptLookup {
@@ -224,20 +433,22 @@ impl AuditLog {
                 file.flush()?;
             }
         }
-        let writer = AuditWriter::spawn(file)?;
-        Ok(Self::from_state(state, Some(writer)))
+        let inner = Arc::new(Mutex::new(state));
+        let (updates, _) = broadcast::channel(UPDATE_CAPACITY);
+        let writer = AuditWriter::spawn(file, Arc::clone(&inner), updates.clone())?;
+        Ok(Self {
+            inner,
+            writer: Some(writer),
+            updates,
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn in_memory() -> Self {
-        Self::from_state(State::default(), None)
-    }
-
-    fn from_state(state: State, writer: Option<AuditWriter>) -> Self {
         let (updates, _) = broadcast::channel(UPDATE_CAPACITY);
         Self {
-            inner: Arc::new(Mutex::new(state)),
-            writer,
+            inner: Arc::new(Mutex::new(State::default())),
+            writer: None,
             updates,
         }
     }
@@ -263,41 +474,21 @@ impl AuditLog {
         cwd: Option<PathBuf>,
         request_id: Option<String>,
     ) -> Result<ExecutionStart> {
-        let command = redact_command(&command.into());
-        loop {
-            match self.try_start_execution_in_memory(&command, &cwd, &request_id, false)? {
-                StartStep::Started(id, ack) => {
-                    ack.wait_sync()?;
-                    return Ok(ExecutionStart::Started(id));
-                }
-                StartStep::Existing(execution) => {
-                    return Ok(ExecutionStart::Existing(Box::new(execution)));
-                }
-                StartStep::NeedDiskById { path, id } => {
-                    self.flush_writer_sync()?;
-                    let execution = self.resolve_disk_receipt_by_id(&path, id)?;
-                    return Ok(ExecutionStart::Existing(Box::new(execution)));
-                }
-                StartStep::NeedDiskByRequestId { path } => {
-                    let req_id = request_id
-                        .as_deref()
-                        .expect("disk request_id scan requires request_id");
-                    self.flush_writer_sync()?;
-                    if let Some(execution) =
-                        self.resolve_disk_receipt_by_request_id(&path, req_id)?
-                    {
-                        return Ok(ExecutionStart::Existing(Box::new(execution)));
-                    }
-                    // Confirmed absent on disk; reserve under state lock (re-checking concurrent inserts).
-                    if let Some((id, ack)) =
-                        self.reserve_after_disk_miss(&command, &cwd, req_id, false)?
-                    {
-                        ack.wait_sync()?;
-                        return Ok(ExecutionStart::Started(id));
-                    }
-                }
+        let redacted_command = redact_command(&command.into());
+        if let Some(writer) = &self.writer {
+            if let Some(req_id) = request_id.as_deref()
+                && let ReceiptLookup::Hit(execution) = self.lock()?.lookup_receipt_in_memory(req_id)
+            {
+                return Ok(ExecutionStart::Existing(Box::new(execution)));
             }
+            return writer.call_sync(|reply| WriteCommand::StartExecution {
+                redacted_command,
+                cwd,
+                request_id,
+                reply,
+            });
         }
+        self.start_execution_in_memory(redacted_command, cwd, request_id)
     }
 
     pub(crate) async fn start_execution_once_async(
@@ -306,50 +497,75 @@ impl AuditLog {
         cwd: Option<PathBuf>,
         request_id: Option<String>,
     ) -> Result<ExecutionStart> {
-        let command = redact_command(&command.into());
-        loop {
-            match self.try_start_execution_in_memory(&command, &cwd, &request_id, true)? {
-                StartStep::Started(id, ack) => {
-                    ack.wait_async().await?;
-                    return Ok(ExecutionStart::Started(id));
-                }
-                StartStep::Existing(execution) => {
+        let redacted_command = redact_command(&command.into());
+        if let Some(writer) = &self.writer {
+            if let Some(req_id) = request_id.as_deref()
+                && let ReceiptLookup::Hit(execution) = self.lock()?.lookup_receipt_in_memory(req_id)
+            {
+                return Ok(ExecutionStart::Existing(Box::new(execution)));
+            }
+            return writer
+                .call_async(|reply| WriteCommand::StartExecution {
+                    redacted_command,
+                    cwd,
+                    request_id,
+                    reply,
+                })
+                .await;
+        }
+        self.start_execution_in_memory(redacted_command, cwd, request_id)
+    }
+
+    fn start_execution_in_memory(
+        &self,
+        redacted_command: String,
+        cwd: Option<PathBuf>,
+        request_id: Option<String>,
+    ) -> Result<ExecutionStart> {
+        let mut state = self.lock()?;
+        if let Some(req_id) = request_id.as_deref() {
+            match state.lookup_receipt_in_memory(req_id) {
+                ReceiptLookup::Hit(execution) => {
                     return Ok(ExecutionStart::Existing(Box::new(execution)));
                 }
-                StartStep::NeedDiskById { path, id } => {
-                    self.flush_writer_async().await?;
-                    let audit = self.clone();
-                    let execution = tokio::task::spawn_blocking(move || {
-                        audit.resolve_disk_receipt_by_id(&path, id)
-                    })
-                    .await
-                    .context("audit receipt lookup task failed")??;
-                    return Ok(ExecutionStart::Existing(Box::new(execution)));
+                ReceiptLookup::MissingBackingStore => {
+                    bail!("execution receipt is no longer in memory");
                 }
-                StartStep::NeedDiskByRequestId { path } => {
-                    let req_id = request_id
-                        .clone()
-                        .expect("disk request_id scan requires request_id");
-                    self.flush_writer_async().await?;
-                    let audit = self.clone();
-                    let req_id_scan = req_id.clone();
-                    let found = tokio::task::spawn_blocking(move || {
-                        audit.resolve_disk_receipt_by_request_id(&path, &req_id_scan)
-                    })
-                    .await
-                    .context("audit receipt scan task failed")??;
-                    if let Some(execution) = found {
-                        return Ok(ExecutionStart::Existing(Box::new(execution)));
-                    }
-                    if let Some((id, ack)) =
-                        self.reserve_after_disk_miss(&command, &cwd, &req_id, true)?
-                    {
-                        ack.wait_async().await?;
-                        return Ok(ExecutionStart::Started(id));
-                    }
+                ReceiptLookup::NotFound => {}
+                ReceiptLookup::DiskById { .. } | ReceiptLookup::DiskByRequestId { .. } => {
+                    unreachable!("in-memory audit log has no backing file")
                 }
             }
         }
+        let execution = ExecutionRecord {
+            id: Uuid::new_v4(),
+            request_id,
+            command: redacted_command,
+            cwd,
+            pid: None,
+            ppid: None,
+            user_command_started_at_ms: None,
+            started_at_ms: unix_time_ms()?,
+            finished_at_ms: None,
+            duration_ms: None,
+            status: ExecutionStatus::Running,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            output_preview: false,
+            process_events: 0,
+            file_events: 0,
+            network_events: 0,
+        };
+        let id = execution.id;
+        let viewer_execution = preview_record(&execution);
+        state.remember(execution);
+        let _ = self.updates.send(AuditUpdate::Execution {
+            execution: viewer_execution,
+        });
+        Ok(ExecutionStart::Started(id))
     }
 
     #[cfg(test)]
@@ -366,11 +582,11 @@ impl AuditLog {
             }
             ReceiptLookup::DiskById { path, id } => {
                 self.flush_writer_sync()?;
-                Ok(Some(self.resolve_disk_receipt_by_id(&path, id)?))
+                Ok(Some(self.resolve_disk_receipt_by_id_sync(&path, id)?))
             }
             ReceiptLookup::DiskByRequestId { path } => {
                 self.flush_writer_sync()?;
-                self.resolve_disk_receipt_by_request_id(&path, request_id)
+                self.resolve_disk_receipt_by_request_id_sync(&path, request_id)
             }
         }
     }
@@ -388,23 +604,13 @@ impl AuditLog {
             }
             ReceiptLookup::DiskById { path, id } => {
                 self.flush_writer_async().await?;
-                let audit = self.clone();
-                let execution = tokio::task::spawn_blocking(move || {
-                    audit.resolve_disk_receipt_by_id(&path, id)
-                })
-                .await
-                .context("audit receipt lookup task failed")??;
+                let execution = self.resolve_disk_receipt_by_id_async(path, id).await?;
                 Ok(Some(execution))
             }
             ReceiptLookup::DiskByRequestId { path } => {
                 self.flush_writer_async().await?;
-                let audit = self.clone();
-                let req_id = request_id.to_owned();
-                tokio::task::spawn_blocking(move || {
-                    audit.resolve_disk_receipt_by_request_id(&path, &req_id)
-                })
-                .await
-                .context("audit receipt scan task failed")?
+                self.resolve_disk_receipt_by_request_id_async(path, request_id.to_owned())
+                    .await
             }
         }
     }
@@ -433,15 +639,11 @@ impl AuditLog {
         pid: Option<u32>,
         ppid: Option<u32>,
     ) -> Result<()> {
-        let ack = self.prepare_update_execution(
-            id,
-            |execution| {
-                execution.pid = pid;
-                execution.ppid = ppid;
-            },
-            false,
-        )?;
-        ack.wait_sync()
+        let patch = ExecutionPatch::ProcessIdentity { pid, ppid };
+        if let Some(writer) = &self.writer {
+            return writer.call_sync(|reply| WriteCommand::UpdateExecution { id, patch, reply });
+        }
+        self.update_execution_in_memory(id, patch)
     }
 
     pub(crate) async fn record_process_identity_async(
@@ -450,15 +652,13 @@ impl AuditLog {
         pid: Option<u32>,
         ppid: Option<u32>,
     ) -> Result<()> {
-        let ack = self.prepare_update_execution(
-            id,
-            |execution| {
-                execution.pid = pid;
-                execution.ppid = ppid;
-            },
-            true,
-        )?;
-        ack.wait_async().await
+        let patch = ExecutionPatch::ProcessIdentity { pid, ppid };
+        if let Some(writer) = &self.writer {
+            return writer
+                .call_async(|reply| WriteCommand::UpdateExecution { id, patch, reply })
+                .await;
+        }
+        self.update_execution_in_memory(id, patch)
     }
 
     #[cfg(test)]
@@ -467,14 +667,11 @@ impl AuditLog {
         id: ExecutionId,
         timestamp_ms: u64,
     ) -> Result<()> {
-        let ack = self.prepare_update_execution(
-            id,
-            |execution| {
-                execution.user_command_started_at_ms = Some(timestamp_ms);
-            },
-            false,
-        )?;
-        ack.wait_sync()
+        let patch = ExecutionPatch::UserCommandStarted { timestamp_ms };
+        if let Some(writer) = &self.writer {
+            return writer.call_sync(|reply| WriteCommand::UpdateExecution { id, patch, reply });
+        }
+        self.update_execution_in_memory(id, patch)
     }
 
     #[cfg(target_os = "macos")]
@@ -483,27 +680,25 @@ impl AuditLog {
         id: ExecutionId,
         timestamp_ms: u64,
     ) -> Result<()> {
-        let ack = self.prepare_update_execution(
-            id,
-            |execution| {
-                execution.user_command_started_at_ms = Some(timestamp_ms);
-            },
-            true,
-        )?;
-        ack.wait_async().await
+        let patch = ExecutionPatch::UserCommandStarted { timestamp_ms };
+        if let Some(writer) = &self.writer {
+            return writer
+                .call_async(|reply| WriteCommand::UpdateExecution { id, patch, reply })
+                .await;
+        }
+        self.update_execution_in_memory(id, patch)
     }
 
     #[cfg(test)]
     pub(crate) fn finish_execution(&self, id: ExecutionId, finish: ExecutionFinish) -> Result<()> {
-        let finished_at_ms = unix_time_ms()?;
-        let ack = self.prepare_update_execution(
-            id,
-            |execution| {
-                apply_finish(execution, finish, finished_at_ms);
-            },
-            false,
-        )?;
-        ack.wait_sync()
+        let patch = ExecutionPatch::Finish {
+            finish,
+            finished_at_ms: unix_time_ms()?,
+        };
+        if let Some(writer) = &self.writer {
+            return writer.call_sync(|reply| WriteCommand::UpdateExecution { id, patch, reply });
+        }
+        self.update_execution_in_memory(id, patch)
     }
 
     pub(crate) async fn finish_execution_async(
@@ -511,15 +706,34 @@ impl AuditLog {
         id: ExecutionId,
         finish: ExecutionFinish,
     ) -> Result<()> {
-        let finished_at_ms = unix_time_ms()?;
-        let ack = self.prepare_update_execution(
-            id,
-            |execution| {
-                apply_finish(execution, finish, finished_at_ms);
-            },
-            true,
-        )?;
-        ack.wait_async().await
+        let patch = ExecutionPatch::Finish {
+            finish,
+            finished_at_ms: unix_time_ms()?,
+        };
+        if let Some(writer) = &self.writer {
+            return writer
+                .call_async(|reply| WriteCommand::UpdateExecution { id, patch, reply })
+                .await;
+        }
+        self.update_execution_in_memory(id, patch)
+    }
+
+    fn update_execution_in_memory(&self, id: ExecutionId, patch: ExecutionPatch) -> Result<()> {
+        let mut state = self.lock()?;
+        let mut execution = state
+            .execution(id)
+            .cloned()
+            .context("unknown audit execution")?;
+        patch.apply(&mut execution);
+        let visible = !state.hidden_executions.contains_key(&id);
+        let viewer_execution = preview_record(&execution);
+        state.remember(execution);
+        if visible {
+            let _ = self.updates.send(AuditUpdate::Execution {
+                execution: viewer_execution,
+            });
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -529,9 +743,15 @@ impl AuditLog {
         timestamp_ms: u64,
         data: AuditEventData,
     ) -> Result<AuditEvent> {
-        let (event, ack) = self.prepare_record_event(execution_id, timestamp_ms, data, false)?;
-        ack.wait_sync()?;
-        Ok(event)
+        if let Some(writer) = &self.writer {
+            return writer.call_sync(|reply| WriteCommand::RecordEvent {
+                execution_id,
+                timestamp_ms,
+                data,
+                reply,
+            });
+        }
+        self.record_event_in_memory(execution_id, timestamp_ms, data)
     }
 
     #[cfg(target_os = "macos")]
@@ -541,20 +761,83 @@ impl AuditLog {
         timestamp_ms: u64,
         data: AuditEventData,
     ) -> Result<AuditEvent> {
-        let (event, ack) = self.prepare_record_event(execution_id, timestamp_ms, data, true)?;
-        ack.wait_async().await?;
-        Ok(event)
+        if let Some(writer) = &self.writer {
+            return writer
+                .call_async(|reply| WriteCommand::RecordEvent {
+                    execution_id,
+                    timestamp_ms,
+                    data,
+                    reply,
+                })
+                .await;
+        }
+        self.record_event_in_memory(execution_id, timestamp_ms, data)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn record_event_in_memory(
+        &self,
+        execution_id: ExecutionId,
+        timestamp_ms: u64,
+        data: AuditEventData,
+    ) -> Result<AuditEvent> {
+        let mut state = self.lock()?;
+        if state.executions.contains_key(&execution_id) {
+            let event = AuditEvent {
+                sequence: state.next_sequence,
+                execution_id,
+                timestamp_ms,
+                data,
+            };
+            state.next_sequence += 1;
+            if let Some(execution) = state.executions.get_mut(&execution_id) {
+                event.data.increment_count(execution);
+            }
+            state.events.push_back(event.clone());
+            trim_front(&mut state.events, MAX_EVENTS_IN_MEMORY);
+            let _ = self.updates.send(AuditUpdate::Event {
+                event: event.clone(),
+            });
+            return Ok(event);
+        }
+        if state.hidden_executions.contains_key(&execution_id) {
+            let event = AuditEvent {
+                sequence: state.next_sequence,
+                execution_id,
+                timestamp_ms,
+                data,
+            };
+            state.next_sequence += 1;
+            if let Some(hidden) = state.hidden_executions.get_mut(&execution_id) {
+                event.data.increment_count(hidden);
+            }
+            return Ok(event);
+        }
+        bail!("unknown audit execution {execution_id}");
     }
 
     #[cfg(test)]
     pub(crate) fn clear_executions(&self) -> Result<()> {
-        let ack = self.prepare_clear_executions(false)?;
-        ack.wait_sync()
+        if let Some(writer) = &self.writer {
+            return writer.call_sync(|reply| WriteCommand::ClearExecutions { reply });
+        }
+        self.clear_executions_in_memory()
     }
 
     pub(crate) async fn clear_executions_async(&self) -> Result<()> {
-        let ack = self.prepare_clear_executions(true)?;
-        ack.wait_async().await
+        if let Some(writer) = &self.writer {
+            return writer
+                .call_async(|reply| WriteCommand::ClearExecutions { reply })
+                .await;
+        }
+        self.clear_executions_in_memory()
+    }
+
+    fn clear_executions_in_memory(&self) -> Result<()> {
+        let mut state = self.lock()?;
+        state.hide_executions();
+        let _ = self.updates.send(AuditUpdate::ExecutionsCleared);
+        Ok(())
     }
 
     #[cfg(test)]
@@ -592,264 +875,173 @@ impl AuditLog {
         (receiver, snapshot)
     }
 
-    fn try_start_execution_in_memory(
-        &self,
-        redacted_command: &str,
-        cwd: &Option<PathBuf>,
-        request_id: &Option<String>,
-        async_ack: bool,
-    ) -> Result<StartStep> {
-        let mut state = self.lock()?;
-        if let Some(req_id) = request_id.as_deref() {
-            match state.lookup_receipt_in_memory(req_id) {
-                ReceiptLookup::Hit(execution) => return Ok(StartStep::Existing(execution)),
-                ReceiptLookup::DiskById { path, id } => {
-                    return Ok(StartStep::NeedDiskById { path, id });
-                }
-                ReceiptLookup::DiskByRequestId { path } => {
-                    return Ok(StartStep::NeedDiskByRequestId { path });
-                }
-                ReceiptLookup::MissingBackingStore => {
-                    bail!("execution receipt is no longer in memory");
-                }
-                ReceiptLookup::NotFound => {}
-            }
-        }
-        let (id, ack) = self.commit_new_execution(
-            &mut state,
-            redacted_command,
-            cwd,
-            request_id.clone(),
-            async_ack,
-        )?;
-        Ok(StartStep::Started(id, ack))
-    }
-
-    fn reserve_after_disk_miss(
-        &self,
-        redacted_command: &str,
-        cwd: &Option<PathBuf>,
-        request_id: &str,
-        async_ack: bool,
-    ) -> Result<Option<(ExecutionId, WriteAck)>> {
-        let mut state = self.lock()?;
-        if state.receipts.contains_key(request_id) {
-            return Ok(None);
-        }
-        let committed = self.commit_new_execution(
-            &mut state,
-            redacted_command,
-            cwd,
-            Some(request_id.to_owned()),
-            async_ack,
-        )?;
-        Ok(Some(committed))
-    }
-
-    fn commit_new_execution(
-        &self,
-        state: &mut State,
-        redacted_command: &str,
-        cwd: &Option<PathBuf>,
-        request_id: Option<String>,
-        async_ack: bool,
-    ) -> Result<(ExecutionId, WriteAck)> {
-        let execution = ExecutionRecord {
-            id: Uuid::new_v4(),
-            request_id,
-            command: redacted_command.to_owned(),
-            cwd: cwd.clone(),
-            pid: None,
-            ppid: None,
-            user_command_started_at_ms: None,
-            started_at_ms: unix_time_ms()?,
-            finished_at_ms: None,
-            duration_ms: None,
-            status: ExecutionStatus::Running,
-            exit_code: None,
-            stdout: String::new(),
-            stderr: String::new(),
-            stdout_truncated: false,
-            stderr_truncated: false,
-            output_preview: false,
-            process_events: 0,
-            file_events: 0,
-            network_events: 0,
-        };
-        let id = execution.id;
-        let ack = self.enqueue_record(&PersistedRecord::Execution(execution.clone()), async_ack)?;
-        let viewer_execution = preview_record(&execution);
-        state.remember(execution);
-        let _ = self.updates.send(AuditUpdate::Execution {
-            execution: viewer_execution,
-        });
-        Ok((id, ack))
-    }
-
-    fn prepare_update_execution(
-        &self,
-        id: ExecutionId,
-        update: impl FnOnce(&mut ExecutionRecord),
-        async_ack: bool,
-    ) -> Result<WriteAck> {
-        let mut state = self.lock()?;
-        let mut execution = state
-            .execution(id)
-            .cloned()
-            .context("unknown audit execution")?;
-        update(&mut execution);
-        let ack = self.enqueue_record(&PersistedRecord::Execution(execution.clone()), async_ack)?;
-        let visible = !state.hidden_executions.contains_key(&id);
-        let viewer_execution = preview_record(&execution);
-        state.remember(execution);
-        if visible {
-            let _ = self.updates.send(AuditUpdate::Execution {
-                execution: viewer_execution,
-            });
-        }
-        Ok(ack)
-    }
-
-    #[cfg(any(target_os = "macos", test))]
-    fn prepare_record_event(
-        &self,
-        execution_id: ExecutionId,
-        timestamp_ms: u64,
-        data: AuditEventData,
-        async_ack: bool,
-    ) -> Result<(AuditEvent, WriteAck)> {
-        let mut state = self.lock()?;
-        if state.executions.contains_key(&execution_id) {
-            let event = AuditEvent {
-                sequence: state.next_sequence,
-                execution_id,
-                timestamp_ms,
-                data,
-            };
-            let ack = self.enqueue_record(&PersistedRecord::Event(event.clone()), async_ack)?;
-            state.next_sequence += 1;
-            if let Some(execution) = state.executions.get_mut(&execution_id) {
-                event.data.increment_count(execution);
-            }
-            state.events.push_back(event.clone());
-            trim_front(&mut state.events, MAX_EVENTS_IN_MEMORY);
-            let _ = self.updates.send(AuditUpdate::Event {
-                event: event.clone(),
-            });
-            return Ok((event, ack));
-        }
-        if state.hidden_executions.contains_key(&execution_id) {
-            let event = AuditEvent {
-                sequence: state.next_sequence,
-                execution_id,
-                timestamp_ms,
-                data,
-            };
-            let ack = self.enqueue_record(&PersistedRecord::Event(event.clone()), async_ack)?;
-            state.next_sequence += 1;
-            if let Some(hidden) = state.hidden_executions.get_mut(&execution_id) {
-                event.data.increment_count(hidden);
-            }
-            return Ok((event, ack));
-        }
-        bail!("unknown audit execution {execution_id}");
-    }
-
-    fn prepare_clear_executions(&self, async_ack: bool) -> Result<WriteAck> {
-        let mut state = self.lock()?;
-        let ack = self.enqueue_record(&PersistedRecord::ExecutionsCleared, async_ack)?;
-        state.hide_executions();
-        let _ = self.updates.send(AuditUpdate::ExecutionsCleared);
-        Ok(ack)
-    }
-
-    fn enqueue_record(&self, record: &PersistedRecord, async_ack: bool) -> Result<WriteAck> {
-        let Some(writer) = &self.writer else {
-            return Ok(WriteAck::Immediate);
-        };
-        let mut line = serde_json::to_vec(record).context("failed to serialize audit record")?;
-        line.push(b'\n');
-        #[cfg(test)]
-        if !async_ack {
-            return writer.enqueue_sync(line);
-        }
-        let _ = async_ack;
-        writer.enqueue_async(line)
-    }
-
     #[cfg(test)]
     fn flush_writer_sync(&self) -> Result<()> {
         if let Some(writer) = &self.writer {
-            writer.flush_sync()?;
+            writer.call_sync(|reply| WriteCommand::Flush { reply })?;
         }
         Ok(())
     }
 
     async fn flush_writer_async(&self) -> Result<()> {
         if let Some(writer) = &self.writer {
-            writer.flush_async().await?;
+            writer
+                .call_async(|reply| WriteCommand::Flush { reply })
+                .await?;
         }
         Ok(())
     }
 
-    fn resolve_disk_receipt_by_id(&self, path: &Path, id: ExecutionId) -> Result<ExecutionRecord> {
-        let mut execution = read_execution_by_id_from_disk(path, id)?
+    #[cfg(test)]
+    fn resolve_disk_receipt_by_id_sync(
+        &self,
+        path: &Path,
+        id: ExecutionId,
+    ) -> Result<ExecutionRecord> {
+        let execution = read_execution_by_id_from_disk(path, id)?
             .context("persisted execution receipt is missing")?;
-        if execution.status == ExecutionStatus::Running {
-            let live_running = self
-                .lock()?
-                .execution(id)
-                .is_some_and(|record| record.status == ExecutionStatus::Running);
-            if !live_running {
-                execution.status = ExecutionStatus::Interrupted;
-            }
-        }
-        Ok(execution)
+        self.reconcile_disk_running_sync(path, execution)
     }
 
-    fn resolve_disk_receipt_by_request_id(
+    #[cfg(test)]
+    fn resolve_disk_receipt_by_request_id_sync(
         &self,
         path: &Path,
         request_id: &str,
     ) -> Result<Option<ExecutionRecord>> {
-        let Some(mut execution) = read_execution_by_request_id_from_disk(path, request_id)? else {
+        let Some(execution) = read_execution_by_request_id_from_disk(path, request_id)? else {
             return Ok(None);
         };
-        if execution.status == ExecutionStatus::Running {
-            let live_running = self
-                .lock()?
-                .execution(execution.id)
-                .is_some_and(|record| record.status == ExecutionStatus::Running);
-            if !live_running {
-                execution.status = ExecutionStatus::Interrupted;
-            }
+        Ok(Some(self.reconcile_disk_running_sync(path, execution)?))
+    }
+
+    #[cfg(test)]
+    fn reconcile_disk_running_sync(
+        &self,
+        path: &Path,
+        mut execution: ExecutionRecord,
+    ) -> Result<ExecutionRecord> {
+        if execution.status != ExecutionStatus::Running {
+            return Ok(execution);
         }
-        Ok(Some(execution))
+        if let Some(live) = self.lock()?.full_execution_in_memory(execution.id) {
+            return Ok(live);
+        }
+        // Flush any concurrent completion (including one that just finished while hidden) and
+        // re-check disk once before assuming this Running record came from a prior crashed process.
+        self.flush_writer_sync()?;
+        if let Some(fresh) = read_execution_by_id_from_disk(path, execution.id)?
+            && fresh.status != ExecutionStatus::Running
+        {
+            return Ok(fresh);
+        }
+        if let Some(live) = self.lock()?.full_execution_in_memory(execution.id) {
+            return Ok(live);
+        }
+        execution.status = ExecutionStatus::Interrupted;
+        Ok(execution)
+    }
+
+    async fn resolve_disk_receipt_by_id_async(
+        &self,
+        path: PathBuf,
+        id: ExecutionId,
+    ) -> Result<ExecutionRecord> {
+        let scan_path = path.clone();
+        let execution =
+            tokio::task::spawn_blocking(move || read_execution_by_id_from_disk(&scan_path, id))
+                .await
+                .context("audit receipt lookup task failed")??
+                .context("persisted execution receipt is missing")?;
+        self.reconcile_disk_running_async(path, execution).await
+    }
+
+    async fn resolve_disk_receipt_by_request_id_async(
+        &self,
+        path: PathBuf,
+        request_id: String,
+    ) -> Result<Option<ExecutionRecord>> {
+        let scan_path = path.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            read_execution_by_request_id_from_disk(&scan_path, &request_id)
+        })
+        .await
+        .context("audit receipt scan task failed")??;
+        let Some(execution) = found else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.reconcile_disk_running_async(path, execution).await?,
+        ))
+    }
+
+    async fn reconcile_disk_running_async(
+        &self,
+        path: PathBuf,
+        mut execution: ExecutionRecord,
+    ) -> Result<ExecutionRecord> {
+        if execution.status != ExecutionStatus::Running {
+            return Ok(execution);
+        }
+        if let Some(live) = self.lock()?.full_execution_in_memory(execution.id) {
+            return Ok(live);
+        }
+        self.flush_writer_async().await?;
+        let scan_id = execution.id;
+        let fresh =
+            tokio::task::spawn_blocking(move || read_execution_by_id_from_disk(&path, scan_id))
+                .await
+                .context("audit receipt recheck task failed")??;
+        if let Some(fresh) = fresh
+            && fresh.status != ExecutionStatus::Running
+        {
+            return Ok(fresh);
+        }
+        if let Some(live) = self.lock()?.full_execution_in_memory(execution.id) {
+            return Ok(live);
+        }
+        execution.status = ExecutionStatus::Interrupted;
+        Ok(execution)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
-        self.inner
-            .lock()
-            .map_err(|_| anyhow!("audit log lock is poisoned"))
+        lock_state(&self.inner)
     }
 }
 
-enum StartStep {
-    Started(ExecutionId, WriteAck),
-    Existing(ExecutionRecord),
-    NeedDiskById { path: PathBuf, id: ExecutionId },
-    NeedDiskByRequestId { path: PathBuf },
+/// Called directly on the `AuditWriter` thread (so no concurrent writer mutations can race).
+fn resolve_disk_receipt_by_id_direct(
+    inner: &Mutex<State>,
+    path: &Path,
+    id: ExecutionId,
+) -> Result<ExecutionRecord> {
+    let mut execution = read_execution_by_id_from_disk(path, id)?
+        .context("persisted execution receipt is missing")?;
+    if execution.status == ExecutionStatus::Running {
+        if let Some(live) = lock_state(inner)?.full_execution_in_memory(id) {
+            return Ok(live);
+        }
+        execution.status = ExecutionStatus::Interrupted;
+    }
+    Ok(execution)
 }
 
-fn apply_finish(execution: &mut ExecutionRecord, finish: ExecutionFinish, finished_at_ms: u64) {
-    execution.status = finish.status;
-    execution.exit_code = finish.exit_code;
-    execution.duration_ms = Some(finish.duration_ms);
-    execution.finished_at_ms = Some(finished_at_ms);
-    execution.stdout = finish.stdout;
-    execution.stderr = finish.stderr;
-    execution.stdout_truncated = finish.stdout_truncated;
-    execution.stderr_truncated = finish.stderr_truncated;
+/// Called directly on the `AuditWriter` thread (so no concurrent writer mutations can race).
+fn resolve_disk_receipt_by_request_id_direct(
+    inner: &Mutex<State>,
+    path: &Path,
+    request_id: &str,
+) -> Result<Option<ExecutionRecord>> {
+    let Some(mut execution) = read_execution_by_request_id_from_disk(path, request_id)? else {
+        return Ok(None);
+    };
+    if execution.status == ExecutionStatus::Running {
+        if let Some(live) = lock_state(inner)?.full_execution_in_memory(execution.id) {
+            return Ok(Some(live));
+        }
+        execution.status = ExecutionStatus::Interrupted;
+    }
+    Ok(Some(execution))
 }
 
 impl State {
@@ -857,6 +1049,25 @@ impl State {
         self.executions
             .get(&id)
             .or_else(|| self.hidden_executions.get(&id))
+    }
+
+    fn full_execution_in_memory(&self, id: ExecutionId) -> Option<ExecutionRecord> {
+        let execution = self.execution(id)?;
+        if !execution.output_preview {
+            return Some(execution.clone());
+        }
+        let output = self
+            .recent_full_outputs
+            .iter()
+            .rev()
+            .find(|entry| entry.execution_id == id)?;
+        let mut full = execution.clone();
+        full.stdout = output.stdout.clone();
+        full.stderr = output.stderr.clone();
+        full.stdout_truncated = output.stdout_truncated;
+        full.stderr_truncated = output.stderr_truncated;
+        full.output_preview = false;
+        Some(full)
     }
 
     fn lookup_receipt_in_memory(&self, request_id: &str) -> ReceiptLookup {
@@ -869,24 +1080,8 @@ impl State {
             }
             return ReceiptLookup::NotFound;
         };
-        if let Some(execution) = self.execution(id) {
-            if !execution.output_preview {
-                return ReceiptLookup::Hit(execution.clone());
-            }
-            if let Some(output) = self
-                .recent_full_outputs
-                .iter()
-                .rev()
-                .find(|entry| entry.execution_id == id)
-            {
-                let mut full = execution.clone();
-                full.stdout = output.stdout.clone();
-                full.stderr = output.stderr.clone();
-                full.stdout_truncated = output.stdout_truncated;
-                full.stderr_truncated = output.stderr_truncated;
-                full.output_preview = false;
-                return ReceiptLookup::Hit(full);
-            }
+        if let Some(full) = self.full_execution_in_memory(id) {
+            return ReceiptLookup::Hit(full);
         }
         // Eviction affects the viewer, never idempotency. A missing/unreadable receipt is an
         // error, not permission to dispatch the command again.
@@ -1118,8 +1313,10 @@ fn load(path: &Path, max_receipts_in_memory: usize) -> Result<State> {
             PersistedRecord::Execution(execution) => state.remember(execution),
             PersistedRecord::Event(event) => {
                 state.next_sequence = state.next_sequence.max(event.sequence + 1);
-                state.events.push_back(event);
-                trim_front(&mut state.events, MAX_EVENTS_IN_MEMORY);
+                if state.executions.contains_key(&event.execution_id) {
+                    state.events.push_back(event);
+                    trim_front(&mut state.events, MAX_EVENTS_IN_MEMORY);
+                }
             }
             PersistedRecord::ExecutionsCleared => state.hide_executions(),
         }

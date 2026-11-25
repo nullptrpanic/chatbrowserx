@@ -1189,7 +1189,7 @@ export class TaskExecutor {
       ) {
         throw new TaskExecutorError('TASK_STATE_STALE', 'Task changed during execution.');
       }
-      if (attempt > 0 && !runnableStatuses.has(currentTask.status)) {
+      if (!runnableStatuses.has(currentTask.status)) {
         return current;
       }
       const now = Math.max(

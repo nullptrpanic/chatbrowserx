@@ -128,6 +128,32 @@ async fn deadline_includes_output_pipes_inherited_by_background_children() {
     assert_eq!(record.stdout, "before-timeout");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn timeout_kills_background_process_group_after_shell_exits() {
+    let directory = tempfile::tempdir().unwrap();
+    let pid_file = directory.path().join("bg.pid");
+    let audit = AuditLog::in_memory();
+    let executor = service(audit, Duration::from_millis(400), 4096, 4096);
+    let command = format!("/bin/sleep 20 & echo $! > '{}'", pid_file.display());
+
+    let result = executor.execute(ShellCommand::new(command)).await;
+    assert!(matches!(result, Err(ShellError::Timeout)));
+
+    let bg_pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Give the OS kernel a brief moment to complete SIGKILL delivery.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let alive = unsafe { libc::kill(bg_pid, 0) == 0 };
+    assert!(
+        !alive,
+        "background child process {bg_pid} must be killed when execution times out"
+    );
+}
+
 #[tokio::test]
 async fn deadline_includes_runtime_startup() {
     struct SlowRuntime;

@@ -195,17 +195,18 @@ export class PanelService {
       visibleTasks.map(({ id }) => id),
     );
     let timelineByTaskId = new Map(timelines.map((timeline) => [timeline.task.id, timeline]));
-    // Re-read messages, tasks, and timelines if any visible task advanced between transactions.
+    // Re-read messages, tasks, and timelines if any visible task advanced or a new task committed between transactions.
     if (
       selected !== null &&
-      visibleTasks.some((task) => {
-        const timelineTask = timelineByTaskId.get(task.id)?.task;
-        return (
-          timelineTask !== undefined &&
-          (timelineTask.status !== task.status ||
-            timelineTask.lastEventSequence !== task.lastEventSequence)
-        );
-      })
+      (storedMessages.some((message) => !timelineByTaskId.has(message.taskId)) ||
+        visibleTasks.some((task) => {
+          const timelineTask = timelineByTaskId.get(task.id)?.task;
+          return (
+            timelineTask !== undefined &&
+            (timelineTask.status !== task.status ||
+              timelineTask.lastEventSequence !== task.lastEventSequence)
+          );
+        }))
     ) {
       const [refreshedMessages, refreshedTasks] = await Promise.all([
         readMessages(),

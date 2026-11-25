@@ -175,6 +175,7 @@ async fn serve_socket(mut socket: WebSocket, state: WebState) {
                                         &ServerMessage::Error {
                                             message: "Unable to clear execution history."
                                                 .to_owned(),
+                                            execution_id: None,
                                         },
                                     )
                                     .await
@@ -195,9 +196,11 @@ async fn serve_socket(mut socket: WebSocket, state: WebState) {
                                     },
                                     Ok(None) => ServerMessage::Error {
                                         message: "Execution output is unavailable.".to_owned(),
+                                        execution_id: Some(execution_id),
                                     },
                                     Err(_) => ServerMessage::Error {
                                         message: "Unable to load execution output.".to_owned(),
+                                        execution_id: Some(execution_id),
                                     },
                                 };
                                 if send_json(&mut socket, &response).await.is_err() {

@@ -76,8 +76,11 @@ function reportTaskExecutionFailure(): void {
  */
 async function createBackgroundServices(
   credentials: ChromeCredentialStore,
+  onDatabaseTerminated: () => void,
 ): Promise<BackgroundServices> {
-  const database = await openChatBrowserDatabase();
+  const database = await openChatBrowserDatabase(undefined, {
+    onTerminated: onDatabaseTerminated,
+  });
   const panelChanges = new PanelChangeNotifier({
     clock: systemClock,
     publish: async (notification) => {
@@ -307,7 +310,13 @@ function getBackgroundServices(): Promise<BackgroundServices> {
   if (pendingServices === undefined) {
     const created = registration.ready
       .catch(() => credentialStore.initialize())
-      .then(() => createBackgroundServices(credentialStore))
+      .then(() =>
+        createBackgroundServices(credentialStore, () => {
+          if (pendingServices === created) {
+            pendingServices = undefined;
+          }
+        }),
+      )
       .catch((error: unknown) => {
         if (pendingServices === created) {
           pendingServices = undefined;
