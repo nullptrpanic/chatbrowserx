@@ -107,13 +107,15 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   readonly #repository: TaskRepository;
   readonly #clock: Clock;
   readonly #ids: IdGenerator;
-  readonly #conversations: Pick<ConversationRepository, 'listMessages' | 'updateMessage'>;
+  readonly #conversations: Pick<ConversationRepository, 'listMessages' | 'updateMessage'> &
+    Partial<Pick<ConversationRepository, 'listTaskMessages'>>;
 
   constructor(
     repository: TaskRepository,
     clock: Clock,
     ids: IdGenerator,
-    conversations: Pick<ConversationRepository, 'listMessages' | 'updateMessage'>,
+    conversations: Pick<ConversationRepository, 'listMessages' | 'updateMessage'> &
+      Partial<Pick<ConversationRepository, 'listTaskMessages'>>,
   ) {
     this.#repository = repository;
     this.#clock = clock;
@@ -221,7 +223,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     }
     const sourceCheckpoint = this.#requiredCheckpoint(source);
     const userMessageId = this.#readMessageId(input.userMessageId);
-    const messages = await this.#conversations.listMessages(source.task.conversationId);
+    const messages = await this.#listTaskMessages(source.task);
     let continuationItems = [...sourceCheckpoint.continuationItems];
     const pendingSupplements = selectPendingTaskSupplements(
       messages,
@@ -469,8 +471,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
           : [],
       ),
     );
-    const messages =
-      suppliedMessages ?? (await this.#conversations.listMessages(snapshot.task.conversationId));
+    const messages = suppliedMessages ?? (await this.#listTaskMessages(snapshot.task));
     await Promise.all(
       messages
         .filter(
@@ -569,6 +570,13 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
       events: [...snapshot.events, event],
       toolResults: snapshot.toolResults,
     };
+  }
+
+  async #listTaskMessages(task: Pick<Task, 'id' | 'conversationId'>): Promise<MessageRecord[]> {
+    if (this.#conversations.listTaskMessages !== undefined) {
+      return this.#conversations.listTaskMessages(task.id);
+    }
+    return this.#conversations.listMessages(task.conversationId);
   }
 
   #requiredCheckpoint(snapshot: TaskSnapshot): Checkpoint {

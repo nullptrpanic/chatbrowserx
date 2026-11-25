@@ -1,13 +1,16 @@
-import type { SandboxToolCall } from "../tools/sandbox/contract";
+import type { SandboxToolCall } from '../tools/sandbox/contract';
 import {
   SandboxClientError,
   type SandboxClientPort,
   type SandboxSkillCatalog,
-} from "./sandbox-client";
+} from './sandbox-client';
 
 const MAX_STREAM_BYTES = 64 * 1024;
-const OMITTED_OUTPUT_MARKER =
-  "\n[... middle output omitted; tail follows ...]\n";
+const SERVER_READ_BYTE_CAP = MAX_STREAM_BYTES + 1;
+const OMITTED_OUTPUT_MARKER = '\n[... middle output omitted; tail follows ...]\n';
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+const omittedMarkerBytes = utf8Encoder.encode(OMITTED_OUTPUT_MARKER);
 
 const READ_COMMAND = `set -euo pipefail
 path="\${CHATBROWSERX_READ_PATH:?}"
@@ -21,7 +24,20 @@ if [ -s "$path" ] && ! LC_ALL=C grep -Iq '' -- "$path"; then
   printf 'binary files are not supported\\n' >&2
   exit 5
 fi
-LC_ALL=C awk -v start="$start" -v limit="$limit" 'NR >= start && NR < start + limit { print }' "$path"`;
+LC_ALL=C awk -v start="$start" -v limit="$limit" -v max_bytes="${SERVER_READ_BYTE_CAP}" '
+  NR < start { next }
+  NR >= start + limit { exit }
+  {
+    if (bytes >= max_bytes) exit
+    remaining = max_bytes - bytes
+    if (length($0) + 1 > remaining) {
+      print substr($0, 1, remaining)
+      exit
+    }
+    print
+    bytes += length($0) + 1
+  }
+' "$path"`;
 
 export interface SandboxExecutionPort {
   configurationKey(): Promise<object | null>;
@@ -31,16 +47,13 @@ export interface SandboxExecutionPort {
     signal: AbortSignal,
     context?: { readonly executionId?: string },
   ): Promise<string>;
-  recover(
-    executionId: string,
-    signal: AbortSignal,
-  ): Promise<SandboxExecutionRecovery>;
+  recover(executionId: string, signal: AbortSignal): Promise<SandboxExecutionRecovery>;
 }
 
 export type SandboxExecutionRecovery =
-  | { readonly status: "not_found" }
-  | { readonly status: "running" }
-  | { readonly status: "finished"; readonly output: string };
+  | { readonly status: 'not_found' }
+  | { readonly status: 'running' }
+  | { readonly status: 'finished'; readonly output: string };
 
 interface BoundedText {
   readonly text: string;
@@ -48,38 +61,31 @@ interface BoundedText {
 }
 
 function boundUtf8(value: string): BoundedText {
-  const encoded = new TextEncoder().encode(value);
-  if (encoded.byteLength <= MAX_STREAM_BYTES)
-    return { text: value, truncated: false };
+  const encoded = utf8Encoder.encode(value);
+  if (encoded.byteLength <= MAX_STREAM_BYTES) return { text: value, truncated: false };
 
   let end = MAX_STREAM_BYTES;
   while (end > 0 && ((encoded[end] ?? 0) & 0xc0) === 0x80) end -= 1;
   return {
-    text: new TextDecoder().decode(encoded.slice(0, end)),
+    text: utf8Decoder.decode(encoded.subarray(0, end)),
     truncated: true,
   };
 }
 
 function boundUtf8HeadTail(value: string): BoundedText {
-  const encoded = new TextEncoder().encode(value);
-  if (encoded.byteLength <= MAX_STREAM_BYTES)
-    return { text: value, truncated: false };
+  const encoded = utf8Encoder.encode(value);
+  if (encoded.byteLength <= MAX_STREAM_BYTES) return { text: value, truncated: false };
 
-  const marker = new TextEncoder().encode(OMITTED_OUTPUT_MARKER);
-  const retainedBytes = MAX_STREAM_BYTES - marker.byteLength;
+  const retainedBytes = MAX_STREAM_BYTES - omittedMarkerBytes.byteLength;
   let headEnd = Math.floor((retainedBytes * 7) / 8);
   while (headEnd > 0 && ((encoded[headEnd] ?? 0) & 0xc0) === 0x80) headEnd -= 1;
   let tailStart = encoded.byteLength - (retainedBytes - headEnd);
-  while (
-    tailStart < encoded.byteLength &&
-    ((encoded[tailStart] ?? 0) & 0xc0) === 0x80
-  ) {
+  while (tailStart < encoded.byteLength && ((encoded[tailStart] ?? 0) & 0xc0) === 0x80) {
     tailStart += 1;
   }
-  const decoder = new TextDecoder();
   return {
-    text: `${decoder.decode(encoded.slice(0, headEnd))}${OMITTED_OUTPUT_MARKER}${decoder.decode(
-      encoded.slice(tailStart),
+    text: `${utf8Decoder.decode(encoded.subarray(0, headEnd))}${OMITTED_OUTPUT_MARKER}${utf8Decoder.decode(
+      encoded.subarray(tailStart),
     )}`,
     truncated: true,
   };
@@ -124,26 +130,22 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
     signal: AbortSignal,
     context: { readonly executionId?: string } = {},
   ): Promise<string> {
-    if (call.operation === "exec") {
+    if (call.operation === 'exec') {
       return this.#executeCommand(call, signal, context.executionId);
     }
     return this.#readFile(call, signal);
   }
 
-  async recover(
-    executionId: string,
-    signal: AbortSignal,
-  ): Promise<SandboxExecutionRecovery> {
+  async recover(executionId: string, signal: AbortSignal): Promise<SandboxExecutionRecovery> {
     const receipt = await this.#client.getExecution(executionId, signal);
-    if (receipt.status !== "finished") return { status: receipt.status };
+    if (receipt.status !== 'finished') return { status: receipt.status };
 
     const executionStatus =
-      receipt.exitCode === null ||
-      !["succeeded", "failed"].includes(receipt.outcome)
+      receipt.exitCode === null || !['succeeded', 'failed'].includes(receipt.outcome)
         ? { executionStatus: receipt.outcome }
         : {};
     return {
-      status: "finished",
+      status: 'finished',
       output: commandOutput(
         receipt.exitCode,
         receipt.stdout,
@@ -155,7 +157,7 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
   }
 
   async #readFile(
-    call: Extract<SandboxToolCall, { readonly operation: "read" }>,
+    call: Extract<SandboxToolCall, { readonly operation: 'read' }>,
     signal: AbortSignal,
   ): Promise<string> {
     const { path, startLine, maxLines } = call.arguments;
@@ -171,11 +173,11 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
       signal,
     );
 
-    if (result.status === "running") {
-      throw new SandboxClientError("UNAVAILABLE", "may_have_dispatched");
+    if (result.status === 'running') {
+      throw new SandboxClientError('UNAVAILABLE', 'may_have_dispatched');
     }
     const exitCode = result.code ?? 1;
-    if (exitCode !== 0 || result.status !== "succeeded") {
+    if (exitCode !== 0 || result.status !== 'succeeded') {
       const error = boundUtf8(result.stderr);
       return JSON.stringify({
         code: exitCode,
@@ -183,21 +185,21 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
         startLine,
         endLine: startLine - 1,
         truncated: result.stderrTruncated || error.truncated,
-        content: "",
+        content: '',
         error: error.text,
       });
     }
 
-    const lines = result.stdout.length === 0 ? [] : result.stdout.split("\n");
-    if (lines.at(-1) === "") lines.pop();
+    const lines = result.stdout.length === 0 ? [] : result.stdout.split('\n');
+    if (lines.at(-1) === '') lines.pop();
     const selected = lines.slice(0, maxLines);
-    const content = selected.length === 0 ? "" : `${selected.join("\n")}\n`;
+    const content = selected.length === 0 ? '' : `${selected.join('\n')}\n`;
     const bounded = boundUtf8(content);
     const completeContent = bounded.truncated
-      ? bounded.text.slice(0, bounded.text.lastIndexOf("\n") + 1)
+      ? bounded.text.slice(0, bounded.text.lastIndexOf('\n') + 1)
       : bounded.text;
     const deliveredLines =
-      completeContent.length === 0 ? 0 : completeContent.split("\n").length - 1;
+      completeContent.length === 0 ? 0 : completeContent.split('\n').length - 1;
     const oversizedLine = bounded.truncated && deliveredLines === 0;
     return JSON.stringify({
       code: 0,
@@ -215,7 +217,7 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
   }
 
   async #executeCommand(
-    call: Extract<SandboxToolCall, { readonly operation: "exec" }>,
+    call: Extract<SandboxToolCall, { readonly operation: 'exec' }>,
     signal: AbortSignal,
     executionId: string | undefined,
   ): Promise<string> {
@@ -227,11 +229,11 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
       },
       signal,
     );
-    if (result.status === "running") {
-      throw new SandboxClientError("UNAVAILABLE", "may_have_dispatched");
+    if (result.status === 'running') {
+      throw new SandboxClientError('UNAVAILABLE', 'may_have_dispatched');
     }
     const executionStatus =
-      result.code === null || !["succeeded", "failed"].includes(result.status)
+      result.code === null || !['succeeded', 'failed'].includes(result.status)
         ? { executionStatus: result.status }
         : {};
     return commandOutput(

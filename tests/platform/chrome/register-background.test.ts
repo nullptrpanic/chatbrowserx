@@ -176,7 +176,7 @@ describe('registerBackground', () => {
     );
     await vi.waitFor(() => {
       expect(handleBrowserStartup).toHaveBeenCalledTimes(1);
-      expect(requestRecoveryScan).toHaveBeenCalledTimes(3);
+      expect(requestRecoveryScan).toHaveBeenCalledTimes(2);
       expect(sendResponse).toHaveBeenCalledWith(routerResponse);
     });
 

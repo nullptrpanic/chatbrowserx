@@ -210,7 +210,6 @@ export function registerBackground(
     ) {
       observeOperation(dependencies.onTabInvalidated(tabId), onError);
     }
-    observeOperation(recovery.requestRecoveryScan(), onError);
   });
   api.tabs.onActivated?.addListener((activeInfo) => {
     if (dependencies.onActiveTabChanged) {

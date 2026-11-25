@@ -3,7 +3,7 @@ import type { Task, TaskEvent } from '../tasks/task-types';
 import type { MaterializedToolResult } from '../tasks/tool-result-types';
 import type { ModelUsage } from '../providers/model-events';
 import type { ModelOutputContinuationItem } from '../tasks/continuation-types';
-import type { ValidatedToolCall } from '../tools/types';
+import type { ToolCompletionReview, ValidatedToolCall } from '../tools/types';
 import type { AgentSession } from '../tasks/agent-session-types';
 import type { TaskSnapshot } from '../tasks/task-command-service';
 import type { AgentOutputItem } from '@openai/agents-core';
@@ -65,9 +65,13 @@ export type AgentEvent =
       readonly messageId: string;
     });
 
+export interface AgentObservationOutcome extends TaskSnapshot {
+  readonly completionReview?: ToolCompletionReview | null;
+}
+
 export interface AgentRunHooks {
   prepare(): Promise<AgentPlanInput>;
-  observe(event: AgentEvent): Promise<TaskSnapshot>;
+  observe(event: AgentEvent): Promise<AgentObservationOutcome>;
 }
 
 /** A framework owns iteration; the host owns durable effects and task lifecycle. */

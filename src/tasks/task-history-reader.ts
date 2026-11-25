@@ -2,6 +2,7 @@ import type { AttachmentRecord } from '../attachments/attachment-types';
 import type { AttachmentRepository } from '../persistence/attachment-repository';
 import type { ConversationRepository } from '../persistence/conversation-repository';
 import type { TaskRepository } from '../persistence/task-repository';
+import { bytesToBase64 } from '../shared/base64';
 import type { ConversationId, TaskId } from '../shared/ids';
 import type { MessageRecord } from './message-types';
 import { orderedTaskEvents, isHistoricalTask, orderedHistoricalTasks } from './task-history-order';
@@ -164,6 +165,8 @@ const HISTORY_PROJECTION_VERSION = 1;
 const TOOL_RESULT_PREVIEW_CHARACTERS = 1_000;
 const HISTORY_FIELD_PREVIEW_CHARACTERS = 2_000;
 const HISTORY_ITEMS_CHARACTER_LIMIT = 40_000;
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
 
 function historyNotFound(): HistoryReadError {
   return {
@@ -193,10 +196,8 @@ function resultNotFound(): HistoryReadError {
 }
 
 function encodeReference(payload: unknown): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(payload));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+  const bytes = utf8Encoder.encode(JSON.stringify(payload));
+  return bytesToBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
 }
 
 function decodeReference(value: string): Record<string, unknown> | null {
@@ -207,7 +208,7 @@ function decodeReference(value: string): Record<string, unknown> | null {
       .padEnd(Math.ceil(value.length / 4) * 4, '=');
     const binary = atob(padded);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const parsed: unknown = JSON.parse(utf8Decoder.decode(bytes));
     return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
@@ -393,12 +394,15 @@ function historyItems(
 
 function boundedHistoryItems(items: readonly HistoryItem[]): readonly HistoryItem[] {
   const page: HistoryItem[] = [];
+  let serializedLength = 2; // "[]"
   for (const item of items) {
-    const candidate = [...page, item];
-    if (page.length > 0 && JSON.stringify(candidate).length > HISTORY_ITEMS_CHARACTER_LIMIT) {
+    const itemLength = JSON.stringify(item).length;
+    const nextLength = serializedLength + (page.length > 0 ? 1 : 0) + itemLength;
+    if (page.length > 0 && nextLength > HISTORY_ITEMS_CHARACTER_LIMIT) {
       break;
     }
     page.push(item);
+    serializedLength = nextLength;
   }
   return page;
 }

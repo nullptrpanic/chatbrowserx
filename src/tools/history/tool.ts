@@ -1,11 +1,7 @@
-import { validateImageBatch } from "../../attachments/attachment-policy";
-import type { HistorySearchInput } from "../../tasks/task-history-reader";
-import { register } from "../register";
-import type {
-  ToolDeclaration,
-  ToolRuntimeContext,
-  ToolRuntimeHooks,
-} from "../types";
+import { validateImageBatch } from '../../attachments/attachment-policy';
+import type { HistorySearchInput } from '../../tasks/task-history-reader';
+import { register } from '../register';
+import type { ToolDeclaration, ToolRuntimeContext, ToolRuntimeHooks } from '../types';
 import {
   attachmentReadDefinition,
   attachmentReadSchema,
@@ -14,11 +10,11 @@ import {
   historySearchDefinition,
   historySearchSchema,
   type HistoryReadTarget,
-} from "./contract";
-import { historyService } from "./service";
+} from './contract';
+import { historyService } from './service';
 
 const historyPolicy = {
-  budgetGroup: "history",
+  budgetGroup: 'history',
   maxCalls: Number.MAX_SAFE_INTEGER,
 } as const;
 const historyAvailable = (context: ToolRuntimeContext): boolean =>
@@ -30,8 +26,7 @@ function taskIdentity(context: ToolRuntimeContext): {
   readonly currentTaskLastEventSequence: number;
 } {
   const task = context.task;
-  if (task === undefined)
-    throw new Error("History tool task context is unavailable.");
+  if (task === undefined) throw new Error('History tool task context is unavailable.');
   return {
     currentTaskId: task.id,
     conversationId: task.conversationId,
@@ -40,7 +35,7 @@ function taskIdentity(context: ToolRuntimeContext): {
 }
 
 export const historySearchTool: ToolDeclaration<HistorySearchInput> = {
-  name: "history.search",
+  name: 'history.search',
   definition: historySearchDefinition,
   schema: historySearchSchema,
   order: 299,
@@ -55,7 +50,7 @@ export const historySearchTool: ToolDeclaration<HistorySearchInput> = {
 };
 
 export const historyReadTool: ToolDeclaration<HistoryReadTarget> = {
-  name: "history.read",
+  name: 'history.read',
   definition: historyReadDefinition,
   schema: historyReadSchema,
   order: 300,
@@ -66,23 +61,17 @@ export const historyReadTool: ToolDeclaration<HistoryReadTarget> = {
     const identity = taskIdentity(context);
     const target = call.arguments;
     switch (target.kind) {
-      case "timeline":
+      case 'timeline':
         return {
-          output: JSON.stringify(
-            await history.readHistory(identity, target.input),
-          ),
+          output: JSON.stringify(await history.readHistory(identity, target.input)),
         };
-      case "message":
+      case 'message':
         return {
-          output: JSON.stringify(
-            await history.readMessage(identity, target.input),
-          ),
+          output: JSON.stringify(await history.readMessage(identity, target.input)),
         };
-      case "result":
+      case 'result':
         return {
-          output: JSON.stringify(
-            await history.readResult(identity, target.input),
-          ),
+          output: JSON.stringify(await history.readResult(identity, target.input)),
         };
     }
   },
@@ -90,28 +79,9 @@ export const historyReadTool: ToolDeclaration<HistoryReadTarget> = {
 
 export const historyRuntime = {
   prepare(context, services) {
-    if (typeof context.historyAvailable === "boolean") return {};
-    const currentTaskId = context.task?.id ?? null;
-    const tasks = context.conversationTasks ?? [];
-    const historyAvailable =
-      currentTaskId !== null &&
-      services.has(historyService) &&
-      (tasks.some(
-        (candidate) =>
-          candidate.id !== currentTaskId &&
-          (candidate.status === "completed" ||
-            candidate.status === "failed" ||
-            candidate.status === "cancelled"),
-      ) ||
-        (context.events ?? []).some(
-          (event) =>
-            event.type === "model.turn" ||
-            event.type === "tool.result" ||
-            event.type === "context.compacted",
-        ) ||
-        (context.events ?? []).filter(
-          (event) => event.type === "message.recorded",
-        ).length > 1);
+    if (typeof context.historyAvailable === 'boolean') return {};
+    // Keep history tool definitions stable from Turn 1 onward so the provider prompt prefix cache stays intact.
+    const historyAvailable = context.task?.id !== undefined && services.has(historyService);
     return { context: { historyAvailable } };
   },
 } satisfies ToolRuntimeHooks;
@@ -119,7 +89,7 @@ export const historyRuntime = {
 export const attachmentReadTool: ToolDeclaration<{
   readonly attachmentIds: readonly string[];
 }> = {
-  name: "attachment.read",
+  name: 'attachment.read',
   definition: attachmentReadDefinition,
   schema: attachmentReadSchema,
   order: 303,
@@ -133,8 +103,8 @@ export const attachmentReadTool: ToolDeclaration<{
       return {
         output: JSON.stringify({
           ok: false,
-          code: "ATTACHMENT_NOT_FOUND",
-          message: "An image is unavailable in this conversation.",
+          code: 'ATTACHMENT_NOT_FOUND',
+          message: 'An image is unavailable in this conversation.',
           retryable: false,
         }),
       };
@@ -144,8 +114,7 @@ export const attachmentReadTool: ToolDeclaration<{
         output: JSON.stringify({
           ok: false,
           code: validation.code,
-          message:
-            "The requested images exceed the supported image limits or format.",
+          message: 'The requested images exceed the supported image limits or format.',
           retryable: false,
         }),
       };

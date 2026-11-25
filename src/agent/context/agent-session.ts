@@ -1,24 +1,21 @@
-import type { AgentInputItem } from "@openai/agents-core";
-import type { AgentSession } from "../../tasks/agent-session-types";
-import type { MessageRecord } from "../../tasks/message-types";
-import type { Task } from "../../tasks/task-types";
-import type { ToolResult } from "../../tasks/tool-result-types";
-import type { TaskRepository } from "../../persistence/task-repository";
-import type { AttachmentRepository } from "../../persistence/attachment-repository";
+import type { AgentInputItem } from '@openai/agents-core';
+import type { AgentSession } from '../../tasks/agent-session-types';
+import type { MessageRecord } from '../../tasks/message-types';
+import type { Task } from '../../tasks/task-types';
+import type { ToolResult } from '../../tasks/tool-result-types';
+import type { TaskRepository } from '../../persistence/task-repository';
+import type { AttachmentRepository } from '../../persistence/attachment-repository';
 import {
   attachmentDataUrl,
   modelMessage,
   resolveReplyProjection,
   resolveReplyProjections,
   type ReplyProjection,
-} from "./agent-context";
-import {
-  MAX_MODEL_IMAGE_COUNT,
-  MAX_MODEL_IMAGE_TOTAL_BYTES,
-} from "./context-budget";
-import { toolNameParts } from "../../tools/model-tool";
+} from './agent-context';
+import { MAX_MODEL_IMAGE_COUNT, MAX_MODEL_IMAGE_TOTAL_BYTES } from './context-budget';
+import { toolNameParts } from '../../tools/model-tool';
 
-const ATTACHMENT_PREFIX = "attachment://";
+const ATTACHMENT_PREFIX = 'attachment://';
 
 function messageItem(
   message: MessageRecord,
@@ -28,20 +25,18 @@ function messageItem(
 ): AgentInputItem | null {
   const projected = modelMessage(
     message,
-    historical
-      ? []
-      : message.attachmentIds.map((id) => `${ATTACHMENT_PREFIX}${id}`),
+    historical ? [] : message.attachmentIds.map((id) => `${ATTACHMENT_PREFIX}${id}`),
     {
-      includeTaskPageContext: !historical && message.kind === "conversation",
+      includeTaskPageContext: !historical && message.kind === 'conversation',
       taskCurrentTabBound: task.tabId !== null,
       ...(reply ? { reply } : {}),
     },
   );
-  if (projected?.type !== "message") return null;
+  if (projected?.type !== 'message') return null;
   const content = projected.content.map((part) =>
-    part.type === "input_image"
+    part.type === 'input_image'
       ? {
-          type: "input_image" as const,
+          type: 'input_image' as const,
           image: part.imageUrl,
           detail: part.detail,
         }
@@ -49,23 +44,23 @@ function messageItem(
   );
   if (message.attachmentIds.length > 0)
     content.push({
-      type: "input_text",
+      type: 'input_text',
       text: JSON.stringify({ attachmentIds: message.attachmentIds }),
     });
-  if (projected.role === "assistant") {
+  if (projected.role === 'assistant') {
     return {
-      type: "message",
-      role: "assistant",
-      status: message.status === "complete" ? "completed" : "incomplete",
+      type: 'message',
+      role: 'assistant',
+      status: message.status === 'complete' ? 'completed' : 'incomplete',
       content: projected.content
-        .filter((part) => part.type === "output_text")
-        .map((part) => ({ type: "output_text", text: part.text })),
+        .filter((part) => part.type === 'output_text')
+        .map((part) => ({ type: 'output_text', text: part.text })),
     };
   }
   return {
-    type: "message",
-    role: "user",
-    content: content.filter((part) => part.type !== "output_text"),
+    type: 'message',
+    role: 'user',
+    content: content.filter((part) => part.type !== 'output_text'),
   };
 }
 
@@ -76,27 +71,20 @@ export function admitSessionMessages(
   allMessages: readonly MessageRecord[] = inputs,
   tasks: readonly Task[] = [task],
 ): AgentSession {
-  const seen = new Set(
-    session.taskId === task.id ? session.admittedMessageIds : [],
-  );
+  const seen = new Set(session.taskId === task.id ? session.admittedMessageIds : []);
   const pending: MessageRecord[] = [];
   for (const message of inputs) {
     if (seen.has(message.id)) continue;
-    if (
-      message.taskId !== task.id ||
-      message.conversationId !== task.conversationId
-    )
-      throw new Error("Session input belongs to another task.");
+    if (message.taskId !== task.id || message.conversationId !== task.conversationId)
+      throw new Error('Session input belongs to another task.');
     seen.add(message.id);
     pending.push(message);
   }
+  if (pending.length === 0 && session.taskId === task.id) {
+    return session;
+  }
   const replies = pending.some((message) => message.replyTo !== undefined)
-    ? resolveReplyProjections(
-        pending,
-        new Map(allMessages.map((m) => [m.id, m])),
-        tasks,
-        task,
-      )
+    ? resolveReplyProjections(pending, new Map(allMessages.map((m) => [m.id, m])), tasks, task)
     : undefined;
   const additions = pending.flatMap(
     (message) => messageItem(message, task, replies?.get(message.id)) ?? [],
@@ -112,48 +100,44 @@ export function admitSessionMessages(
 export function sessionToolResult(result: ToolResult): AgentInputItem {
   const text = result.modelOutput ?? result.output;
   return {
-    type: "function_call_result",
+    type: 'function_call_result',
     ...toolNameParts(result.toolName),
     callId: result.callId,
-    status: "completed",
+    status: 'completed',
     output:
       result.attachmentIds.length === 0
         ? text
         : [
-            { type: "input_text", text },
+            { type: 'input_text', text },
             ...result.attachmentIds.map((id) => ({
-              type: "input_image" as const,
+              type: 'input_image' as const,
               image: `${ATTACHMENT_PREFIX}${id}`,
-              detail: "original",
+              detail: 'original',
             })),
           ],
   };
 }
 
 /** An interrupted task's unknown side effect must never become a successful historical result. */
-export function finishInterruptedCalls(
-  items: readonly AgentInputItem[],
-): AgentInputItem[] {
+export function finishInterruptedCalls(items: readonly AgentInputItem[]): AgentInputItem[] {
   const resolved = new Set(
-    items
-      .filter((item) => item.type === "function_call_result")
-      .map((item) => item.callId),
+    items.filter((item) => item.type === 'function_call_result').map((item) => item.callId),
   );
   return items.flatMap((item) =>
-    item.type !== "function_call" || resolved.has(item.callId)
+    item.type !== 'function_call' || resolved.has(item.callId)
       ? [item]
       : [
           item,
           {
-            type: "function_call_result",
+            type: 'function_call_result',
             callId: item.callId,
             name: item.name,
-            status: "incomplete",
+            status: 'incomplete',
             output: JSON.stringify({
               ok: false,
-              code: "EXECUTION_OUTCOME_UNKNOWN",
+              code: 'EXECUTION_OUTCOME_UNKNOWN',
               message:
-                "The previous task ended without a recorded result. Inspect the effects before repeating this action.",
+                'The previous task ended without a recorded result. Inspect the effects before repeating this action.',
             }),
           },
         ],
@@ -165,10 +149,7 @@ export async function restoreAgentSession(
   task: Task,
   tasks: readonly Task[],
   messages: readonly MessageRecord[],
-  repository: Pick<
-    TaskRepository,
-    "getAgentSession" | "listEvents" | "listToolResults"
-  >,
+  repository: Pick<TaskRepository, 'getAgentSession' | 'listEvents' | 'listToolResults'>,
   existing?: AgentSession,
 ): Promise<AgentSession> {
   existing ??= await repository.getAgentSession(task.conversationId);
@@ -176,21 +157,15 @@ export async function restoreAgentSession(
     const interrupted = messages.filter(
       (message) =>
         message.taskId === task.id &&
-        message.role === "assistant" &&
-        message.status === "interrupted" &&
+        message.role === 'assistant' &&
+        message.status === 'interrupted' &&
         message.text.length > 0,
     );
     return admitSessionMessages(existing, task, interrupted, messages, tasks);
   }
-  const messagesById = new Map(
-    messages.map((message) => [message.id, message]),
-  );
+  const messagesById = new Map(messages.map((message) => [message.id, message]));
   const tasksById = new Map(tasks.map((entry) => [entry.id, entry]));
-  const restoreMessage = (
-    message: MessageRecord,
-    owner: Task,
-    historical: boolean,
-  ) =>
+  const restoreMessage = (message: MessageRecord, owner: Task, historical: boolean) =>
     messageItem(
       message,
       owner,
@@ -199,29 +174,23 @@ export async function restoreAgentSession(
     );
   if (existing) {
     const previous = tasksById.get(existing.taskId);
-    if (!previous) throw new Error("Session owner is missing.");
+    if (!previous) throw new Error('Session owner is missing.');
     const admitted = new Set(existing.admittedMessageIds);
     const items = finishInterruptedCalls(existing.items);
     const assistantTexts = new Set(
       items.flatMap((item) => {
-        if (
-          !("role" in item) ||
-          item.role !== "assistant" ||
-          !Array.isArray(item.content)
-        ) {
+        if (!('role' in item) || item.role !== 'assistant' || !Array.isArray(item.content)) {
           return [];
         }
         const parts = item.content.flatMap((part) =>
-          part.type === "output_text" ? [part.text] : [],
+          part.type === 'output_text' ? [part.text] : [],
         );
-        return parts.length === 0 ? [] : [parts.join("\n\n"), parts.join("\n")];
+        return parts.length === 0 ? [] : [parts.join('\n\n'), parts.join('\n')];
       }),
     );
     const priorTasks = tasks
       .filter(
-        (candidate) =>
-          candidate.ordinal >= previous.ordinal &&
-          candidate.ordinal < task.ordinal,
+        (candidate) => candidate.ordinal >= previous.ordinal && candidate.ordinal < task.ordinal,
       )
       .sort((a, b) => a.ordinal - b.ordinal);
     const priorEvents = await Promise.all(
@@ -232,32 +201,25 @@ export async function restoreAgentSession(
     );
     const forwarded = new Set(
       messages.flatMap((message) =>
-        message.forwardedFromSupplementId
-          ? [message.forwardedFromSupplementId]
-          : [],
+        message.forwardedFromSupplementId ? [message.forwardedFromSupplementId] : [],
       ),
     );
     for (const entry of priorEvents) {
       for (const event of entry.events) {
-        if (event.type === "supplement.forwarded") {
+        if (event.type === 'supplement.forwarded') {
           forwarded.add(event.messageId);
         }
       }
     }
     // Tasks can leave durable input outside the last admitted model window.
     for (const { task: owner, events } of priorEvents) {
-      if (events.some((event) => event.type === "context.cleared")) continue;
-      for (const message of messages.filter(
-        (value) => value.taskId === owner.id,
-      )) {
-        const alreadyAdmitted =
-          owner.id === previous.id && admitted.has(message.id);
+      if (events.some((event) => event.type === 'context.cleared')) continue;
+      for (const message of messages.filter((value) => value.taskId === owner.id)) {
+        const alreadyAdmitted = owner.id === previous.id && admitted.has(message.id);
         if (
-          (message.role === "user" &&
-            !alreadyAdmitted &&
-            !forwarded.has(message.id)) ||
-          (message.role === "assistant" &&
-            message.status === "interrupted" &&
+          (message.role === 'user' && !alreadyAdmitted && !forwarded.has(message.id)) ||
+          (message.role === 'assistant' &&
+            message.status === 'interrupted' &&
             message.text &&
             !assistantTexts.has(message.text))
         ) {
@@ -281,49 +243,38 @@ export async function restoreAgentSession(
       repository.listEvents(previous.id),
       repository.listToolResults(previous.id),
     ]);
-    if (events.some((event) => event.type === "context.cleared")) continue;
-    const resultsByCallId = new Map(
-      results.map((result) => [result.callId, result]),
-    );
+    if (events.some((event) => event.type === 'context.cleared')) continue;
+    const resultsByCallId = new Map(results.map((result) => [result.callId, result]));
     const forwarded = new Set(
-      events.flatMap((event) =>
-        event.type === "supplement.forwarded" ? [event.messageId] : [],
-      ),
+      events.flatMap((event) => (event.type === 'supplement.forwarded' ? [event.messageId] : [])),
     );
     const hostedCalls = new Set(
-      results
-        .filter((result) => result.providerHosted)
-        .map((result) => result.callId),
+      results.filter((result) => result.providerHosted).map((result) => result.callId),
     );
     for (const event of [...events].sort((a, b) => a.sequence - b.sequence)) {
       const active = previous.id === task.id;
       if (
-        event.type === "message.recorded" ||
-        (event.type === (active ? "supplement.applied" : "supplement.queued") &&
+        event.type === 'message.recorded' ||
+        (event.type === (active ? 'supplement.applied' : 'supplement.queued') &&
           !forwarded.has(event.messageId))
       ) {
         const message = messagesById.get(event.messageId);
-        if (
-          !message ||
-          message.status === "streaming" ||
-          message.status === "error"
-        )
-          continue;
+        if (!message || message.status === 'streaming' || message.status === 'error') continue;
         const item = restoreMessage(message, previous, !active);
         if (item) items.push(item);
         if (active) admittedMessageIds.push(message.id);
-      } else if (event.type === "tool.call") {
+      } else if (event.type === 'tool.call') {
         if (hostedCalls.has(event.callId)) continue;
         items.push({
-          type: "function_call",
+          type: 'function_call',
           callId: event.callId,
           ...toolNameParts(event.name),
           arguments: event.argumentsJson,
-          status: "completed",
+          status: 'completed',
         });
-      } else if (event.type === "tool.result") {
+      } else if (event.type === 'tool.result') {
         const result = resultsByCallId.get(event.callId);
-        if (!result) throw new Error("Historical tool result is missing.");
+        if (!result) throw new Error('Historical tool result is missing.');
         items.push(
           result.providerHosted
             ? (JSON.parse(result.output) as AgentInputItem)
@@ -332,11 +283,7 @@ export async function restoreAgentSession(
       }
     }
     if (previous.id !== task.id)
-      items.splice(
-        0,
-        items.length,
-        ...historicalImages(finishInterruptedCalls(items)),
-      );
+      items.splice(0, items.length, ...historicalImages(finishInterruptedCalls(items)));
   }
   return {
     conversationId: task.conversationId,
@@ -351,13 +298,12 @@ function imageParts(
   item: AgentInputItem,
 ): Array<{ type: string; image?: unknown; text?: string; detail?: unknown }> {
   if (
-    (item.type === "message" || "role" in item) &&
-    "content" in item &&
+    (item.type === 'message' || 'role' in item) &&
+    'content' in item &&
     Array.isArray(item.content)
   )
     return item.content;
-  if (item.type === "function_call_result" && Array.isArray(item.output))
-    return item.output;
+  if (item.type === 'function_call_result' && Array.isArray(item.output)) return item.output;
   return [];
 }
 
@@ -366,11 +312,11 @@ function historicalImages(items: readonly AgentInputItem[]): AgentInputItem[] {
   for (const item of copied)
     for (const part of imageParts(item)) {
       if (
-        part.type === "input_image" &&
-        typeof part.image === "string" &&
+        part.type === 'input_image' &&
+        typeof part.image === 'string' &&
         part.image.startsWith(ATTACHMENT_PREFIX)
       ) {
-        part.type = "input_text";
+        part.type = 'input_text';
         part.text = JSON.stringify({
           attachmentId: part.image.slice(ATTACHMENT_PREFIX.length),
         });
@@ -381,10 +327,16 @@ function historicalImages(items: readonly AgentInputItem[]): AgentInputItem[] {
   return copied;
 }
 
+export interface RenderedAttachmentEntry {
+  readonly byteSize: number;
+  readonly dataUrl: string;
+}
+
 /** Only request-time rendering resolves attachments; persisted history contains IDs, never bytes. */
 export async function renderSessionItems(
   items: readonly AgentInputItem[],
-  attachments: Pick<AttachmentRepository, "get">,
+  attachments: Pick<AttachmentRepository, 'get'>,
+  cache?: Map<string, RenderedAttachmentEntry>,
 ): Promise<AgentInputItem[]> {
   const copied = structuredClone([...items]);
   let count = 0;
@@ -392,35 +344,53 @@ export async function renderSessionItems(
   for (const item of [...copied].reverse())
     for (const part of [...imageParts(item)].reverse()) {
       if (
-        part.type !== "input_image" ||
-        typeof part.image !== "string" ||
+        part.type !== 'input_image' ||
+        typeof part.image !== 'string' ||
         !part.image.startsWith(ATTACHMENT_PREFIX)
       )
         continue;
       const id = part.image.slice(ATTACHMENT_PREFIX.length);
       if (count >= MAX_MODEL_IMAGE_COUNT) {
-        part.type = "input_text";
+        part.type = 'input_text';
         part.text = JSON.stringify({
           attachmentId: id,
-          code: "IMAGE_BUDGET_EXCEEDED",
+          code: 'IMAGE_BUDGET_EXCEEDED',
         });
         delete part.image;
         delete part.detail;
         continue;
       }
+      const cached = cache?.get(id);
+      if (cached !== undefined) {
+        if (bytes + cached.byteSize > MAX_MODEL_IMAGE_TOTAL_BYTES) {
+          part.type = 'input_text';
+          part.text = JSON.stringify({
+            attachmentId: id,
+            code: 'IMAGE_BUDGET_EXCEEDED',
+          });
+          delete part.image;
+          delete part.detail;
+        } else {
+          part.image = cached.dataUrl;
+          count++;
+          bytes += cached.byteSize;
+        }
+        continue;
+      }
       const attachment = await attachments.get(id);
-      if (!attachment)
-        throw new Error("Referenced session attachment is missing.");
+      if (!attachment) throw new Error('Referenced session attachment is missing.');
       if (bytes + attachment.byteSize > MAX_MODEL_IMAGE_TOTAL_BYTES) {
-        part.type = "input_text";
+        part.type = 'input_text';
         part.text = JSON.stringify({
           attachmentId: id,
-          code: "IMAGE_BUDGET_EXCEEDED",
+          code: 'IMAGE_BUDGET_EXCEEDED',
         });
         delete part.image;
         delete part.detail;
       } else {
-        part.image = await attachmentDataUrl(attachment);
+        const dataUrl = await attachmentDataUrl(attachment);
+        cache?.set(id, { byteSize: attachment.byteSize, dataUrl });
+        part.image = dataUrl;
         count++;
         bytes += attachment.byteSize;
       }

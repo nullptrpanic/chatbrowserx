@@ -24,6 +24,7 @@ import { pendingTaskSupplementIds, selectPendingTaskSupplements } from '../tasks
 import type {
   AgentEvent,
   AgentModelTurn,
+  AgentObservationOutcome,
   AgentRuntimePort,
   AssistantCommentary,
 } from './execution-types';
@@ -342,7 +343,7 @@ export class TaskExecutor {
     ownerId: string,
     signal: AbortSignal,
     result: AgentEvent,
-  ): Promise<TaskSnapshot> {
+  ): Promise<AgentObservationOutcome> {
     snapshot = await this.#refreshCurrentAttempt(snapshot);
     if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
     if (result.type === 'tool.hosted') {
@@ -435,11 +436,12 @@ export class TaskExecutor {
         completionReviewRetryCount(snapshot.events, snapshot.run.id, review.toolName) >= 2;
       if (review?.type === 'continue' && !exhausted) {
         await this.#interruptReply(snapshot.task, result.messageId);
-        return this.#saveBoundary(snapshot, ownerId, signal, {
+        const saved = await this.#saveBoundary(snapshot, ownerId, signal, {
           type: 'planning.retrying',
           reason: `completion_review:${review.toolName}`,
           ...metadata,
         });
+        return { ...saved, completionReview: review };
       }
       const continuationItems = snapshot.checkpoint.continuationItems.some(
         (item) => item.type === 'message_ref' && item.messageId === result.messageId,

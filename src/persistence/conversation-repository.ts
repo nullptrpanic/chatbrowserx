@@ -225,13 +225,13 @@ export class IndexedDbConversationRepository implements ConversationRepository {
         .getAllKeys(ownerTimeRange(task.id));
       await deleteStringKeys(runKeys, (key) => transaction.objectStore('task-runs').delete(key));
 
-      const checkpoints = await transaction
+      const checkpointKeys = await transaction
         .objectStore('checkpoints')
         .index('by-task')
-        .getAll(task.id);
-      for (const checkpoint of checkpoints) {
-        await transaction.objectStore('checkpoints').delete(checkpoint.id);
-      }
+        .getAllKeys(task.id);
+      await deleteStringKeys(checkpointKeys, (key) =>
+        transaction.objectStore('checkpoints').delete(key),
+      );
 
       await transaction.objectStore('tasks').delete(task.id);
     }

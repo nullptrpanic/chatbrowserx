@@ -157,8 +157,13 @@ export interface TaskRepository {
   releaseLease(taskId: TaskId, ownerId: string, generation: number): Promise<void>;
 }
 
-const terminalStatuses = new Set<TaskStatus>(['completed', 'failed', 'cancelled']);
-const automaticallyRecoverableStatuses = new Set<TaskStatus>(['queued', 'planning']);
+const nonTerminalStatuses: readonly TaskStatus[] = [
+  'queued',
+  'planning',
+  'waiting_for_auth',
+  'paused',
+];
+const automaticallyRecoverableStatuses: readonly TaskStatus[] = ['queued', 'planning'];
 const submissionStores = [
   'conversations',
   'messages',
@@ -233,14 +238,8 @@ async function queueFollowUp(
     kind: 'conversation',
     ...(forward ? { forwardedFromSupplementId: original.id } : {}),
   }));
-  const maxOrdinalCursor = await transaction
-    .objectStore('tasks')
-    .index('by-conversation-ordinal')
-    .openCursor(
-      IDBKeyRange.bound([conversation.id, 0], [conversation.id, Number.MAX_SAFE_INTEGER]),
-      'prev',
-    );
-  const highestOrdinal = maxOrdinalCursor?.value.ordinal ?? sourceTask.ordinal;
+  const latest = await latestConversationTask(transaction.objectStore('tasks'), conversation.id);
+  const highestOrdinal = latest?.ordinal ?? sourceTask.ordinal;
   const clampedFactory: TaskFactoryDependencies = {
     ids: factory.ids,
     clock: {
@@ -287,8 +286,46 @@ function taskEventTypeRange(taskId: TaskId, type: TaskEvent['type']): IDBKeyRang
   return IDBKeyRange.bound([taskId, type, 0], [taskId, type, Number.MAX_SAFE_INTEGER]);
 }
 
-function hasUnfinishedTask(tasks: readonly Task[]): boolean {
-  return tasks.some((task) => !terminalStatuses.has(task.status));
+interface TaskIndexReader {
+  index(name: 'by-conversation-ordinal'): {
+    openCursor(
+      query?: IDBKeyRange | null,
+      direction?: IDBCursorDirection,
+    ): Promise<{ readonly value: Task } | null>;
+  };
+  index(name: 'by-status'): {
+    getKey(query: string): Promise<TaskId | undefined>;
+    getAllKeys(query: string): Promise<TaskId[]>;
+  };
+}
+
+function conversationOrdinalRange(conversationId: ConversationId): IDBKeyRange {
+  return IDBKeyRange.bound([conversationId, 0], [conversationId, Number.MAX_SAFE_INTEGER]);
+}
+
+async function latestConversationTask(
+  taskStore: TaskIndexReader,
+  conversationId: ConversationId,
+): Promise<Task | undefined> {
+  const cursor = await taskStore
+    .index('by-conversation-ordinal')
+    .openCursor(conversationOrdinalRange(conversationId), 'prev');
+  return cursor?.value;
+}
+
+async function hasUnfinishedTaskInStore(
+  taskStore: TaskIndexReader,
+  excludeTaskId?: TaskId,
+): Promise<boolean> {
+  const statusIndex = taskStore.index('by-status');
+  if (excludeTaskId === undefined) {
+    const keys = await Promise.all(nonTerminalStatuses.map((status) => statusIndex.getKey(status)));
+    return keys.some((key) => key !== undefined);
+  }
+  const keyGroups = await Promise.all(
+    nonTerminalStatuses.map((status) => statusIndex.getAllKeys(status)),
+  );
+  return keyGroups.some((keys) => keys.some((key) => key !== excludeTaskId));
 }
 
 function replayableSession(
@@ -509,8 +546,8 @@ export class IndexedDbTaskRepository implements TaskRepository {
 
     const transaction = this.#database.transaction(submissionStores, 'readwrite');
     try {
-      const storedTasks = await transaction.objectStore('tasks').getAll();
-      if (hasUnfinishedTask(storedTasks)) throw new TaskRepositoryBusyError();
+      const taskStore = transaction.objectStore('tasks');
+      if (await hasUnfinishedTaskInStore(taskStore)) throw new TaskRepositoryBusyError();
 
       let conversation = await transaction.objectStore('conversations').get(input.conversation.id);
       if (input.createConversation) {
@@ -521,7 +558,7 @@ export class IndexedDbTaskRepository implements TaskRepository {
         throw new Error('Conversation does not exist.');
       }
 
-      const existingTask = await transaction.objectStore('tasks').get(input.task.id);
+      const existingTask = await taskStore.get(input.task.id);
       let storedTask = input.task;
       if (input.continuationSourceTaskId === undefined) {
         if (
@@ -533,12 +570,10 @@ export class IndexedDbTaskRepository implements TaskRepository {
         ) {
           throw new Error('A new submission must create the first run of a new task.');
         }
-        const conversationTasks = storedTasks.filter(
-          (task) => task.conversationId === input.conversation.id,
-        );
+        const latestInConversation = await latestConversationTask(taskStore, input.conversation.id);
         storedTask = {
           ...input.task,
-          ordinal: Math.max(0, ...conversationTasks.map(({ ordinal }) => ordinal)) + 1,
+          ordinal: Math.max(0, latestInConversation?.ordinal ?? 0) + 1,
         };
         await saveSessionBackup(transaction, conversation.id, storedTask.id);
       } else {
@@ -639,11 +674,12 @@ export class IndexedDbTaskRepository implements TaskRepository {
       }
       // A UI that still shows the running task may send just after its completion commit.
       if (message.kind === 'supplement' && storedTask.status === 'completed' && followUpFactory) {
-        const all = await transaction.objectStore('tasks').getAll();
-        const latest = orderedTasks(
-          all.filter((task) => task.conversationId === message.conversationId),
-        ).at(-1);
-        if (!latest || hasUnfinishedTask(all)) throw new TaskRepositoryBusyError();
+        const taskStore = transaction.objectStore('tasks');
+        const [busy, latest] = await Promise.all([
+          hasUnfinishedTaskInStore(taskStore),
+          latestConversationTask(taskStore, message.conversationId),
+        ]);
+        if (!latest || busy) throw new TaskRepositoryBusyError();
         const next = await queueFollowUp(
           transaction,
           conversation,
@@ -729,15 +765,11 @@ export class IndexedDbTaskRepository implements TaskRepository {
       'readwrite',
     );
     const taskStore = transaction.objectStore('tasks');
-    const [existingTask, storedTasks] = await Promise.all([
+    const [existingTask, anotherUnfinished] = await Promise.all([
       taskStore.get(task.id),
-      taskStore.getAll(),
+      hasUnfinishedTaskInStore(taskStore, task.id),
     ]);
-    if (
-      storedTasks.some(
-        (storedTask) => storedTask.id !== task.id && !terminalStatuses.has(storedTask.status),
-      )
-    ) {
+    if (anotherUnfinished) {
       transaction.abort();
       await transaction.done.catch(() => undefined);
       throw new TaskRepositoryBusyError();
@@ -950,12 +982,16 @@ export class IndexedDbTaskRepository implements TaskRepository {
 
   async listByConversation(conversationId: ConversationId): Promise<Task[]> {
     return orderedTasks(
-      await this.#database.getAllFromIndex('tasks', 'by-conversation', conversationId),
+      await this.#database.getAllFromIndex(
+        'tasks',
+        'by-conversation-ordinal',
+        conversationOrdinalRange(conversationId),
+      ),
     );
   }
 
   async listAll(): Promise<Task[]> {
-    return [...(await this.#database.getAll('tasks'))].sort(
+    return (await this.#database.getAllFromIndex('tasks', 'by-updated-at')).sort(
       (left, right) => left.updatedAt - right.updatedAt || left.id.localeCompare(right.id),
     );
   }
@@ -1088,15 +1124,27 @@ export class IndexedDbTaskRepository implements TaskRepository {
           event.type === 'tool.result',
       );
       const newResults = input.toolResults ?? [];
-      const existingEvents =
+      const existingSupplementEvents =
         completionEvent === undefined
           ? []
-          : await transaction
-              .objectStore('task-events')
-              .index('by-task-sequence')
-              .getAll(taskSequenceRange(input.task.id));
+          : (
+              await Promise.all(
+                (['supplement.queued', 'supplement.applied', 'supplement.forwarded'] as const).map(
+                  (eventType) =>
+                    transaction
+                      .objectStore('task-events')
+                      .index('by-task-type-sequence')
+                      .getAll(taskEventTypeRange(input.task.id, eventType)),
+                ),
+              )
+            ).flat();
       const pendingIds = completionEvent
-        ? [...pendingTaskSupplementIds([...existingEvents, ...input.events], input.task.id)]
+        ? [
+            ...pendingTaskSupplementIds(
+              [...existingSupplementEvents, ...input.events],
+              input.task.id,
+            ),
+          ]
         : [];
       if (pendingIds.length && !input.followUpFactory) throw new TaskRepositoryConflictError();
 
@@ -1255,10 +1303,14 @@ export class IndexedDbTaskRepository implements TaskRepository {
   /** Lists recoverable logical tasks whose latest run has no live lease. */
   async listRecoverable(now: number): Promise<Task[]> {
     const transaction = this.#database.transaction(['tasks', 'task-runs'], 'readonly');
-    const tasks = await transaction.objectStore('tasks').getAll();
+    const statusIndex = transaction.objectStore('tasks').index('by-status');
+    const taskGroups = await Promise.all(
+      automaticallyRecoverableStatuses.map((status) => statusIndex.getAll(status)),
+    );
+    const tasks = taskGroups.flat();
     const candidates: Task[] = [];
     for (const task of tasks) {
-      if (!automaticallyRecoverableStatuses.has(task.status) || task.latestRunId === null) continue;
+      if (task.latestRunId === null) continue;
       const run = await transaction.objectStore('task-runs').get(task.latestRunId);
       if (run !== undefined && (run.lease === null || run.lease.expiresAt <= now)) {
         candidates.push(task);
