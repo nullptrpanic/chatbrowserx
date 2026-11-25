@@ -1,9 +1,9 @@
-import { z } from 'zod';
-import type { ReasoningEffort } from '../shared/reasoning-effort';
-import { ChromeLocalStorageArea, type StorageAreaPort } from './storage-area';
+import { z } from "zod";
+import type { ReasoningEffort } from "../shared/reasoning-effort";
+import { ChromeLocalStorageArea, type StorageAreaPort } from "./storage-area";
 
-export type { ReasoningEffort } from '../shared/reasoning-effort';
-export type AppLanguage = 'system' | 'zh-CN' | 'en' | 'ja';
+export type { ReasoningEffort } from "../shared/reasoning-effort";
+export type AppLanguage = "system" | "zh-CN" | "en" | "ja";
 
 export interface AppSettings {
   readonly providerId?: string;
@@ -11,9 +11,8 @@ export interface AppSettings {
   readonly reasoningEffort: ReasoningEffort;
   readonly systemPrompt: string;
   readonly language: AppLanguage;
-  readonly historyMessageLimit: number;
   readonly sandboxServer?: string;
-  readonly credentialSource?: 'manual' | 'sandbox';
+  readonly credentialSource?: "manual" | "sandbox";
   readonly authPath?: string;
 }
 
@@ -23,67 +22,72 @@ export interface SettingsStore {
   reset(): Promise<AppSettings>;
 }
 
-const SETTINGS_KEY = 'settings.app';
+const SETTINGS_KEY = "settings.app";
 const sandboxServerSchema = z
   .string()
   .trim()
   .max(2_048)
   .transform((value, context) => {
     if (value.length === 0) {
-      return '';
+      return "";
     }
 
     let url: URL;
     try {
       url = new URL(value);
     } catch {
-      context.addIssue({ code: 'custom', message: 'Sandbox Server must be a valid URL.' });
+      context.addIssue({
+        code: "custom",
+        message: "Sandbox Server must be a valid URL.",
+      });
       return z.NEVER;
     }
 
     const isLoopback =
-      url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+      url.hostname === "localhost" ||
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "[::1]";
     if (
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) ||
+      (url.protocol !== "https:" &&
+        !(url.protocol === "http:" && isLoopback)) ||
       url.username.length > 0 ||
       url.password.length > 0 ||
       url.search.length > 0 ||
       url.hash.length > 0
     ) {
-      context.addIssue({ code: 'custom', message: 'Sandbox Server URL is not allowed.' });
+      context.addIssue({
+        code: "custom",
+        message: "Sandbox Server URL is not allowed.",
+      });
       return z.NEVER;
     }
 
-    const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
+    const pathname =
+      url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "");
     return `${url.origin}${pathname}`;
   });
-const storedAppSettingsSchema = z
+const appSettingsSchema = z
   .object({
-    providerId: z.string().max(128).default(''),
+    providerId: z.string().max(128).default(""),
     model: z.string().trim().max(256),
     reasoningEffort: z.string().trim().max(64),
     systemPrompt: z.string().max(20_000),
-    language: z.enum(['system', 'zh-CN', 'en', 'ja']),
-    historyMessageLimit: z.number().int().min(1).max(200).default(50),
-    sandboxServer: sandboxServerSchema.default(''),
-    credentialSource: z.enum(['manual', 'sandbox']).default('manual'),
-    authPath: z.string().trim().max(4096).default(''),
+    language: z.enum(["system", "zh-CN", "en", "ja"]),
+    sandboxServer: sandboxServerSchema.default(""),
+    credentialSource: z.enum(["manual", "sandbox"]).default("manual"),
+    authPath: z.string().trim().max(4096).default(""),
   })
   .strict();
-const appSettingsSchema = storedAppSettingsSchema.extend({
-  historyMessageLimit: z.number().int().min(1).max(50).default(50),
-});
 
 export const DEFAULT_APP_SETTINGS: AppSettings = Object.freeze({
-  providerId: '',
-  model: '',
-  reasoningEffort: '',
-  systemPrompt: '',
-  language: 'system',
-  historyMessageLimit: 50,
-  sandboxServer: '',
-  credentialSource: 'manual',
-  authPath: '',
+  providerId: "",
+  model: "",
+  reasoningEffort: "",
+  systemPrompt: "",
+  language: "system",
+  sandboxServer: "",
+  credentialSource: "manual",
+  authPath: "",
 });
 
 export class ChromeSettingsStore implements SettingsStore {
@@ -105,24 +109,24 @@ export class ChromeSettingsStore implements SettingsStore {
       return { ...DEFAULT_APP_SETTINGS };
     }
 
-    const parsed = storedAppSettingsSchema.safeParse(stored);
+    const parsed = appSettingsSchema.safeParse(stored);
     if (!parsed.success) {
-      throw new Error('Stored app settings are invalid.');
+      throw new Error("Stored app settings are invalid.");
     }
 
-    return {
-      ...parsed.data,
-      historyMessageLimit: Math.min(parsed.data.historyMessageLimit, 50),
-    };
+    return parsed.data;
   }
 
   /**
    * Validates and saves application settings without changing any credential key.
    */
   async save(settings: AppSettings): Promise<void> {
-    const parsed = appSettingsSchema.safeParse({ ...settings, model: settings.model.trim() });
+    const parsed = appSettingsSchema.safeParse({
+      ...settings,
+      model: settings.model.trim(),
+    });
     if (!parsed.success) {
-      throw new Error('Invalid app settings.');
+      throw new Error("Invalid app settings.");
     }
 
     await this.#storage.set({ [SETTINGS_KEY]: parsed.data });

@@ -1,20 +1,20 @@
-import { IMAGE_POLICY } from '../../attachments/attachment-policy';
-import { z } from 'zod';
+import { IMAGE_POLICY } from "../../attachments/attachment-policy";
+import { z } from "zod";
 import type {
   PanelEditableSettings,
   PanelSettingsSnapshot,
   PanelSnapshot,
   PanelTask,
-} from '../../shared/protocol/panel-types';
+} from "../../shared/protocol/panel-types";
 
 const taskStatusSchema = z.enum([
-  'queued',
-  'planning',
-  'waiting_for_auth',
-  'paused',
-  'completed',
-  'failed',
-  'cancelled',
+  "queued",
+  "planning",
+  "waiting_for_auth",
+  "paused",
+  "completed",
+  "failed",
+  "cancelled",
 ]);
 const idSchema = z.string().min(1).max(256);
 const timestampSchema = z.number().finite().nonnegative();
@@ -40,38 +40,37 @@ const providerDescriptorSchema = z
     id: z.string().min(1).max(128),
     name: z.string().min(1).max(128),
     defaults: z
-      .object({ model: z.string(), reasoningEffort: z.string(), authPath: z.string() })
+      .object({
+        model: z.string(),
+        reasoningEffort: z.string(),
+        authPath: z.string(),
+      })
       .strict(),
   })
   .strict();
-export const credentialSyncStatusSchema = z.enum(['idle', 'synced', 'failed']);
+export const credentialSyncStatusSchema = z.enum(["idle", "synced", "failed"]);
+const baseSettingsShape = {
+  model: z.string().max(256),
+  reasoningEffort: z.string().max(64),
+  providerId: z.string().max(128).default(""),
+  providers: z.array(providerDescriptorSchema).default([]),
+  credentialSource: z.enum(["manual", "sandbox"]).default("manual"),
+  credentialSyncStatus: credentialSyncStatusSchema.optional(),
+  authPath: z.string().max(4096).default(""),
+  systemPrompt: z.string().max(20_000),
+  language: z.enum(["system", "zh-CN", "en", "ja"]),
+  sandboxServer: z.string().max(2_048).default(""),
+};
 const settingsSchema = z
   .object({
-    model: z.string().max(256),
-    reasoningEffort: z.string().max(64),
-    providerId: z.string().max(128).default(''),
-    providers: z.array(providerDescriptorSchema).default([]),
-    credentialSource: z.enum(['manual', 'sandbox']).default('manual'),
-    credentialSyncStatus: credentialSyncStatusSchema.optional(),
-    authPath: z.string().max(4096).default(''),
-    systemPrompt: z.string().max(20_000),
-    language: z.enum(['system', 'zh-CN', 'en', 'ja']),
-    historyMessageLimit: z.number().int().min(1).max(50).default(50),
-    sandboxServer: z.string().max(2_048).default(''),
+    ...baseSettingsShape,
     hasAccessToken: z.boolean(),
-    hasTavilyKey: z.boolean().default(false),
     hasSandboxToken: z.boolean().default(false),
   })
   .strict();
 const editableSettingsSchema = z
   .object({
-    model: z.string().max(256),
-    reasoningEffort: z.string().max(64),
-    providerId: z.string().max(128).default(''),
-    providers: z.array(providerDescriptorSchema).default([]),
-    credentialSource: z.enum(['manual', 'sandbox']).default('manual'),
-    credentialSyncStatus: credentialSyncStatusSchema.optional(),
-    authPath: z.string().max(4096).default(''),
+    ...baseSettingsShape,
     models: z
       .array(
         z
@@ -88,14 +87,9 @@ const editableSettingsSchema = z
       .max(512)
       .default([]),
     modelDiscoveryFailed: z.boolean().default(false),
-    systemPrompt: z.string().max(20_000),
-    language: z.enum(['system', 'zh-CN', 'en', 'ja']),
-    historyMessageLimit: z.number().int().min(1).max(50).default(50),
-    sandboxServer: z.string().max(2_048).default(''),
     hasAccessToken: z.boolean().optional(),
     accessToken: z.string().max(20_000),
-    tavilyKey: z.string().max(20_000),
-    sandboxToken: z.string().max(20_000).default(''),
+    sandboxToken: z.string().max(20_000).default(""),
   })
   .strict();
 const toolResultSchema = z
@@ -115,7 +109,7 @@ const taskSupplementSchema = z
     text: z.string().max(20_000),
     attachmentIds: z.array(idSchema).max(IMAGE_POLICY.maxCount),
     createdAt: timestampSchema,
-    applicationState: z.enum(['applied', 'pending', 'forwarded']),
+    applicationState: z.enum(["applied", "pending", "forwarded"]),
     detailIndex: z.number().int().positive(),
   })
   .strict();
@@ -124,11 +118,19 @@ const supplementQuoteSchema = taskSupplementSchema.pick({
   text: true,
   attachmentIds: true,
 });
+const panelTaskErrorSchema = z
+  .object({
+    code: z.string().max(128),
+    retryable: z.boolean(),
+    userMessage: z.string().max(2_000),
+  })
+  .strict()
+  .nullable();
 const panelTaskSchema = z
   .object({
-    reasoningSummary: z.string().max(20_000).default(''),
+    reasoningSummary: z.string().max(20_000).default(""),
     liveSupplements: z.array(supplementQuoteSchema).max(100).optional(),
-    contextCompaction: z.enum(['started', 'completed', 'failed']).optional(),
+    contextCompaction: z.enum(["started", "completed", "failed"]).optional(),
     id: idSchema,
     latestRunId: idSchema.nullable(),
     runs: z
@@ -141,36 +143,21 @@ const panelTaskSchema = z
             status: taskStatusSchema,
             startedAt: timestampSchema,
             endedAt: timestampSchema.nullable(),
-            lastError: z
-              .object({
-                code: z.string().max(128),
-                retryable: z.boolean(),
-                userMessage: z.string().max(2_000),
-              })
-              .strict()
-              .nullable(),
+            lastError: panelTaskErrorSchema,
           })
           .strict(),
       )
       .max(500),
-    detailLevel: z.enum(['summary', 'full']),
+    detailLevel: z.enum(["summary", "full"]),
     status: taskStatusSchema,
     goal: z.string().max(20_000),
     tabId: z.number().int().nonnegative().nullable(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
     sequence: z.number().int().nonnegative(),
-    completedToolCallCount: z.number().int().nonnegative(),
     detailItemCount: z.number().int().nonnegative(),
     contextCleared: z.boolean(),
-    lastError: z
-      .object({
-        code: z.string().max(128),
-        retryable: z.boolean(),
-        userMessage: z.string().max(2_000),
-      })
-      .strict()
-      .nullable(),
+    lastError: panelTaskErrorSchema,
     events: z
       .array(
         z
@@ -182,7 +169,10 @@ const panelTaskSchema = z
             supplementIds: z.array(idSchema).max(100).optional(),
             callId: idSchema.optional(),
             commentary: z
-              .object({ text: z.string().max(20_000), callId: idSchema.optional() })
+              .object({
+                text: z.string().max(20_000),
+                callId: idSchema.optional(),
+              })
               .strict()
               .optional(),
           })
@@ -217,9 +207,9 @@ export const panelSnapshotSchema: z.ZodType<PanelSnapshot> = z
             id: idSchema,
             taskId: idSchema,
             runId: idSchema.optional(),
-            role: z.enum(['user', 'assistant', 'system']),
-            status: z.enum(['complete', 'streaming', 'interrupted', 'error']),
-            phase: z.literal('final_answer').optional(),
+            role: z.enum(["user", "assistant", "system"]),
+            status: z.enum(["complete", "streaming", "interrupted", "error"]),
+            phase: z.literal("final_answer").optional(),
             text: z.string().max(1_000_000),
             attachmentIds: z.array(idSchema).max(64),
             sourcePage: messageSourcePageSchema.optional(),
@@ -246,21 +236,6 @@ export const panelSnapshotSchema: z.ZodType<PanelSnapshot> = z
           .strict(),
       )
       .max(500),
-    attachments: z
-      .array(
-        z
-          .object({
-            id: idSchema,
-            mimeType: z.string().max(256),
-            byteSize: z.number().int().nonnegative(),
-            width: z.number().int().positive().nullable(),
-            height: z.number().int().positive().nullable(),
-            source: z.string().max(128),
-            fileName: z.string().max(255).nullable(),
-          })
-          .strict(),
-      )
-      .max(4_000),
     tasks: z.array(panelTaskSchema).max(500),
     task: panelTaskSchema.nullable(),
     settings: settingsSchema,
@@ -270,15 +245,15 @@ export const panelSnapshotSchema: z.ZodType<PanelSnapshot> = z
 /** Parses one untrusted runtime payload into the exact sanitized panel snapshot contract. */
 export function parsePanelSnapshot(value: unknown): PanelSnapshot {
   const parsed = panelSnapshotSchema.safeParse(value);
-  if (!parsed.success) throw new Error('Panel snapshot is invalid.');
+  if (!parsed.success) throw new Error("Panel snapshot is invalid.");
   return parsed.data;
 }
 
 /** Parses the task-only result payload returned for one explicit detail expansion. */
 export function parsePanelTaskDetails(value: unknown): PanelTask {
   const parsed = panelTaskSchema.safeParse(value);
-  if (!parsed.success || parsed.data.detailLevel !== 'full') {
-    throw new Error('Panel task details are invalid.');
+  if (!parsed.success || parsed.data.detailLevel !== "full") {
+    throw new Error("Panel task details are invalid.");
   }
   return parsed.data;
 }
@@ -286,13 +261,15 @@ export function parsePanelTaskDetails(value: unknown): PanelTask {
 /** Parses the sanitized response returned immediately after a trusted settings save. */
 export function parsePanelSettings(value: unknown): PanelSettingsSnapshot {
   const parsed = settingsSchema.safeParse(value);
-  if (!parsed.success) throw new Error('Panel settings are invalid.');
+  if (!parsed.success) throw new Error("Panel settings are invalid.");
   return parsed.data;
 }
 
 /** Parses the credential-bearing response requested only by the trusted settings screen. */
-export function parsePanelEditableSettings(value: unknown): PanelEditableSettings {
+export function parsePanelEditableSettings(
+  value: unknown,
+): PanelEditableSettings {
   const parsed = editableSettingsSchema.safeParse(value);
-  if (!parsed.success) throw new Error('Editable panel settings are invalid.');
+  if (!parsed.success) throw new Error("Editable panel settings are invalid.");
   return parsed.data;
 }

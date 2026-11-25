@@ -153,7 +153,6 @@ pub(crate) enum AuditUpdate {
 pub(super) enum PersistedRecord {
     Execution(ExecutionRecord),
     Event(AuditEvent),
-    EventsCleared { execution_id: ExecutionId },
     ExecutionsCleared,
 }
 

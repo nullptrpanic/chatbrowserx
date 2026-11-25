@@ -1,15 +1,15 @@
-import { ArrowDown, FileText, ListChecks, Search } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { Translator } from '../../shared/i18n/i18n';
+import { ArrowDown, FileText, ListChecks, Search } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { Translator } from "../../shared/i18n/i18n";
 import type {
   PanelMessage,
   PanelMessageSourcePage,
   PanelTask,
   PanelTaskRun,
-} from '../../shared/protocol/panel-types';
-import type { AttachmentDraftClient } from './use-image-draft';
-import { MessageItem } from './MessageItem';
-import { TaskProgressCard } from '../tasks/TaskProgressCard';
+} from "../../shared/protocol/panel-types";
+import type { AttachmentDraftClient } from "./use-image-draft";
+import { MessageItem } from "./MessageItem";
+import { TaskProgressCard } from "../tasks/TaskProgressCard";
 
 export interface ConversationViewProps {
   readonly messages: readonly PanelMessage[];
@@ -18,8 +18,10 @@ export interface ConversationViewProps {
   readonly attachments: AttachmentDraftClient;
   readonly t: Translator;
   readonly onSuggestion: (value: string) => void;
-  readonly onOpenImagePreview?: ((attachmentId: string) => Promise<boolean>) | undefined;
-  readonly onOpenSourcePage?: ((source: PanelMessageSourcePage) => Promise<void>) | undefined;
+  readonly onOpenImagePreview?:
+    ((attachmentId: string) => Promise<boolean>) | undefined;
+  readonly onOpenSourcePage?:
+    ((source: PanelMessageSourcePage) => Promise<void>) | undefined;
   readonly onLoadTaskDetails?: ((taskId: string) => Promise<void>) | undefined;
   readonly onPause: () => void;
   readonly onResume: () => void;
@@ -53,11 +55,16 @@ export function ConversationView({
   const tasksById = new Map(tasks.map((item) => [item.id, item]));
   const displayMessages = messagesWithRunReplies(messages, tasks);
   const runsById = new Map(
-    tasks.flatMap((item) => item.runs.map((run) => [taskRunKey(item.id, run.id), run] as const)),
+    tasks.flatMap((item) =>
+      item.runs.map((run) => [taskRunKey(item.id, run.id), run] as const),
+    ),
   );
   const answerKey = (message: PanelMessage) => {
     const run = runsById.get(messageRunKey(message));
-    return taskRunKey(message.taskId, run?.answerId ?? message.runId ?? 'legacy');
+    return taskRunKey(
+      message.taskId,
+      run?.answerId ?? message.runId ?? "default",
+    );
   };
   const answerHosts = new Map<string, string>();
   const answerSegments = new Map<string, PanelMessage[]>();
@@ -66,7 +73,9 @@ export function ConversationView({
       message.runId === undefined
         ? null
         : (runsById.get(taskRunKey(message.taskId, message.runId)) ?? null);
-    if (canHostTaskDetails(message, tasksById.get(message.taskId) ?? null, run)) {
+    if (
+      canHostTaskDetails(message, tasksById.get(message.taskId) ?? null, run)
+    ) {
       const key = answerKey(message);
       answerHosts.set(key, message.id);
       const answers = answerSegments.get(key) ?? [];
@@ -110,7 +119,9 @@ export function ConversationView({
       ref={scroller}
       onScroll={(event) => {
         const element = event.currentTarget;
-        setFollowing(element.scrollHeight - element.scrollTop - element.clientHeight < 72);
+        setFollowing(
+          element.scrollHeight - element.scrollTop - element.clientHeight < 72,
+        );
       }}
     >
       {empty ? (
@@ -118,24 +129,36 @@ export function ConversationView({
           <div className="empty-orbit" aria-hidden="true">
             ✦
           </div>
-          <h1>{t('emptyTitle')}</h1>
-          <p>{t('emptyBody')}</p>
+          <h1>{t("emptyTitle")}</h1>
+          <p>{t("emptyBody")}</p>
           <div className="suggestion-grid">
-            <button type="button" onClick={() => onSuggestion(t('suggestionSummarize'))}>
-              <FileText size={16} /> {t('suggestionSummarize')}
+            <button
+              type="button"
+              onClick={() => onSuggestion(t("suggestionSummarize"))}
+            >
+              <FileText size={16} /> {t("suggestionSummarize")}
             </button>
-            <button type="button" onClick={() => onSuggestion(t('suggestionForm'))}>
-              <ListChecks size={16} /> {t('suggestionForm')}
+            <button
+              type="button"
+              onClick={() => onSuggestion(t("suggestionForm"))}
+            >
+              <ListChecks size={16} /> {t("suggestionForm")}
             </button>
-            <button type="button" onClick={() => onSuggestion(t('suggestionCompare'))}>
-              <Search size={16} /> {t('suggestionCompare')}
+            <button
+              type="button"
+              onClick={() => onSuggestion(t("suggestionCompare"))}
+            >
+              <Search size={16} /> {t("suggestionCompare")}
             </button>
           </div>
         </section>
       ) : (
         <div className="message-list">
           {displayMessages.map((message) => {
-            if (message.role === 'assistant' && !visibleAssistantMessageIds.has(message.id)) {
+            if (
+              message.role === "assistant" &&
+              !visibleAssistantMessageIds.has(message.id)
+            ) {
               return null;
             }
             const messageTask =
@@ -145,13 +168,18 @@ export function ConversationView({
             const messageRun =
               message.runId === undefined
                 ? null
-                : (runsById.get(taskRunKey(message.taskId, message.runId)) ?? null);
+                : (runsById.get(taskRunKey(message.taskId, message.runId)) ??
+                  null);
             return (
               <MessageItem
-                key={message.role === 'assistant' ? answerKey(message) : message.id}
+                key={
+                  message.role === "assistant" ? answerKey(message) : message.id
+                }
                 message={message}
                 segments={
-                  message.role === 'assistant' ? answerSegments.get(answerKey(message)) : undefined
+                  message.role === "assistant"
+                    ? answerSegments.get(answerKey(message))
+                    : undefined
                 }
                 task={messageTask}
                 run={messageRun}
@@ -204,7 +232,7 @@ export function ConversationView({
 
 /** Looks up an attempt; visible answer identity is derived separately from its question. */
 function messageRunKey(message: PanelMessage): string {
-  return taskRunKey(message.taskId, message.runId ?? 'legacy');
+  return taskRunKey(message.taskId, message.runId ?? "default");
 }
 
 function taskRunKey(taskId: string, runId: string): string {
@@ -218,9 +246,11 @@ function messagesWithRunReplies(
 ): readonly PanelMessage[] {
   const assistantRuns = new Set(
     messages.flatMap((message) =>
-      message.role === 'assistant' &&
+      message.role === "assistant" &&
       message.runId !== undefined &&
-      (message.status !== 'interrupted' || message.text || message.attachmentIds.length)
+      (message.status !== "interrupted" ||
+        message.text ||
+        message.attachmentIds.length)
         ? [taskRunKey(message.taskId, message.runId)]
         : [],
     ),
@@ -228,15 +258,21 @@ function messagesWithRunReplies(
   const taskPosition = new Map(tasks.map((task, index) => [task.id, index]));
   const runPosition = new Map(
     tasks.flatMap((task) =>
-      task.runs.map((run) => [taskRunKey(task.id, run.id), run.attempt] as const),
+      task.runs.map(
+        (run) => [taskRunKey(task.id, run.id), run.attempt] as const,
+      ),
     ),
   );
   const derived = tasks.flatMap((task) =>
     task.runs.flatMap((run): PanelMessage[] => {
-      const running = run.status === 'queued' || run.status === 'planning';
-      const waiting = run.status === 'paused' || run.status === 'waiting_for_auth';
+      const running = run.status === "queued" || run.status === "planning";
+      const waiting =
+        run.status === "paused" || run.status === "waiting_for_auth";
       if (
-        (!running && !waiting && run.status !== 'failed' && run.status !== 'cancelled') ||
+        (!running &&
+          !waiting &&
+          run.status !== "failed" &&
+          run.status !== "cancelled") ||
         assistantRuns.has(taskRunKey(task.id, run.id))
       ) {
         return [];
@@ -247,15 +283,15 @@ function messagesWithRunReplies(
           id: `run-reply:${run.id}`,
           taskId: task.id,
           runId: run.id,
-          role: 'assistant',
+          role: "assistant",
           status: running
-            ? 'streaming'
+            ? "streaming"
             : waiting
-              ? 'complete'
-              : run.status === 'failed'
-                ? 'error'
-                : 'interrupted',
-          text: '',
+              ? "complete"
+              : run.status === "failed"
+                ? "error"
+                : "interrupted",
+          text: "",
           attachmentIds: [],
           createdAt: at,
           updatedAt: at,
@@ -288,7 +324,7 @@ function conversationContentVersion(
   const latestMessage = messages.at(-1);
   const messageVersion =
     latestMessage === undefined
-      ? 'empty'
+      ? "empty"
       : [
           messages.length,
           latestMessage.id,
@@ -297,23 +333,23 @@ function conversationContentVersion(
           latestMessage.phase,
           latestMessage.text.length,
           latestMessage.attachmentIds.length,
-        ].join(':');
+        ].join(":");
   const taskVersion = tasks
     .map((item) =>
       [
         item.id,
         item.sequence,
         item.status,
-        item.runs.map((run) => `${run.id}:${run.status}`).join(','),
+        item.runs.map((run) => `${run.id}:${run.status}`).join(","),
         item.detailLevel,
         item.toolResults.length,
         item.supplements.length,
-      ].join(':'),
+      ].join(":"),
     )
-    .join('|');
+    .join("|");
   const activeVersion =
     activeTask === null
-      ? 'none'
+      ? "none"
       : `${activeTask.id}:${String(activeTask.sequence)}:${activeTask.status}`;
   return `${messageVersion}#${taskVersion}#${activeVersion}`;
 }
@@ -325,15 +361,15 @@ function canHostTaskDetails(
   run: PanelTaskRun | null,
 ): boolean {
   return (
-    message.role === 'assistant' &&
+    message.role === "assistant" &&
     !(
-      message.status === 'interrupted' &&
+      message.status === "interrupted" &&
       message.text.length === 0 &&
       message.attachmentIds.length === 0 &&
-      task?.status !== 'cancelled' &&
-      run?.status !== 'cancelled' &&
-      task?.status !== 'failed' &&
-      run?.status !== 'failed'
+      task?.status !== "cancelled" &&
+      run?.status !== "cancelled" &&
+      task?.status !== "failed" &&
+      run?.status !== "failed"
     )
   );
 }

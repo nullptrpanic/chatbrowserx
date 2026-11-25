@@ -1,24 +1,28 @@
-import type { RuntimePort } from '../../platform/chrome/runtime-port';
-import type { CredentialSyncSelection } from '../../providers/provider';
+import type { RuntimePort } from "../../platform/chrome/runtime-port";
+import type { CredentialSyncSelection } from "../../providers/provider";
 import type {
   PanelEditableSettings,
   PanelMessageSourcePage,
   PanelSnapshot,
   PanelSettingsSnapshot,
   PanelTask,
-} from '../../shared/protocol/panel-types';
-import { PROTOCOL_VERSION, type ExtensionMessage } from '../../shared/protocol/message-types';
-import type { SavePanelSettingsInput } from '../../tasks/panel-service';
+} from "../../shared/protocol/panel-types";
+import {
+  PROTOCOL_VERSION,
+  type ExtensionMessage,
+} from "../../shared/protocol/message-types";
+import type { SavePanelSettingsInput } from "../../tasks/panel-service";
 import {
   credentialSyncStatusSchema,
   parsePanelEditableSettings,
   parsePanelSettings,
   parsePanelSnapshot,
   parsePanelTaskDetails,
-} from './panel-state';
+} from "./panel-state";
 
-export type PanelConnectionStatus = 'idle' | 'loading' | 'ready' | 'error';
-export type SandboxConsoleConnectionStatus = 'checking' | 'connected' | 'unavailable';
+export type PanelConnectionStatus = "idle" | "loading" | "ready" | "error";
+export type SandboxConsoleConnectionStatus =
+  "checking" | "connected" | "unavailable";
 
 export interface PanelClientState {
   readonly status: PanelConnectionStatus;
@@ -32,7 +36,10 @@ export interface PanelClientState {
 }
 
 export interface PanelEnvironment {
-  getActiveTab(): Promise<Pick<PanelSnapshot['tab'], 'id' | 'title' | 'url'> | null>;
+  getActiveTab(): Promise<Pick<
+    PanelSnapshot["tab"],
+    "id" | "title" | "url"
+  > | null>;
   openSourcePage?(source: PanelMessageSourcePage): Promise<void>;
   openSandboxConsole?(url: string): Promise<void>;
 }
@@ -50,11 +57,13 @@ function snapshotVersion(snapshot: PanelSnapshot | null): number {
 function mergeTaskDetails(summary: PanelTask, details: PanelTask): PanelTask {
   // A detail-only read can see completion before the matching final message is in the panel.
   const latest =
-    details.sequence > summary.sequence && details.status !== 'completed' ? details : summary;
+    details.sequence > summary.sequence && details.status !== "completed"
+      ? details
+      : summary;
   return {
     ...latest,
     liveSupplements: summary.liveSupplements,
-    detailLevel: details.sequence >= summary.sequence ? 'full' : 'summary',
+    detailLevel: details.sequence >= summary.sequence ? "full" : "summary",
     events: details.events,
     toolResults: details.toolResults,
     supplements: details.supplements,
@@ -63,10 +72,10 @@ function mergeTaskDetails(summary: PanelTask, details: PanelTask): PanelTask {
 
 function readStateVersion(value: unknown): number | null {
   if (
-    typeof value !== 'object' ||
+    typeof value !== "object" ||
     value === null ||
-    !('stateVersion' in value) ||
-    typeof value.stateVersion !== 'number' ||
+    !("stateVersion" in value) ||
+    typeof value.stateVersion !== "number" ||
     !Number.isSafeInteger(value.stateVersion) ||
     value.stateVersion < 0
   ) {
@@ -77,12 +86,12 @@ function readStateVersion(value: unknown): number | null {
 
 function readPushedStateVersion(value: unknown): number | null {
   if (
-    typeof value !== 'object' ||
+    typeof value !== "object" ||
     value === null ||
-    !('version' in value) ||
+    !("version" in value) ||
     value.version !== PROTOCOL_VERSION ||
-    !('type' in value) ||
-    value.type !== 'panel.stateChanged'
+    !("type" in value) ||
+    value.type !== "panel.stateChanged"
   ) {
     return null;
   }
@@ -91,10 +100,10 @@ function readPushedStateVersion(value: unknown): number | null {
 
 function readSandboxConsoleUrl(value: unknown): string | null {
   if (
-    typeof value !== 'object' ||
+    typeof value !== "object" ||
     value === null ||
-    !('url' in value) ||
-    typeof value.url !== 'string' ||
+    !("url" in value) ||
+    typeof value.url !== "string" ||
     value.url.length === 0 ||
     value.url.length > 2_048
   ) {
@@ -102,7 +111,7 @@ function readSandboxConsoleUrl(value: unknown): string | null {
   }
   try {
     const protocol = new URL(value.url).protocol;
-    return protocol === 'http:' || protocol === 'https:' ? value.url : null;
+    return protocol === "http:" || protocol === "https:" ? value.url : null;
   } catch {
     return null;
   }
@@ -125,8 +134,8 @@ export function createChromePanelEnvironment(): PanelEnvironment {
         ? null
         : {
             id: tab.id,
-            title: (tab.title ?? '').slice(0, 500),
-            url: (tab.url ?? '').slice(0, 4_096),
+            title: (tab.title ?? "").slice(0, 500),
+            url: (tab.url ?? "").slice(0, 4_096),
           };
     },
     async openSourcePage(source) {
@@ -144,13 +153,13 @@ export class PanelClient {
   readonly #pollIntervalMs: number;
   readonly #listeners = new Set<PanelListener>();
   #state: PanelClientState = {
-    status: 'idle',
+    status: "idle",
     snapshot: null,
     error: null,
     activeConversationId: undefined,
     conversationRevision: 0,
     sandboxConsoleUrl: null,
-    sandboxConsoleStatus: 'checking',
+    sandboxConsoleStatus: "checking",
     regionTranslationActive: false,
   };
   #tabId: number | null = null;
@@ -164,7 +173,10 @@ export class PanelClient {
   #requestedStateVersion = -1;
   #disposed = false;
   #featuresEnsuredKey: string | null = null;
-  readonly #detailedTasks = new Map<string, NonNullable<PanelSnapshot['task']>>();
+  readonly #detailedTasks = new Map<
+    string,
+    NonNullable<PanelSnapshot["task"]>
+  >();
   readonly #taskDetailLoads = new Map<string, Promise<void>>();
   readonly #taskDetailTargets = new Map<string, number>();
 
@@ -191,12 +203,13 @@ export class PanelClient {
   /** Connects to the active tab, requests recovery, loads state, and begins bounded polling. */
   async connect(): Promise<void> {
     if (this.#disposed) return;
-    this.#unsubscribeRuntime ??= this.#runtime.subscribe?.(this.#handleRuntimeNotification) ?? null;
-    this.#setState({ ...this.#state, status: 'loading', error: null });
+    this.#unsubscribeRuntime ??=
+      this.#runtime.subscribe?.(this.#handleRuntimeNotification) ?? null;
+    this.#setState({ ...this.#state, status: "loading", error: null });
     await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'system.ping',
+      type: "system.ping",
       payload: {},
     }).catch(() => undefined);
     await this.refresh();
@@ -211,7 +224,8 @@ export class PanelClient {
     try {
       const activeTab = await this.#environment.getActiveTab();
       if (this.#disposed || generation !== this.#generation) return;
-      if (activeTab === null) throw new Error('No active browser tab is available.');
+      if (activeTab === null)
+        throw new Error("No active browser tab is available.");
       if (this.#tabId !== activeTab.id) {
         this.#tabId = activeTab.id;
         this.#translationRevision++;
@@ -221,10 +235,12 @@ export class PanelClient {
       const data = await this.#send({
         version: PROTOCOL_VERSION,
         requestId: requestId(),
-        type: 'panel.getSnapshot',
+        type: "panel.getSnapshot",
         payload: {
           tabId: activeTab.id,
-          ...(typeof requestedId === 'string' ? { conversationId: requestedId } : {}),
+          ...(typeof requestedId === "string"
+            ? { conversationId: requestedId }
+            : {}),
         },
       });
       if (this.#disposed || generation !== this.#generation) return;
@@ -235,19 +251,20 @@ export class PanelClient {
           ...snapshot,
           conversation: null,
           messages: [],
-          attachments: [],
           tasks: [],
           task: null,
         };
       }
       const previousId = this.#selectedConversationId();
       const selectionChanged =
-        typeof previousId === 'string' && previousId !== snapshot.conversation?.id;
+        typeof previousId === "string" &&
+        previousId !== snapshot.conversation?.id;
       this.#setState({
-        status: 'ready',
+        status: "ready",
         snapshot,
         error: null,
-        conversationRevision: this.#state.conversationRevision + (selectionChanged ? 1 : 0),
+        conversationRevision:
+          this.#state.conversationRevision + (selectionChanged ? 1 : 0),
         sandboxConsoleUrl: this.#state.sandboxConsoleUrl,
         sandboxConsoleStatus: this.#state.sandboxConsoleStatus,
         regionTranslationActive: this.#state.regionTranslationActive,
@@ -259,18 +276,22 @@ export class PanelClient {
               : (snapshot.conversation?.id ?? undefined),
       });
       const featureKey = `${String(snapshot.tab.id)}:${snapshot.tab.origin}`;
-      if (snapshot.tab.hasPermission && this.#featuresEnsuredKey !== featureKey) {
+      if (
+        snapshot.tab.hasPermission &&
+        this.#featuresEnsuredKey !== featureKey
+      ) {
         this.#featuresEnsuredKey = featureKey;
         void this.#ensurePageFeatures(snapshot.tab.id).catch(() => {
-          if (this.#featuresEnsuredKey === featureKey) this.#featuresEnsuredKey = null;
+          if (this.#featuresEnsuredKey === featureKey)
+            this.#featuresEnsuredKey = null;
         });
       }
     } catch {
       if (this.#disposed || generation !== this.#generation) return;
       this.#setState({
         ...this.#state,
-        status: 'error',
-        error: 'PANEL_UNAVAILABLE',
+        status: "error",
+        error: "PANEL_UNAVAILABLE",
       });
     }
   }
@@ -281,24 +302,31 @@ export class PanelClient {
     this.#setState({
       ...this.#state,
       activeConversationId: conversationId,
-      conversationRevision: this.#state.conversationRevision + (selectionChanged ? 1 : 0),
+      conversationRevision:
+        this.#state.conversationRevision + (selectionChanged ? 1 : 0),
     });
     await this.refresh();
   }
 
   /** Loads and caches the complete persisted execution detail for one expanded task card. */
   loadTaskDetails(taskId: string): Promise<void> {
-    const visibleTask = this.#state.snapshot?.tasks.find((task) => task.id === taskId);
+    const visibleTask = this.#state.snapshot?.tasks.find(
+      (task) => task.id === taskId,
+    );
     if (visibleTask !== undefined) {
       this.#taskDetailTargets.set(
         taskId,
-        Math.max(this.#taskDetailTargets.get(taskId) ?? 0, visibleTask.sequence),
+        Math.max(
+          this.#taskDetailTargets.get(taskId) ?? 0,
+          visibleTask.sequence,
+        ),
       );
     }
     const existing = this.#taskDetailLoads.get(taskId);
     if (existing !== undefined) return existing;
     const loading = this.#loadTaskDetailsThroughTarget(taskId).finally(() => {
-      if (this.#taskDetailLoads.get(taskId) === loading) this.#taskDetailLoads.delete(taskId);
+      if (this.#taskDetailLoads.get(taskId) === loading)
+        this.#taskDetailLoads.delete(taskId);
       this.#taskDetailTargets.delete(taskId);
     });
     this.#taskDetailLoads.set(taskId, loading);
@@ -322,7 +350,6 @@ export class PanelClient {
               ...snapshot,
               conversation: null,
               messages: [],
-              attachments: [],
               tasks: [],
               task: null,
             },
@@ -338,16 +365,17 @@ export class PanelClient {
     const revision = this.#state.conversationRevision;
     const submissionConversationId = this.#selectedConversationId();
     const activeTab = await this.#environment.getActiveTab();
-    if (activeTab === null) throw new Error('No active browser tab is available.');
+    if (activeTab === null)
+      throw new Error("No active browser tab is available.");
     const tabId = activeTab.id;
     this.#tabId = tabId;
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'chat.submit',
+      type: "chat.submit",
       payload: {
         tabId,
-        ...(typeof submissionConversationId === 'string'
+        ...(typeof submissionConversationId === "string"
           ? { conversationId: submissionConversationId }
           : {}),
         text,
@@ -357,13 +385,13 @@ export class PanelClient {
     });
     if (
       revision === this.#state.conversationRevision &&
-      typeof data === 'object' &&
+      typeof data === "object" &&
       data !== null &&
-      'task' in data &&
-      typeof data.task === 'object' &&
+      "task" in data &&
+      typeof data.task === "object" &&
       data.task !== null &&
-      'conversationId' in data.task &&
-      typeof data.task.conversationId === 'string'
+      "conversationId" in data.task &&
+      typeof data.task.conversationId === "string"
     ) {
       this.#state = {
         ...this.#state,
@@ -374,13 +402,17 @@ export class PanelClient {
   }
 
   /** Queues text or images for the next safe Agent Loop boundary of the running task. */
-  async supplement(text: string, attachmentIds: readonly string[]): Promise<void> {
+  async supplement(
+    text: string,
+    attachmentIds: readonly string[],
+  ): Promise<void> {
     const taskId = this.#state.snapshot?.task?.id;
-    if (taskId === undefined) throw new Error('No active task is available for supplementation.');
+    if (taskId === undefined)
+      throw new Error("No active task is available for supplementation.");
     await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'chat.supplement',
+      type: "chat.supplement",
       payload: { taskId, text, attachmentIds },
     });
     await this.refresh();
@@ -389,15 +421,19 @@ export class PanelClient {
   /** Toggles only the currently visible page, without touching the chat draft or task state. */
   async toggleRegionTranslation(): Promise<void> {
     const tab = await this.#environment.getActiveTab();
-    if (!tab) throw new Error('TAB_NOT_VISIBLE');
+    if (!tab) throw new Error("TAB_NOT_VISIBLE");
     const revision = ++this.#translationRevision;
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'translation.toggle',
+      type: "translation.toggle",
       payload: { tabId: tab.id },
     });
-    if (!this.#disposed && revision === this.#translationRevision && tab.id === this.#tabId) {
+    if (
+      !this.#disposed &&
+      revision === this.#translationRevision &&
+      tab.id === this.#tabId
+    ) {
       this.#setState({
         ...this.#state,
         regionTranslationActive: this.#readTranslationActive(data),
@@ -406,18 +442,22 @@ export class PanelClient {
   }
 
   /** Captures a viewport or selected region and returns its new attachment identifier. */
-  async captureScreenshot(mode: 'viewport' | 'region'): Promise<string | null> {
+  async captureScreenshot(mode: "viewport" | "region"): Promise<string | null> {
     const activeTab = await this.#environment.getActiveTab();
-    if (activeTab === null) throw new Error('TAB_NOT_VISIBLE');
+    if (activeTab === null) throw new Error("TAB_NOT_VISIBLE");
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'screenshot.capture',
+      type: "screenshot.capture",
       payload: { tabId: activeTab.id, mode },
     });
     if (data === null) return null;
-    if (typeof data !== 'object' || !('id' in data) || typeof data.id !== 'string') {
-      throw new Error('Screenshot response is invalid.');
+    if (
+      typeof data !== "object" ||
+      !("id" in data) ||
+      typeof data.id !== "string"
+    ) {
+      throw new Error("Screenshot response is invalid.");
     }
     return data.id;
   }
@@ -430,10 +470,15 @@ export class PanelClient {
       const data = await this.#send({
         version: PROTOCOL_VERSION,
         requestId: requestId(),
-        type: 'image.preview.open',
+        type: "image.preview.open",
         payload: { tabId: activeTab.id, attachmentId },
       });
-      return typeof data === 'object' && data !== null && 'opened' in data && data.opened === true;
+      return (
+        typeof data === "object" &&
+        data !== null &&
+        "opened" in data &&
+        data.opened === true
+      );
     } catch {
       return false;
     }
@@ -448,7 +493,8 @@ export class PanelClient {
   /** Opens the current ephemeral Sandbox console link without persisting it in panel data. */
   async openSandboxConsole(): Promise<void> {
     const url = this.#state.sandboxConsoleUrl;
-    if (url === null || this.#environment.openSandboxConsole === undefined) return;
+    if (url === null || this.#environment.openSandboxConsole === undefined)
+      return;
     await this.#environment.openSandboxConsole(url);
   }
 
@@ -457,7 +503,7 @@ export class PanelClient {
     await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'page.features.ensure',
+      type: "page.features.ensure",
       payload: { tabId },
     });
   }
@@ -467,7 +513,7 @@ export class PanelClient {
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'settings.get',
+      type: "settings.get",
       payload: {},
     });
     return parsePanelEditableSettings(data);
@@ -477,18 +523,20 @@ export class PanelClient {
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'settings.syncProviderToken',
+      type: "settings.syncProviderToken",
       payload: selection,
     });
     return credentialSyncStatusSchema.parse(data);
   }
 
   /** Persists trusted settings fields and refreshes the sanitized settings projection. */
-  async saveSettings(input: SavePanelSettingsInput): Promise<PanelSettingsSnapshot> {
+  async saveSettings(
+    input: SavePanelSettingsInput,
+  ): Promise<PanelSettingsSnapshot> {
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'settings.save',
+      type: "settings.save",
       payload: input,
     });
     await this.refresh();
@@ -505,35 +553,37 @@ export class PanelClient {
   /** Deletes any history conversation while preserving a different active selection. */
   async deleteConversation(conversationId: string): Promise<void> {
     const revision = this.#state.conversationRevision;
-    const deletingCurrent = this.#state.snapshot?.conversation?.id === conversationId;
+    const deletingCurrent =
+      this.#state.snapshot?.conversation?.id === conversationId;
     await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'conversation.clear',
+      type: "conversation.clear",
       payload: { conversationId },
     });
-    if (deletingCurrent && revision === this.#state.conversationRevision) this.newConversation();
+    if (deletingCurrent && revision === this.#state.conversationRevision)
+      this.newConversation();
     await this.refresh();
   }
 
   /** Pauses the active task after aborting its in-memory runner. */
   pauseTask(): Promise<void> {
-    return this.#runTaskCommand('task.pause');
+    return this.#runTaskCommand("task.pause");
   }
 
   /** Resumes the active task from its durable model boundary. */
   resumeTask(): Promise<void> {
-    return this.#runTaskCommand('task.resume');
+    return this.#runTaskCommand("task.resume");
   }
 
   /** Retries the active failed task without appending a duplicate user message. */
   retryTask(): Promise<void> {
-    return this.#runTaskCommand('task.retry');
+    return this.#runTaskCommand("task.retry");
   }
 
   /** Cancels the active task without deleting its conversation history. */
   cancelTask(): Promise<void> {
-    return this.#runTaskCommand('task.cancel');
+    return this.#runTaskCommand("task.cancel");
   }
 
   /** Discards one cancelled task's continuation while retaining visible history and audit data. */
@@ -541,7 +591,7 @@ export class PanelClient {
     await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'task.clearContext',
+      type: "task.clearContext",
       payload: { taskId },
     });
     await this.refresh();
@@ -564,16 +614,16 @@ export class PanelClient {
   /** Coalesces pushed versions and refreshes only when they are newer than rendered state. */
   readonly #handleRuntimeNotification = (value: unknown): void => {
     if (
-      typeof value === 'object' &&
+      typeof value === "object" &&
       value !== null &&
-      'version' in value &&
+      "version" in value &&
       value.version === 1 &&
-      'type' in value &&
-      value.type === 'translation.cancel' &&
-      'payload' in value &&
-      typeof value.payload === 'object' &&
+      "type" in value &&
+      value.type === "translation.cancel" &&
+      "payload" in value &&
+      typeof value.payload === "object" &&
       value.payload !== null &&
-      'close' in value.payload &&
+      "close" in value.payload &&
       value.payload.close === true
     ) {
       // Treat the event as an invalidation only; never trust its payload as UI state.
@@ -596,7 +646,10 @@ export class PanelClient {
 
   #readTranslationActive(value: unknown): boolean {
     return (
-      typeof value === 'object' && value !== null && 'active' in value && value.active === true
+      typeof value === "object" &&
+      value !== null &&
+      "active" in value &&
+      value.active === true
     );
   }
 
@@ -612,18 +665,20 @@ export class PanelClient {
           : await this.#send({
               version: PROTOCOL_VERSION,
               requestId: requestId(),
-              type: 'translation.getState',
+              type: "translation.getState",
               payload: { tabId: tab.id },
             }).catch(() => null);
       if (this.#disposed || revision !== this.#translationRevision) return;
-      const active = tab?.id === this.#tabId && this.#readTranslationActive(data);
+      const active =
+        tab?.id === this.#tabId && this.#readTranslationActive(data);
       if (active !== this.#state.regionTranslationActive)
         this.#setState({ ...this.#state, regionTranslationActive: active });
     })()
       .catch(() => undefined)
       .finally(() => {
         this.#translationRefresh = null;
-        if (revision !== this.#translationRevision) this.#queueTranslationRefresh();
+        if (revision !== this.#translationRevision)
+          this.#queueTranslationRefresh();
       });
   }
 
@@ -635,7 +690,8 @@ export class PanelClient {
       .then(() => this.refresh())
       .finally(() => {
         this.#notificationRefresh = null;
-        if (this.#requestedStateVersion > refreshTarget) this.#queueNotificationRefresh();
+        if (this.#requestedStateVersion > refreshTarget)
+          this.#queueNotificationRefresh();
       });
   }
 
@@ -643,7 +699,8 @@ export class PanelClient {
   #queueSandboxConsoleRefresh(): void {
     if (this.#sandboxConsoleRefresh !== null || this.#disposed) return;
     const refresh = this.#refreshSandboxConsole().finally(() => {
-      if (this.#sandboxConsoleRefresh === refresh) this.#sandboxConsoleRefresh = null;
+      if (this.#sandboxConsoleRefresh === refresh)
+        this.#sandboxConsoleRefresh = null;
     });
     this.#sandboxConsoleRefresh = refresh;
   }
@@ -653,12 +710,12 @@ export class PanelClient {
     const url = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'sandbox.getConsole',
+      type: "sandbox.getConsole",
       payload: {},
     })
       .then((data) => readSandboxConsoleUrl(data))
       .catch(() => null);
-    const sandboxConsoleStatus = url === null ? 'unavailable' : 'connected';
+    const sandboxConsoleStatus = url === null ? "unavailable" : "connected";
     if (
       this.#disposed ||
       (url === this.#state.sandboxConsoleUrl &&
@@ -676,10 +733,13 @@ export class PanelClient {
   /** Repeats a local detail read when an in-flight response predates a newer requested boundary. */
   async #loadTaskDetailsThroughTarget(taskId: string): Promise<void> {
     while (!this.#disposed) {
-      const visibleTask = this.#state.snapshot?.tasks.find((task) => task.id === taskId);
+      const visibleTask = this.#state.snapshot?.tasks.find(
+        (task) => task.id === taskId,
+      );
       if (visibleTask === undefined) return;
       await this.#loadTaskDetails(taskId);
-      const requestedSequence = this.#taskDetailTargets.get(taskId) ?? visibleTask.sequence;
+      const requestedSequence =
+        this.#taskDetailTargets.get(taskId) ?? visibleTask.sequence;
       const loadedSequence = this.#detailedTasks.get(taskId)?.sequence ?? -1;
       if (loadedSequence >= requestedSequence) return;
     }
@@ -690,19 +750,26 @@ export class PanelClient {
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'panel.getTaskDetails',
+      type: "panel.getTaskDetails",
       payload: { taskId },
     });
     const detailedTask = parsePanelTaskDetails(data);
-    if (detailedTask.id !== taskId) throw new Error('Panel task detail identifier is invalid.');
+    if (detailedTask.id !== taskId)
+      throw new Error("Panel task detail identifier is invalid.");
     const snapshot = this.#state.snapshot;
     const current = snapshot?.tasks.find((task) => task.id === taskId);
-    if (snapshot === null || current === undefined || detailedTask.sequence < current.sequence) {
+    if (
+      snapshot === null ||
+      current === undefined ||
+      detailedTask.sequence < current.sequence
+    ) {
       return;
     }
     this.#detailedTasks.set(taskId, detailedTask);
     const taskWithDetails = mergeTaskDetails(current, detailedTask);
-    const tasks = snapshot.tasks.map((task) => (task.id === taskId ? taskWithDetails : task));
+    const tasks = snapshot.tasks.map((task) =>
+      task.id === taskId ? taskWithDetails : task,
+    );
     this.#setState({
       ...this.#state,
       snapshot: {
@@ -722,8 +789,9 @@ export class PanelClient {
     const tasks = snapshot.tasks.map((task) => {
       const detailed = this.#detailedTasks.get(task.id);
       if (detailed === undefined) return task;
-      if (task.detailLevel === 'full') {
-        if (detailed.sequence > task.sequence) return mergeTaskDetails(task, detailed);
+      if (task.detailLevel === "full") {
+        if (detailed.sequence > task.sequence)
+          return mergeTaskDetails(task, detailed);
         this.#detailedTasks.set(task.id, task);
         return task;
       }
@@ -738,7 +806,7 @@ export class PanelClient {
 
   /** Sends one task command for the current snapshot and reloads its resulting boundary. */
   async #runTaskCommand(
-    type: 'task.pause' | 'task.resume' | 'task.retry' | 'task.cancel',
+    type: "task.pause" | "task.resume" | "task.retry" | "task.cancel",
   ): Promise<void> {
     const taskId = this.#state.snapshot?.task?.id;
     if (taskId === undefined) return;
@@ -754,7 +822,9 @@ export class PanelClient {
 
   #selectedConversationId(): string | null | undefined {
     const selected = this.#state.activeConversationId;
-    return selected === undefined ? this.#state.snapshot?.conversation?.id : selected;
+    return selected === undefined
+      ? this.#state.snapshot?.conversation?.id
+      : selected;
   }
 
   /** Sends one runtime message and returns only a successful response data field. */
@@ -786,12 +856,14 @@ export class PanelClient {
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
-      type: 'panel.getStateVersion',
+      type: "panel.getStateVersion",
       payload: {},
     });
     const stateVersion = readStateVersion(data);
-    if (stateVersion === null) throw new Error('Panel state version is invalid.');
-    if (stateVersion > snapshotVersion(this.#state.snapshot)) await this.refresh();
+    if (stateVersion === null)
+      throw new Error("Panel state version is invalid.");
+    if (stateVersion > snapshotVersion(this.#state.snapshot))
+      await this.refresh();
   }
 
   /** Schedules the next cheap recovery probe after the current event loop remains idle. */

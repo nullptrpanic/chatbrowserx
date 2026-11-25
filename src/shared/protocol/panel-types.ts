@@ -1,9 +1,18 @@
-import type { ReasoningEffort } from '../reasoning-effort';
-import type { CredentialSyncStatus, ProviderModel } from '../../providers/provider';
-import type { ProviderDescriptor } from '../../providers/registry';
+import type { ReasoningEffort } from "../reasoning-effort";
+import type {
+  CredentialSyncStatus,
+  ProviderModel,
+} from "../../providers/provider";
+import type { ProviderDescriptor } from "../../providers/registry";
 
 export type PanelTaskStatus =
-  'queued' | 'planning' | 'waiting_for_auth' | 'paused' | 'completed' | 'failed' | 'cancelled';
+  | "queued"
+  | "planning"
+  | "waiting_for_auth"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled";
 
 export interface PanelTabContext {
   readonly id: number;
@@ -42,9 +51,9 @@ export interface PanelMessage {
   readonly taskId: string;
   /** Owning execution attempt, projected from the permanent message event. */
   readonly runId?: string | undefined;
-  readonly role: 'user' | 'assistant' | 'system';
-  readonly status: 'complete' | 'streaming' | 'interrupted' | 'error';
-  readonly phase?: 'final_answer' | undefined;
+  readonly role: "user" | "assistant" | "system";
+  readonly status: "complete" | "streaming" | "interrupted" | "error";
+  readonly phase?: "final_answer" | undefined;
   readonly text: string;
   readonly attachmentIds: readonly string[];
   readonly sourcePage?: PanelMessageSourcePage | undefined;
@@ -53,21 +62,14 @@ export interface PanelMessage {
   readonly replySegment?:
     | {
         readonly id: string;
-        readonly supplements: readonly Pick<PanelTaskSupplement, 'id' | 'text' | 'attachmentIds'>[];
+        readonly supplements: readonly Pick<
+          PanelTaskSupplement,
+          "id" | "text" | "attachmentIds"
+        >[];
       }
     | undefined;
   readonly createdAt: number;
   readonly updatedAt: number;
-}
-
-export interface PanelAttachment {
-  readonly id: string;
-  readonly mimeType: string;
-  readonly byteSize: number;
-  readonly width: number | null;
-  readonly height: number | null;
-  readonly source: string;
-  readonly fileName: string | null;
 }
 
 export interface PanelTaskEvent {
@@ -77,7 +79,8 @@ export interface PanelTaskEvent {
   readonly at: number;
   readonly supplementIds?: readonly string[] | undefined;
   readonly callId?: string | undefined;
-  readonly commentary?: { readonly text: string; readonly callId?: string | undefined } | undefined;
+  readonly commentary?:
+    { readonly text: string; readonly callId?: string | undefined } | undefined;
 }
 
 export interface PanelToolResult {
@@ -97,7 +100,7 @@ export interface PanelTaskSupplement {
   readonly attachmentIds: readonly string[];
   readonly createdAt: number;
   /** Whether input is queued, consumed here, or forwarded to its own task. */
-  readonly applicationState: 'applied' | 'pending' | 'forwarded';
+  readonly applicationState: "applied" | "pending" | "forwarded";
   /** One-based position among every user-visible execution-detail item. */
   readonly detailIndex: number;
 }
@@ -125,23 +128,22 @@ export interface PanelTask {
   readonly reasoningSummary?: string;
   /** Supplements waiting for the reply that follows them, available with collapsed details. */
   readonly liveSupplements?:
-    readonly Pick<PanelTaskSupplement, 'id' | 'text' | 'attachmentIds'>[] | undefined;
-  readonly contextCompaction?: 'started' | 'completed' | 'failed' | undefined;
+    | readonly Pick<PanelTaskSupplement, "id" | "text" | "attachmentIds">[]
+    | undefined;
+  readonly contextCompaction?: "started" | "completed" | "failed" | undefined;
   readonly id: string;
   /** Latest execution attempt; used to attach live state to only that attempt's answer. */
   readonly latestRunId: string | null;
   /** Attempts stay available for recovery; answerId groups them by user question. */
   readonly runs: readonly PanelTaskRun[];
   /** Summary projections are lightweight; full projections are loaded only after expansion. */
-  readonly detailLevel: 'summary' | 'full';
+  readonly detailLevel: "summary" | "full";
   readonly status: PanelTaskStatus;
   readonly goal: string;
   readonly tabId: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly sequence: number;
-  /** Total completed tool calls in permanent task history. */
-  readonly completedToolCallCount: number;
   /** Total tool results and user supplements shown by the execution-detail timeline. */
   readonly detailItemCount: number;
   /** True after the cancelled task continuation was explicitly discarded. */
@@ -155,17 +157,15 @@ export interface PanelTask {
 export interface PanelSettingsSnapshot {
   readonly providerId?: string;
   readonly providers?: readonly ProviderDescriptor[];
-  readonly credentialSource?: 'manual' | 'sandbox';
+  readonly credentialSource?: "manual" | "sandbox";
   readonly credentialSyncStatus?: CredentialSyncStatus | undefined;
   readonly authPath?: string;
   readonly model: string;
   readonly reasoningEffort: ReasoningEffort;
   readonly systemPrompt: string;
-  readonly language: 'system' | 'zh-CN' | 'en' | 'ja';
-  readonly historyMessageLimit: number;
+  readonly language: "system" | "zh-CN" | "en" | "ja";
   readonly sandboxServer?: string;
   readonly hasAccessToken: boolean;
-  readonly hasTavilyKey: boolean;
   readonly hasSandboxToken?: boolean;
 }
 
@@ -174,7 +174,7 @@ export interface PanelEditableSettings {
   readonly providerId?: string;
   readonly providers?: readonly ProviderDescriptor[];
   readonly hasAccessToken?: boolean | undefined;
-  readonly credentialSource?: 'manual' | 'sandbox';
+  readonly credentialSource?: "manual" | "sandbox";
   readonly credentialSyncStatus?: CredentialSyncStatus | undefined;
   readonly authPath?: string;
   readonly models?: readonly ProviderModel[];
@@ -182,11 +182,9 @@ export interface PanelEditableSettings {
   readonly model: string;
   readonly reasoningEffort: ReasoningEffort;
   readonly systemPrompt: string;
-  readonly language: 'system' | 'zh-CN' | 'en' | 'ja';
-  readonly historyMessageLimit: number;
+  readonly language: "system" | "zh-CN" | "en" | "ja";
   readonly sandboxServer?: string;
   readonly accessToken: string;
-  readonly tavilyKey: string;
   readonly sandboxToken?: string;
 }
 
@@ -197,7 +195,6 @@ export interface PanelSnapshot {
   readonly conversation: PanelConversationSummary | null;
   readonly conversations: readonly PanelConversationSummary[];
   readonly messages: readonly PanelMessage[];
-  readonly attachments: readonly PanelAttachment[];
   readonly tasks: readonly PanelTask[];
   readonly task: PanelTask | null;
   readonly settings: PanelSettingsSnapshot;

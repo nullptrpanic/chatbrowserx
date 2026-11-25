@@ -421,11 +421,6 @@ fn load(path: &Path) -> Result<State> {
                 state.events.push_back(event);
                 trim_front(&mut state.events, MAX_EVENTS_IN_MEMORY);
             }
-            PersistedRecord::EventsCleared { execution_id } => {
-                state
-                    .events
-                    .retain(|event| event.execution_id != execution_id);
-            }
             PersistedRecord::ExecutionsCleared => state.hide_executions(),
         }
     }

@@ -1,18 +1,18 @@
-import { randomUUID } from 'node:crypto';
-import type { Page } from '@playwright/test';
-import type { ExtensionSession } from './extension-session';
-import { jsonRecord } from './json-contract';
-import { seedHistoryFixture } from './history-fixture';
+import { randomUUID } from "node:crypto";
+import type { Page } from "@playwright/test";
+import type { ExtensionSession } from "./extension-session";
+import { jsonRecord } from "./json-contract";
+import { seedHistoryFixture } from "./history-fixture";
 import {
   configuredEnvironmentFailureMessage,
   evaluateConfiguredLiveEnvironment,
   targetEnvironmentFailureMessage,
   waitForTargetEnvironment,
   type LiveEnvironmentVerification,
-} from './live-environment';
-import { deriveLiveExecutionMetrics } from './live-metrics';
-import { evaluateLiveRun, sanitizeToolPayload } from './live-policy';
-import { ResponsesTraceCollector } from './provider-trace';
+} from "./live-environment";
+import { deriveLiveExecutionMetrics } from "./live-metrics";
+import { evaluateLiveRun, sanitizeToolPayload } from "./live-policy";
+import { ResponsesTraceCollector } from "./provider-trace";
 import type {
   LiveModelMetrics,
   LiveInitialHistory,
@@ -22,17 +22,20 @@ import type {
   LiveRunReport,
   LiveScenario,
   LiveToolResult,
-} from './live-types';
-import type { ExtensionMessage, ExtensionResponse } from '../../src/shared/protocol/message-types';
+} from "./live-types";
+import type {
+  ExtensionMessage,
+  ExtensionResponse,
+} from "../../src/shared/protocol/message-types";
 
 const RUN_STOP_STATUSES = new Set([
-  'completed',
-  'failed',
-  'cancelled',
-  'paused',
-  'waiting_for_auth',
+  "completed",
+  "failed",
+  "cancelled",
+  "paused",
+  "waiting_for_auth",
 ]);
-const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+const FINISHED_TASK_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const POLL_INTERVAL_MS = 500;
 const CLEANUP_REQUEST_TIMEOUT_MS = 10_000;
 const FINAL_SNAPSHOT_ATTEMPTS = 3;
@@ -44,7 +47,7 @@ const MAX_REPORTED_ERROR_CHARACTERS = 2_000;
 class LiveRequestTimeoutError extends Error {
   constructor(label: string, timeoutMs: number) {
     super(`${label} did not complete within ${String(timeoutMs)} ms.`);
-    this.name = 'LiveRequestTimeoutError';
+    this.name = "LiveRequestTimeoutError";
   }
 }
 
@@ -77,7 +80,11 @@ export interface LiveTarget {
 
 export interface LiveRuntime {
   openTarget(scenario: LiveScenario): Promise<LiveTarget>;
-  seedHistory?(history: LiveInitialHistory, runId: string, tabId: number): Promise<string>;
+  seedHistory?(
+    history: LiveInitialHistory,
+    runId: string,
+    tabId: number,
+  ): Promise<string>;
   verifyEnvironment?(
     scenario: LiveScenario,
     target: LiveTarget,
@@ -85,7 +92,9 @@ export interface LiveRuntime {
   send(message: ExtensionMessage): Promise<unknown>;
   startProviderTrace?(activeUserText: string): void | Promise<void>;
   finishProviderTrace?(): Promise<LiveProviderTrace>;
-  readPageState?(requirement: LivePageStateRequirement): Promise<LivePageStateReadback>;
+  readPageState?(
+    requirement: LivePageStateRequirement,
+  ): Promise<LivePageStateReadback>;
 }
 
 export interface LiveRunDependencies {
@@ -140,26 +149,30 @@ interface RuntimeTaskSnapshot {
   readonly toolResults: readonly RuntimeToolResult[];
 }
 
-const EVIDENCE_MISMATCH_CODE = 'E2E_EVIDENCE_MISMATCH';
+const EVIDENCE_MISMATCH_CODE = "E2E_EVIDENCE_MISMATCH";
 
 class LiveEvidenceMismatchError extends Error {
   constructor(message: string) {
-    super(EVIDENCE_MISMATCH_CODE + ': ' + message);
-    this.name = 'LiveEvidenceMismatchError';
+    super(EVIDENCE_MISMATCH_CODE + ": " + message);
+    this.name = "LiveEvidenceMismatchError";
   }
 }
 
 function requiredString(value: unknown, field: string): string {
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new LiveEvidenceMismatchError('Extension response has no valid ' + field + '.');
+  if (typeof value !== "string" || value.length === 0) {
+    throw new LiveEvidenceMismatchError(
+      "Extension response has no valid " + field + ".",
+    );
   }
   return value;
 }
 
 function optionalMetric(value: unknown, field: string): number | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new LiveEvidenceMismatchError(field + ' must be a finite non-negative number.');
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new LiveEvidenceMismatchError(
+      field + " must be a finite non-negative number.",
+    );
   }
   return value;
 }
@@ -167,7 +180,7 @@ function optionalMetric(value: unknown, field: string): number | undefined {
 function requiredMetric(value: unknown, field: string): number {
   const parsed = optionalMetric(value, field);
   if (parsed === undefined) {
-    throw new LiveEvidenceMismatchError(field + ' is missing.');
+    throw new LiveEvidenceMismatchError(field + " is missing.");
   }
   return parsed;
 }
@@ -177,25 +190,25 @@ function optionalMetricField(
   name: string,
   field: string,
 ): Readonly<Record<string, number>> {
-  const value = optionalMetric(input[name], field + '.' + name);
+  const value = optionalMetric(input[name], field + "." + name);
   return value === undefined ? {} : { [name]: value };
 }
 
 function readModelTurnMetrics(value: unknown, field: string): RuntimeModelTurn {
   const metrics = jsonRecord(value);
   if (metrics === null) {
-    throw new LiveEvidenceMismatchError(field + ' is missing.');
+    throw new LiveEvidenceMismatchError(field + " is missing.");
   }
   return {
-    elapsedMs: requiredMetric(metrics.elapsedMs, field + '.elapsedMs'),
-    ...optionalMetricField(metrics, 'firstEventMs', field),
-    ...optionalMetricField(metrics, 'firstTextMs', field),
-    ...optionalMetricField(metrics, 'inputTokens', field),
-    ...optionalMetricField(metrics, 'outputTokens', field),
-    ...optionalMetricField(metrics, 'totalTokens', field),
-    ...optionalMetricField(metrics, 'cachedInputTokens', field),
-    ...optionalMetricField(metrics, 'cacheWriteInputTokens', field),
-    ...optionalMetricField(metrics, 'reasoningOutputTokens', field),
+    elapsedMs: requiredMetric(metrics.elapsedMs, field + ".elapsedMs"),
+    ...optionalMetricField(metrics, "firstEventMs", field),
+    ...optionalMetricField(metrics, "firstTextMs", field),
+    ...optionalMetricField(metrics, "inputTokens", field),
+    ...optionalMetricField(metrics, "outputTokens", field),
+    ...optionalMetricField(metrics, "totalTokens", field),
+    ...optionalMetricField(metrics, "cachedInputTokens", field),
+    ...optionalMetricField(metrics, "cacheWriteInputTokens", field),
+    ...optionalMetricField(metrics, "reasoningOutputTokens", field),
   };
 }
 
@@ -203,81 +216,113 @@ function readTaskEvent(value: unknown, index: number): RuntimeTaskEvent {
   const event = jsonRecord(value);
   if (event === null) {
     throw new LiveEvidenceMismatchError(
-      'TaskSnapshot.events[' + String(index) + '] is not an object.',
+      "TaskSnapshot.events[" + String(index) + "] is not an object.",
     );
   }
-  const field = 'TaskSnapshot.events[' + String(index) + ']';
-  const type = requiredString(event.type, field + '.type');
-  if (type === 'model.turn') {
+  const field = "TaskSnapshot.events[" + String(index) + "]";
+  const type = requiredString(event.type, field + ".type");
+  if (type === "model.turn") {
     return {
       type,
-      metrics: readModelTurnMetrics(event.metrics, field + '.metrics'),
+      metrics: readModelTurnMetrics(event.metrics, field + ".metrics"),
     };
   }
-  if (type === 'tool.call') {
+  if (type === "tool.call") {
     return {
       type,
-      callId: requiredString(event.callId, field + '.callId'),
-      name: requiredString(event.name, field + '.name'),
-      argumentsJson: requiredString(event.argumentsJson, field + '.argumentsJson'),
+      callId: requiredString(event.callId, field + ".callId"),
+      name: requiredString(event.name, field + ".name"),
+      argumentsJson: requiredString(
+        event.argumentsJson,
+        field + ".argumentsJson",
+      ),
     };
   }
-  if (type === 'tool.result') {
+  if (type === "tool.result") {
     return {
       type,
-      callId: requiredString(event.callId, field + '.callId'),
+      callId: requiredString(event.callId, field + ".callId"),
     };
   }
   return {
     type: type.slice(0, 128),
-    ...(typeof event.reason === 'string' ? { reason: event.reason.slice(0, 256) } : {}),
+    ...(typeof event.reason === "string"
+      ? { reason: event.reason.slice(0, 256) }
+      : {}),
   };
 }
 
-function readLegacyToolResult(value: unknown, index: number): RuntimeToolResult {
+function readLegacyToolResult(
+  value: unknown,
+  index: number,
+): RuntimeToolResult {
   const result = jsonRecord(value);
-  const field = 'TaskSnapshot.checkpoint.completedToolResults[' + String(index) + ']';
-  if (result === null) throw new LiveEvidenceMismatchError(field + ' is not an object.');
+  const field =
+    "TaskSnapshot.checkpoint.completedToolResults[" + String(index) + "]";
+  if (result === null)
+    throw new LiveEvidenceMismatchError(field + " is not an object.");
   const attachmentIds = result.attachmentIds ?? [];
-  if (!Array.isArray(attachmentIds) || attachmentIds.some((id) => typeof id !== 'string')) {
-    throw new LiveEvidenceMismatchError(field + '.attachmentIds is invalid.');
+  if (
+    !Array.isArray(attachmentIds) ||
+    attachmentIds.some((id) => typeof id !== "string")
+  ) {
+    throw new LiveEvidenceMismatchError(field + ".attachmentIds is invalid.");
   }
-  if (result.modelOutput !== undefined && typeof result.modelOutput !== 'string') {
-    throw new LiveEvidenceMismatchError(field + '.modelOutput is invalid.');
+  if (
+    result.modelOutput !== undefined &&
+    typeof result.modelOutput !== "string"
+  ) {
+    throw new LiveEvidenceMismatchError(field + ".modelOutput is invalid.");
   }
   return {
-    callId: requiredString(result.callId, field + '.callId'),
-    toolName: requiredString(result.toolName, field + '.toolName'),
-    argumentsJson: requiredString(result.argumentsJson, field + '.argumentsJson'),
-    output: requiredString(result.output, field + '.output'),
+    callId: requiredString(result.callId, field + ".callId"),
+    toolName: requiredString(result.toolName, field + ".toolName"),
+    argumentsJson: requiredString(
+      result.argumentsJson,
+      field + ".argumentsJson",
+    ),
+    output: requiredString(result.output, field + ".output"),
     ...(result.providerHosted === true ? { providerHosted: true } : {}),
-    ...(typeof result.modelOutput === 'string' ? { modelOutput: result.modelOutput } : {}),
+    ...(typeof result.modelOutput === "string"
+      ? { modelOutput: result.modelOutput }
+      : {}),
     attachmentIds,
   };
 }
 
-function readRuntimeToolResult(value: unknown, index: number): RuntimeToolResult {
+function readRuntimeToolResult(
+  value: unknown,
+  index: number,
+): RuntimeToolResult {
   const result = jsonRecord(value);
-  const field = 'TaskSnapshot.toolResults[' + String(index) + ']';
+  const field = "TaskSnapshot.toolResults[" + String(index) + "]";
   if (result === null) {
-    throw new LiveEvidenceMismatchError(field + ' is not an object.');
+    throw new LiveEvidenceMismatchError(field + " is not an object.");
   }
   if (
     !Array.isArray(result.attachmentIds) ||
-    result.attachmentIds.some((id) => typeof id !== 'string')
+    result.attachmentIds.some((id) => typeof id !== "string")
   ) {
-    throw new LiveEvidenceMismatchError(field + '.attachmentIds is invalid.');
+    throw new LiveEvidenceMismatchError(field + ".attachmentIds is invalid.");
   }
-  if (result.modelOutput !== undefined && typeof result.modelOutput !== 'string') {
-    throw new LiveEvidenceMismatchError(field + '.modelOutput is invalid.');
+  if (
+    result.modelOutput !== undefined &&
+    typeof result.modelOutput !== "string"
+  ) {
+    throw new LiveEvidenceMismatchError(field + ".modelOutput is invalid.");
   }
   return {
-    callId: requiredString(result.callId, field + '.callId'),
-    toolName: requiredString(result.toolName, field + '.toolName'),
+    callId: requiredString(result.callId, field + ".callId"),
+    toolName: requiredString(result.toolName, field + ".toolName"),
     ...(result.providerHosted === true ? { providerHosted: true } : {}),
-    argumentsJson: requiredString(result.argumentsJson, field + '.argumentsJson'),
-    output: requiredString(result.output, field + '.output'),
-    ...(typeof result.modelOutput === 'string' ? { modelOutput: result.modelOutput } : {}),
+    argumentsJson: requiredString(
+      result.argumentsJson,
+      field + ".argumentsJson",
+    ),
+    output: requiredString(result.output, field + ".output"),
+    ...(typeof result.modelOutput === "string"
+      ? { modelOutput: result.modelOutput }
+      : {}),
     attachmentIds: result.attachmentIds,
   };
 }
@@ -286,19 +331,22 @@ function readTaskSnapshot(value: unknown): RuntimeTaskSnapshot {
   const container = jsonRecord(value);
   const task = jsonRecord(container?.task);
   if (container === null || task === null) {
-    throw new LiveEvidenceMismatchError('Extension response has no valid task snapshot.');
+    throw new LiveEvidenceMismatchError(
+      "Extension response has no valid task snapshot.",
+    );
   }
   if (!Array.isArray(container.events)) {
-    throw new LiveEvidenceMismatchError('TaskSnapshot.events is missing.');
+    throw new LiveEvidenceMismatchError("TaskSnapshot.events is missing.");
   }
   const checkpoint = jsonRecord(container.checkpoint);
   const hasCurrentToolResults = Array.isArray(container.toolResults);
   const hasLegacyToolResults = Array.isArray(checkpoint?.completedToolResults);
   if (!hasCurrentToolResults && !hasLegacyToolResults) {
-    throw new LiveEvidenceMismatchError('TaskSnapshot.toolResults is missing.');
+    throw new LiveEvidenceMismatchError("TaskSnapshot.toolResults is missing.");
   }
   const run = jsonRecord(container.run);
-  const rawLastError = task.lastError === undefined ? run?.error : task.lastError;
+  const rawLastError =
+    task.lastError === undefined ? run?.error : task.lastError;
   const lastError = rawLastError === null ? null : jsonRecord(rawLastError);
   const events = container.events.flatMap((value, index) => {
     const event = readTaskEvent(value, index);
@@ -308,37 +356,43 @@ function readTaskSnapshot(value: unknown): RuntimeTaskSnapshot {
       : [
           event,
           {
-            type: 'model.turn',
+            type: "model.turn",
             metrics: readModelTurnMetrics(
               legacyModelTurn,
-              'TaskSnapshot.events[' + String(index) + '].modelTurn',
+              "TaskSnapshot.events[" + String(index) + "].modelTurn",
             ),
           },
         ];
   });
   const toolResults = hasCurrentToolResults
     ? (container.toolResults as readonly unknown[]).map(readRuntimeToolResult)
-    : (checkpoint?.completedToolResults as readonly unknown[]).map(readLegacyToolResult);
+    : (checkpoint?.completedToolResults as readonly unknown[]).map(
+        readLegacyToolResult,
+      );
   const evidenceEvents = hasCurrentToolResults
     ? events
     : [
         ...events,
         ...toolResults.flatMap((result) => [
           {
-            type: 'tool.call',
+            type: "tool.call",
             callId: result.callId,
             name: result.toolName,
             argumentsJson: result.argumentsJson,
           },
-          { type: 'tool.result', callId: result.callId },
+          { type: "tool.result", callId: result.callId },
         ]),
       ];
   return {
     task: {
-      id: requiredString(task.id, 'task ID'),
-      conversationId: requiredString(task.conversationId, 'conversation ID'),
-      status: requiredString(task.status, 'task status'),
-      ...(rawLastError === null ? { lastError: null } : lastError === null ? {} : { lastError }),
+      id: requiredString(task.id, "task ID"),
+      conversationId: requiredString(task.conversationId, "conversation ID"),
+      status: requiredString(task.status, "task status"),
+      ...(rawLastError === null
+        ? { lastError: null }
+        : lastError === null
+          ? {}
+          : { lastError }),
     },
     events: evidenceEvents,
     toolResults,
@@ -347,7 +401,8 @@ function readTaskSnapshot(value: unknown): RuntimeTaskSnapshot {
 
 function readPreflightSnapshot(value: unknown): readonly string[] {
   const snapshot = jsonRecord(value);
-  if (snapshot === null) throw new Error('The live preflight snapshot is invalid.');
+  if (snapshot === null)
+    throw new Error("The live preflight snapshot is invalid.");
   const tasks = snapshot?.tasks;
   if (!Array.isArray(tasks)) return [];
   return [
@@ -355,9 +410,9 @@ function readPreflightSnapshot(value: unknown): readonly string[] {
       tasks.flatMap((candidate) => {
         const task = jsonRecord(candidate);
         return task !== null &&
-          typeof task.id === 'string' &&
+          typeof task.id === "string" &&
           task.id.length > 0 &&
-          typeof task.status === 'string' &&
+          typeof task.status === "string" &&
           !FINISHED_TASK_STATUSES.has(task.status)
           ? [task.id]
           : [];
@@ -366,7 +421,9 @@ function readPreflightSnapshot(value: unknown): readonly string[] {
   ];
 }
 
-function readToolResults(results: readonly RuntimeToolResult[]): LiveToolResult[] {
+function readToolResults(
+  results: readonly RuntimeToolResult[],
+): LiveToolResult[] {
   return results.map((result) => ({
     toolName: result.toolName,
     ...(result.providerHosted ? { providerHosted: true } : {}),
@@ -378,11 +435,16 @@ function readToolResults(results: readonly RuntimeToolResult[]): LiveToolResult[
   }));
 }
 
-function reportedToolResults(results: readonly LiveToolResult[]): LiveToolResult[] {
+function reportedToolResults(
+  results: readonly LiveToolResult[],
+): LiveToolResult[] {
   return results.map((result) => ({
     toolName: result.toolName.slice(0, 128),
     ...(result.providerHosted ? { providerHosted: true } : {}),
-    argumentsJson: sanitizeToolPayload(result.argumentsJson, MAX_REPORTED_ARGUMENT_CHARACTERS),
+    argumentsJson: sanitizeToolPayload(
+      result.argumentsJson,
+      MAX_REPORTED_ARGUMENT_CHARACTERS,
+    ),
     output: sanitizeToolPayload(result.output, MAX_REPORTED_OUTPUT_CHARACTERS),
     ...(result.auditOutputCharacters === undefined
       ? {}
@@ -398,26 +460,36 @@ function validateTaskEvidence(snapshot: RuntimeTaskSnapshot): void {
   const calls = new Map<string, RuntimeTaskEvent>();
   const resultEventCallIds = new Set<string>();
   for (const event of snapshot.events) {
-    if (event.type === 'tool.call') {
+    if (event.type === "tool.call") {
       const callId = event.callId;
       if (callId === undefined) {
-        throw new LiveEvidenceMismatchError('A tool.call event has no call ID.');
+        throw new LiveEvidenceMismatchError(
+          "A tool.call event has no call ID.",
+        );
       }
       if (calls.has(callId)) {
-        throw new LiveEvidenceMismatchError('A call ID appears in more than one tool.call event.');
+        throw new LiveEvidenceMismatchError(
+          "A call ID appears in more than one tool.call event.",
+        );
       }
       calls.set(callId, event);
     }
-    if (event.type === 'tool.result') {
+    if (event.type === "tool.result") {
       const callId = event.callId;
       if (callId === undefined) {
-        throw new LiveEvidenceMismatchError('A tool.result event has no call ID.');
+        throw new LiveEvidenceMismatchError(
+          "A tool.result event has no call ID.",
+        );
       }
       if (!calls.has(callId)) {
-        throw new LiveEvidenceMismatchError('A tool.result event has no matching tool.call event.');
+        throw new LiveEvidenceMismatchError(
+          "A tool.result event has no matching tool.call event.",
+        );
       }
       if (resultEventCallIds.has(callId)) {
-        throw new LiveEvidenceMismatchError('A tool result identity appears more than once.');
+        throw new LiveEvidenceMismatchError(
+          "A tool result identity appears more than once.",
+        );
       }
       resultEventCallIds.add(callId);
     }
@@ -426,22 +498,27 @@ function validateTaskEvidence(snapshot: RuntimeTaskSnapshot): void {
   const resultCallIds = new Set<string>();
   for (const result of snapshot.toolResults) {
     if (resultCallIds.has(result.callId)) {
-      throw new LiveEvidenceMismatchError('TaskSnapshot contains duplicate tool results.');
+      throw new LiveEvidenceMismatchError(
+        "TaskSnapshot contains duplicate tool results.",
+      );
     }
     const call = calls.get(result.callId);
     if (call === undefined) {
       throw new LiveEvidenceMismatchError(
-        'TaskSnapshot tool result has no matching tool.call event.',
+        "TaskSnapshot tool result has no matching tool.call event.",
       );
     }
-    if (call.name !== result.toolName || call.argumentsJson !== result.argumentsJson) {
+    if (
+      call.name !== result.toolName ||
+      call.argumentsJson !== result.argumentsJson
+    ) {
       throw new LiveEvidenceMismatchError(
-        'TaskSnapshot tool result differs from its tool.call event.',
+        "TaskSnapshot tool result differs from its tool.call event.",
       );
     }
     if (!resultEventCallIds.has(result.callId)) {
       throw new LiveEvidenceMismatchError(
-        'TaskSnapshot tool result has no matching tool.result event.',
+        "TaskSnapshot tool result has no matching tool.result event.",
       );
     }
     resultCallIds.add(result.callId);
@@ -450,22 +527,26 @@ function validateTaskEvidence(snapshot: RuntimeTaskSnapshot): void {
   for (const callId of resultEventCallIds) {
     if (!resultCallIds.has(callId)) {
       throw new LiveEvidenceMismatchError(
-        'A tool.result event has no matching TaskSnapshot tool result.',
+        "A tool.result event has no matching TaskSnapshot tool result.",
       );
     }
   }
 
   for (const callId of calls.keys()) {
     if (!resultCallIds.has(callId)) {
-      throw new LiveEvidenceMismatchError('A tool.call event has no matching tool result.');
+      throw new LiveEvidenceMismatchError(
+        "A tool.call event has no matching tool result.",
+      );
     }
   }
 }
 
 function readPanelCompletedToolCount(value: unknown): number {
   const details = jsonRecord(value);
-  if (details === null || details.detailLevel !== 'full') {
-    throw new LiveEvidenceMismatchError('Panel task details have an invalid tool projection.');
+  if (details === null || details.detailLevel !== "full") {
+    throw new LiveEvidenceMismatchError(
+      "Panel task details have an invalid tool projection.",
+    );
   }
   const results = Array.isArray(details.toolResults)
     ? details.toolResults
@@ -473,11 +554,15 @@ function readPanelCompletedToolCount(value: unknown): number {
       ? details.completedToolResults
       : null;
   if (results === null) {
-    throw new LiveEvidenceMismatchError('Panel task details have an invalid tool projection.');
+    throw new LiveEvidenceMismatchError(
+      "Panel task details have an invalid tool projection.",
+    );
   }
-  const count = details.completedToolCallCount ?? results.length;
+  const count = results.length;
   if (!Number.isSafeInteger(count) || (count as number) < 0) {
-    throw new LiveEvidenceMismatchError('Panel task details have an invalid tool projection.');
+    throw new LiveEvidenceMismatchError(
+      "Panel task details have an invalid tool projection.",
+    );
   }
   return count as number;
 }
@@ -486,15 +571,17 @@ function validateProviderEvidence(
   snapshot: RuntimeTaskSnapshot,
   providerTrace: LiveProviderTrace,
 ): void {
-  const modelTurns = snapshot.events.filter((event) => event.type === 'model.turn');
+  const modelTurns = snapshot.events.filter(
+    (event) => event.type === "model.turn",
+  );
   if (providerTrace.requestCount > 0 && modelTurns.length === 0) {
     throw new LiveEvidenceMismatchError(
-      'Provider requests exist but TaskSnapshot has no model.turn events.',
+      "Provider requests exist but TaskSnapshot has no model.turn events.",
     );
   }
   if (modelTurns.length !== providerTrace.requestCount) {
     throw new LiveEvidenceMismatchError(
-      'Provider requests and durable model-turn metrics disagree.',
+      "Provider requests and durable model-turn metrics disagree.",
     );
   }
   if (
@@ -506,7 +593,7 @@ function validateProviderEvidence(
     )
   ) {
     throw new LiveEvidenceMismatchError(
-      'A model.turn event has no complete Provider usage metrics.',
+      "A model.turn event has no complete Provider usage metrics.",
     );
   }
 
@@ -516,11 +603,13 @@ function validateProviderEvidence(
   );
   const contextWasCompacted = snapshot.events.some(
     (event) =>
-      event.type === 'context.compacted' ||
-      event.type === 'context.cleared' ||
-      (event.type === 'tool.call' && event.name === 'context_commit'),
+      event.type === "context.compacted" ||
+      event.type === "context.cleared" ||
+      (event.type === "tool.call" && event.name === "context_commit"),
   );
-  const localResults = snapshot.toolResults.filter((result) => !result.providerHosted).length;
+  const localResults = snapshot.toolResults.filter(
+    (result) => !result.providerHosted,
+  ).length;
   const hostedResults = snapshot.toolResults.length - localResults;
   const hostedOutputs = providerTrace.requests.reduce(
     (sum, request) => sum + (request.response.hostedToolOutputCount ?? 0),
@@ -528,35 +617,35 @@ function validateProviderEvidence(
   );
   if (hostedOutputs !== hostedResults)
     throw new LiveEvidenceMismatchError(
-      'Provider hosted tools and TaskSnapshot hosted results disagree.',
+      "Provider hosted tools and TaskSnapshot hosted results disagree.",
     );
   if (providerFunctionOutputs > localResults) {
     throw new LiveEvidenceMismatchError(
-      'Provider function outputs exceed TaskSnapshot tool results.',
+      "Provider function outputs exceed TaskSnapshot tool results.",
     );
   }
   if (!contextWasCompacted && providerFunctionOutputs !== localResults) {
     throw new LiveEvidenceMismatchError(
-      'Provider function outputs and TaskSnapshot tool results disagree.',
+      "Provider function outputs and TaskSnapshot tool results disagree.",
     );
   }
 }
 
 function readFinalText(value: unknown, taskId: string): string {
   const snapshot = jsonRecord(value);
-  if (!Array.isArray(snapshot?.messages)) return '';
+  if (!Array.isArray(snapshot?.messages)) return "";
   return (
     snapshot.messages
       .flatMap((candidate) => {
         const message = jsonRecord(candidate);
         return message?.taskId === taskId &&
-          message.role === 'assistant' &&
-          typeof message.text === 'string'
+          message.role === "assistant" &&
+          typeof message.text === "string"
           ? [{ text: message.text, updatedAt: Number(message.updatedAt) || 0 }]
           : [];
       })
       .sort((left, right) => left.updatedAt - right.updatedAt)
-      .at(-1)?.text ?? ''
+      .at(-1)?.text ?? ""
   );
 }
 
@@ -579,14 +668,18 @@ async function readFinalTextWithRetry(
     }
   }
   if (lastError !== null) throw lastError;
-  return '';
+  return "";
 }
 
 function finiteMetric(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
 }
 
-function aggregateMetrics(events: RuntimeTaskSnapshot['events']): LiveModelMetrics {
+function aggregateMetrics(
+  events: RuntimeTaskSnapshot["events"],
+): LiveModelMetrics {
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
@@ -626,15 +719,19 @@ function aggregateMetrics(events: RuntimeTaskSnapshot['events']): LiveModelMetri
   };
 }
 
-function modelTurnCount(events: RuntimeTaskSnapshot['events']): number {
-  return events.filter((event) => event.type === 'model.turn').length;
+function modelTurnCount(events: RuntimeTaskSnapshot["events"]): number {
+  return events.filter((event) => event.type === "model.turn").length;
 }
 
-function providerRetryReasons(events: RuntimeTaskSnapshot['events']): readonly string[] {
+function providerRetryReasons(
+  events: RuntimeTaskSnapshot["events"],
+): readonly string[] {
   return events.flatMap((event) =>
-    (event.type === 'status.changed' || event.type === 'planning.retrying') &&
-    typeof event.reason === 'string' &&
-    /^(?:transient_model_retry|invalid_model_response_retry):/u.test(event.reason)
+    (event.type === "status.changed" || event.type === "planning.retrying") &&
+    typeof event.reason === "string" &&
+    /^(?:transient_model_retry|invalid_model_response_retry):/u.test(
+      event.reason,
+    )
       ? [event.reason]
       : [],
   );
@@ -647,11 +744,15 @@ function errorMessage(error: unknown): string {
 
 function addError(current: string | null, error: unknown): string {
   const next = errorMessage(error);
-  return current === null ? next : `${current} ${next}`.slice(0, MAX_REPORTED_ERROR_CHARACTERS);
+  return current === null
+    ? next
+    : `${current} ${next}`.slice(0, MAX_REPORTED_ERROR_CHARACTERS);
 }
 
 /** Creates the production live-run dependencies while keeping revision lookup at the CLI boundary. */
-export function createLiveRunDependencies(productRevision = 'unknown'): LiveRunDependencies {
+export function createLiveRunDependencies(
+  productRevision = "unknown",
+): LiveRunDependencies {
   return {
     now: () => Date.now(),
     sleep: (milliseconds) =>
@@ -676,8 +777,8 @@ export function createLiveHarnessFailureReport(
   const harnessError = errorMessage(error);
   const providerTrace: LiveProviderTrace = { requestCount: 0, requests: [] };
   const acceptance = evaluateLiveRun(expandedScenario, {
-    terminalStatus: 'preflight_failed',
-    finalText: '',
+    terminalStatus: "preflight_failed",
+    finalText: "",
     toolResults: [],
     providerRetryReasons: [],
     providerTrace,
@@ -688,10 +789,10 @@ export function createLiveHarnessFailureReport(
     startedAt: new Date(startedAtMs).toISOString(),
     endedAt: new Date(endedAtMs).toISOString(),
     elapsedMs: Math.max(0, endedAtMs - startedAtMs),
-    terminalStatus: 'preflight_failed',
-    taskId: '',
-    conversationId: '',
-    finalText: '',
+    terminalStatus: "preflight_failed",
+    taskId: "",
+    conversationId: "",
+    finalText: "",
     toolResults: [],
     modelMetrics: {
       inputTokens: 0,
@@ -711,7 +812,7 @@ export function createLiveHarnessFailureReport(
       providerRetryReasons: [],
     }),
     providerTrace,
-    productRevision: dependencies.productRevision ?? 'unknown',
+    productRevision: dependencies.productRevision ?? "unknown",
     scenarioContractVersion: scenario.contractVersion,
     acceptance,
     taskError: null,
@@ -720,7 +821,7 @@ export function createLiveHarnessFailureReport(
 }
 
 function expandRunMarker(value: string, runId: string): string {
-  return value.split('{{RUN_ID}}').join(runId);
+  return value.split("{{RUN_ID}}").join(runId);
 }
 
 function expandScenario(scenario: LiveScenario, runId: string): LiveScenario {
@@ -729,7 +830,9 @@ function expandScenario(scenario: LiveScenario, runId: string): LiveScenario {
   return {
     ...scenario,
     taskText: expandRunMarker(scenario.taskText, runId),
-    finalTextIncludes: scenario.finalTextIncludes.map((value) => expandRunMarker(value, runId)),
+    finalTextIncludes: scenario.finalTextIncludes.map((value) =>
+      expandRunMarker(value, runId),
+    ),
     ...(scenario.finalTextExcludes === undefined
       ? {}
       : {
@@ -738,25 +841,33 @@ function expandScenario(scenario: LiveScenario, runId: string): LiveScenario {
     ...(scenario.requiredTypedTextIncludes === undefined
       ? {}
       : {
-          requiredTypedTextIncludes: expandAll(scenario.requiredTypedTextIncludes),
+          requiredTypedTextIncludes: expandAll(
+            scenario.requiredTypedTextIncludes,
+          ),
         }),
     ...(scenario.requiredToolResultIncludes === undefined
       ? {}
       : {
-          requiredToolResultIncludes: expandAll(scenario.requiredToolResultIncludes),
+          requiredToolResultIncludes: expandAll(
+            scenario.requiredToolResultIncludes,
+          ),
         }),
     ...(scenario.requiredToolOutputIncludes === undefined
       ? {}
       : {
-          requiredToolOutputIncludes: expandAll(scenario.requiredToolOutputIncludes),
+          requiredToolOutputIncludes: expandAll(
+            scenario.requiredToolOutputIncludes,
+          ),
         }),
     ...(scenario.requiredMutationReadbacks === undefined
       ? {}
       : {
-          requiredMutationReadbacks: scenario.requiredMutationReadbacks.map((requirement) => ({
-            actionName: expandRunMarker(requirement.actionName, runId),
-            includes: expandAll(requirement.includes),
-          })),
+          requiredMutationReadbacks: scenario.requiredMutationReadbacks.map(
+            (requirement) => ({
+              actionName: expandRunMarker(requirement.actionName, runId),
+              includes: expandAll(requirement.includes),
+            }),
+          ),
         }),
     ...(scenario.finalJsonItems === undefined
       ? {}
@@ -794,10 +905,10 @@ export async function runLiveScenario(
   const startedAtMs = dependencies.now();
   let target: LiveTarget | null = null;
   let latestSnapshot: RuntimeTaskSnapshot | null = null;
-  let taskId = '';
-  let conversationId = '';
+  let taskId = "";
+  let conversationId = "";
   let terminalStatus: string;
-  let finalText = '';
+  let finalText = "";
   let toolResults: LiveToolResult[] = [];
   let providerTrace: LiveProviderTrace = { requestCount: 0, requests: [] };
   let taskError: string | null = null;
@@ -805,9 +916,9 @@ export async function runLiveScenario(
   let requestSequence = 0;
   const cleanupRequestTimeoutMs =
     dependencies.cleanupRequestTimeoutMs ?? CLEANUP_REQUEST_TIMEOUT_MS;
-  const request = <TType extends ExtensionMessage['type']>(
+  const request = <TType extends ExtensionMessage["type"]>(
     type: TType,
-    payload: Extract<ExtensionMessage, { readonly type: TType }>['payload'],
+    payload: Extract<ExtensionMessage, { readonly type: TType }>["payload"],
   ): ExtensionMessage =>
     ({
       version: 1,
@@ -829,21 +940,25 @@ export async function runLiveScenario(
     };
     if (expandedScenario.environment !== undefined) {
       if (runtime.verifyEnvironment === undefined) {
-        throw new Error('Live runtime cannot verify the declared target environment.');
+        throw new Error(
+          "Live runtime cannot verify the declared target environment.",
+        );
       }
       environmentVerification = await withRequestTimeout(
         runtime.verifyEnvironment(expandedScenario, target),
         expandedScenario.readinessTimeoutMs,
-        'Target environment verification',
+        "Target environment verification",
       );
       if (!environmentVerification.passed) {
-        throw new Error(targetEnvironmentFailureMessage(environmentVerification));
+        throw new Error(
+          targetEnvironmentFailureMessage(environmentVerification),
+        );
       }
     }
     const preflight = await withRequestTimeout(
-      runtime.send(request('panel.getSnapshot', { tabId: target.tabId })),
+      runtime.send(request("panel.getSnapshot", { tabId: target.tabId })),
       expandedScenario.readinessTimeoutMs,
-      'Live preflight request',
+      "Live preflight request",
     );
     const configuredEnvironment = evaluateConfiguredLiveEnvironment(
       expandedScenario,
@@ -852,31 +967,38 @@ export async function runLiveScenario(
       environmentVerification,
     );
     if (!configuredEnvironment.passed) {
-      throw new Error(configuredEnvironmentFailureMessage(configuredEnvironment));
+      throw new Error(
+        configuredEnvironmentFailureMessage(configuredEnvironment),
+      );
     }
     const leftoverTaskIds = readPreflightSnapshot(preflight);
     for (const leftoverTaskId of leftoverTaskIds) {
       const cancelled = readTaskSnapshot(
         await withRequestTimeout(
-          runtime.send(request('task.cancel', { taskId: leftoverTaskId })),
+          runtime.send(request("task.cancel", { taskId: leftoverTaskId })),
           cleanupRequestTimeoutMs,
-          'Live leftover task cancellation',
+          "Live leftover task cancellation",
         ),
       );
       if (
         cancelled.task.id !== leftoverTaskId ||
         !FINISHED_TASK_STATUSES.has(cancelled.task.status)
       ) {
-        throw new Error('A leftover Live E2E task could not be cancelled.');
+        throw new Error("A leftover Live E2E task could not be cancelled.");
       }
     }
     let historyConversationId: string | undefined;
     if (expandedScenario.initialHistory) {
-      if (!runtime.seedHistory) throw new Error('Live runtime cannot seed declared history.');
+      if (!runtime.seedHistory)
+        throw new Error("Live runtime cannot seed declared history.");
       historyConversationId = await withRequestTimeout(
-        runtime.seedHistory(expandedScenario.initialHistory, runId, target.tabId),
+        runtime.seedHistory(
+          expandedScenario.initialHistory,
+          runId,
+          target.tabId,
+        ),
         cleanupRequestTimeoutMs,
-        'Live history fixture setup',
+        "Live history fixture setup",
       );
     }
     await runtime.startProviderTrace?.(expandedScenario.taskText);
@@ -885,30 +1007,35 @@ export async function runLiveScenario(
     latestSnapshot = readTaskSnapshot(
       await withRequestTimeout(
         runtime.send(
-          request('chat.submit', {
+          request("chat.submit", {
             tabId: target.tabId,
             text: expandedScenario.taskText,
             attachmentIds: [],
-            ...(historyConversationId ? { conversationId: historyConversationId } : {}),
+            ...(historyConversationId
+              ? { conversationId: historyConversationId }
+              : {}),
           }),
         ),
         Math.max(1, deadline - dependencies.now()),
-        'Live task submission',
+        "Live task submission",
       ),
     );
     taskId = latestSnapshot.task.id;
     conversationId = latestSnapshot.task.conversationId;
     terminalStatus = latestSnapshot.task.status;
 
-    while (!RUN_STOP_STATUSES.has(terminalStatus) && dependencies.now() < deadline) {
+    while (
+      !RUN_STOP_STATUSES.has(terminalStatus) &&
+      dependencies.now() < deadline
+    ) {
       await dependencies.sleep(POLL_INTERVAL_MS);
       if (dependencies.now() >= deadline) break;
       try {
         latestSnapshot = readTaskSnapshot(
           await withRequestTimeout(
-            runtime.send(request('task.getSnapshot', { taskId })),
+            runtime.send(request("task.getSnapshot", { taskId })),
             Math.max(1, deadline - dependencies.now()),
-            'Live task polling',
+            "Live task polling",
           ),
         );
       } catch (error) {
@@ -919,23 +1046,23 @@ export async function runLiveScenario(
     }
 
     if (!RUN_STOP_STATUSES.has(terminalStatus)) {
-      terminalStatus = 'timed_out';
+      terminalStatus = "timed_out";
       taskError = `Live task timed out after ${String(expandedScenario.taskTimeoutMs)} ms and was cancelled.`;
       try {
         latestSnapshot = readTaskSnapshot(
           await withRequestTimeout(
-            runtime.send(request('task.cancel', { taskId })),
+            runtime.send(request("task.cancel", { taskId })),
             cleanupRequestTimeoutMs,
-            'Live task cancellation',
+            "Live task cancellation",
           ),
         );
       } catch (cancelError) {
         harnessError = addError(harnessError, cancelError);
       }
-    } else if (terminalStatus !== 'completed') {
+    } else if (terminalStatus !== "completed") {
       const userMessage = latestSnapshot.task.lastError?.userMessage;
       taskError =
-        typeof userMessage === 'string' && userMessage.length > 0
+        typeof userMessage === "string" && userMessage.length > 0
           ? errorMessage(userMessage)
           : `Live task ended with status ${terminalStatus}.`;
     }
@@ -943,28 +1070,30 @@ export async function runLiveScenario(
     harnessError = addError(harnessError, error);
     if (
       taskId.length > 0 &&
-      (latestSnapshot === null || !RUN_STOP_STATUSES.has(latestSnapshot.task.status))
+      (latestSnapshot === null ||
+        !RUN_STOP_STATUSES.has(latestSnapshot.task.status))
     ) {
       try {
         latestSnapshot = readTaskSnapshot(
           await withRequestTimeout(
-            runtime.send(request('task.cancel', { taskId })),
+            runtime.send(request("task.cancel", { taskId })),
             cleanupRequestTimeoutMs,
-            'Live task cancellation',
+            "Live task cancellation",
           ),
         );
       } catch (cancelError) {
         harnessError = addError(harnessError, cancelError);
       }
     }
-    terminalStatus = taskId.length === 0 ? 'preflight_failed' : 'harness_failed';
+    terminalStatus =
+      taskId.length === 0 ? "preflight_failed" : "harness_failed";
   }
 
   if (taskId.length > 0) {
     if (latestSnapshot === null) {
       harnessError = addError(
         harnessError,
-        new LiveEvidenceMismatchError('The final TaskSnapshot is unavailable.'),
+        new LiveEvidenceMismatchError("The final TaskSnapshot is unavailable."),
       );
     } else {
       try {
@@ -976,14 +1105,14 @@ export async function runLiveScenario(
       try {
         const panelToolCount = readPanelCompletedToolCount(
           await withRequestTimeout(
-            runtime.send(request('panel.getTaskDetails', { taskId })),
+            runtime.send(request("panel.getTaskDetails", { taskId })),
             cleanupRequestTimeoutMs,
-            'Live task details request',
+            "Live task details request",
           ),
         );
         if (panelToolCount !== latestSnapshot.toolResults.length) {
           throw new LiveEvidenceMismatchError(
-            'Panel and TaskSnapshot completed tool counts disagree.',
+            "Panel and TaskSnapshot completed tool counts disagree.",
           );
         }
       } catch (error) {
@@ -996,13 +1125,13 @@ export async function runLiveScenario(
           () =>
             withRequestTimeout(
               runtime.send(
-                request('panel.getSnapshot', {
+                request("panel.getSnapshot", {
                   tabId: target.tabId,
                   conversationId,
                 }),
               ),
               cleanupRequestTimeoutMs,
-              'Live final snapshot request',
+              "Live final snapshot request",
             ),
           taskId,
           dependencies.sleep,
@@ -1018,7 +1147,7 @@ export async function runLiveScenario(
       providerTrace = await withRequestTimeout(
         runtime.finishProviderTrace(),
         cleanupRequestTimeoutMs,
-        'Live provider trace collection',
+        "Live provider trace collection",
       );
     } catch (error) {
       harnessError = addError(harnessError, error);
@@ -1039,12 +1168,12 @@ export async function runLiveScenario(
     for (const requirement of expandedScenario.finalPageStates ?? []) {
       try {
         if (runtime.readPageState === undefined)
-          throw new Error('Independent page readback is unavailable.');
+          throw new Error("Independent page readback is unavailable.");
         finalPageReadbacks.push(
           await withRequestTimeout(
             runtime.readPageState(requirement),
             25_000,
-            'Independent page readback',
+            "Independent page readback",
           ),
         );
       } catch (error) {
@@ -1082,7 +1211,7 @@ export async function runLiveScenario(
       providerRetryReasons: retryReasons,
     }),
     providerTrace,
-    productRevision: dependencies.productRevision ?? 'unknown',
+    productRevision: dependencies.productRevision ?? "unknown",
     scenarioContractVersion: scenario.contractVersion,
     acceptance,
     taskError,
@@ -1091,20 +1220,26 @@ export async function runLiveScenario(
 }
 
 /** Adapts one loaded production extension session to the live scenario runner. */
-export function createPlaywrightLiveRuntime(session: ExtensionSession): LiveRuntime {
-  const providerTrace = new ResponsesTraceCollector(session.context, session.extensionId);
+export function createPlaywrightLiveRuntime(
+  session: ExtensionSession,
+): LiveRuntime {
+  const providerTrace = new ResponsesTraceCollector(
+    session.context,
+    session.extensionId,
+  );
   const targetPages = new Map<number, Page>();
   return {
     seedHistory(history, runId, tabId) {
       return seedHistoryFixture(session.sidePanelPage, history, runId, tabId);
     },
     async openTarget(scenario) {
-      const targetPagePromise = session.context.waitForEvent('page', {
+      const targetPagePromise = session.context.waitForEvent("page", {
         timeout: scenario.readinessTimeoutMs,
       });
       const created = await session.sidePanelPage.evaluate(async (url) => {
         const tab = await chrome.tabs.create({ url, active: true });
-        if (typeof tab.id !== 'number') throw new Error('Chrome did not return a target tab ID.');
+        if (typeof tab.id !== "number")
+          throw new Error("Chrome did not return a target tab ID.");
         return { tabId: tab.id };
       }, scenario.startUrl);
       const targetPage = await targetPagePromise;
@@ -1113,37 +1248,49 @@ export function createPlaywrightLiveRuntime(session: ExtensionSession): LiveRunt
         const tab = await session.sidePanelPage.evaluate(async (tabId) => {
           try {
             const current = await chrome.tabs.get(tabId);
-            return { url: current.url ?? '', status: current.status ?? '' };
+            return { url: current.url ?? "", status: current.status ?? "" };
           } catch {
             return null;
           }
         }, created.tabId);
         const domReady = await targetPage
           .evaluate(
-            () => document.readyState === 'interactive' || document.readyState === 'complete',
+            () =>
+              document.readyState === "interactive" ||
+              document.readyState === "complete",
           )
           .catch(() => false);
-        if (tab !== null && tab.url.length > 0 && (tab.status === 'complete' || domReady)) {
+        if (
+          tab !== null &&
+          tab.url.length > 0 &&
+          (tab.status === "complete" || domReady)
+        ) {
           targetPages.set(created.tabId, targetPage);
           return { tabId: created.tabId, url: tab.url };
         }
         await session.sidePanelPage.waitForTimeout(250);
       }
-      throw new Error(`Target page was not ready after ${String(scenario.readinessTimeoutMs)} ms.`);
+      throw new Error(
+        `Target page was not ready after ${String(scenario.readinessTimeoutMs)} ms.`,
+      );
     },
     async verifyEnvironment(scenario, target) {
-      if (scenario.environment === undefined) return { passed: true, checks: [] };
+      if (scenario.environment === undefined)
+        return { passed: true, checks: [] };
       const targetPage = targetPages.get(target.tabId);
       if (targetPage === undefined) {
-        throw new Error('Target page is unavailable for environment verification.');
+        throw new Error(
+          "Target page is unavailable for environment verification.",
+        );
       }
       return waitForTargetEnvironment(scenario.environment, {
         timeoutMs: scenario.readinessTimeoutMs,
-        sleep: async (milliseconds) => session.sidePanelPage.waitForTimeout(milliseconds),
+        sleep: async (milliseconds) =>
+          session.sidePanelPage.waitForTimeout(milliseconds),
         readState: async () =>
           targetPage.evaluate(() => ({
             url: globalThis.location.href,
-            pageText: (document.body?.innerText ?? '').slice(0, 1_000_000),
+            pageText: (document.body?.innerText ?? "").slice(0, 1_000_000),
           })),
       });
     },
@@ -1151,23 +1298,28 @@ export function createPlaywrightLiveRuntime(session: ExtensionSession): LiveRunt
       const page = await session.context.newPage();
       try {
         await page.goto(requirement.url, {
-          waitUntil: 'domcontentloaded',
+          waitUntil: "domcontentloaded",
           timeout: 15_000,
         });
         if (new URL(page.url()).origin !== new URL(requirement.url).origin) {
-          throw new Error('Independent page readback redirected outside the expected origin.');
+          throw new Error(
+            "Independent page readback redirected outside the expected origin.",
+          );
         }
         const target = page.locator(requirement.selector);
         await target
           .first()
-          .waitFor({ state: 'attached', timeout: 8_000 })
+          .waitFor({ state: "attached", timeout: 8_000 })
           .catch(() => undefined);
         const count = await target.count();
         const attributes: Record<string, string | null> = {};
         if (count === 1) {
           for (const name of Object.keys(requirement.attributes)) {
             attributes[name] =
-              (await target.getAttribute(name, { timeout: 1000 }))?.slice(0, 2000) ?? null;
+              (await target.getAttribute(name, { timeout: 1000 }))?.slice(
+                0,
+                2000,
+              ) ?? null;
           }
         }
         return { count, attributes };
@@ -1185,13 +1337,17 @@ export function createPlaywrightLiveRuntime(session: ExtensionSession): LiveRunt
         envelope === null ||
         envelope.version !== 1 ||
         envelope.requestId !== message.requestId ||
-        typeof envelope.ok !== 'boolean'
+        typeof envelope.ok !== "boolean"
       ) {
-        throw new Error(`${message.type} returned an invalid extension response.`);
+        throw new Error(
+          `${message.type} returned an invalid extension response.`,
+        );
       }
       const typed = response as ExtensionResponse<unknown>;
       if (!typed.ok) {
-        throw new Error(`${message.type} failed with ${typed.error.code}: ${typed.error.message}`);
+        throw new Error(
+          `${message.type} failed with ${typed.error.code}: ${typed.error.message}`,
+        );
       }
       return typed.data;
     },
