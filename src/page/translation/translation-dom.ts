@@ -262,6 +262,13 @@ function collect(
       owner = owner.parentElement;
     if (owner && owner.getBoundingClientRect().width > 0) owners.add(owner);
   }
+  const isUnsupportedInline = (el: Element, style: CSSStyleDeclaration) =>
+    geometry.facts(el).clip?.kind === 'uncertain' ||
+    el.matches('img,canvas,video,iframe,object,embed,svg') ||
+    !/^(?:none|matrix\(1, 0, 0, 1, -?[\d.]+, -?[\d.]+\))?$/.test(style.transform) ||
+    (!!style.filter && style.filter !== 'none') ||
+    (!!style.mixBlendMode && style.mixBlendMode !== 'normal') ||
+    el.shadowRoot !== null;
   const blocks: SourceBlock[] = [];
   for (const owner of owners) {
     let run: Text[] = [];
@@ -275,11 +282,13 @@ function collect(
             : NodeFilter.FILTER_ACCEPT;
         const el = n as Element;
         if (isTranslationDocumentPlaceholder(el)) return NodeFilter.FILTER_REJECT;
+        const style = view.getComputedStyle(el);
         if (
           el.tagName !== 'BR' &&
           !deferred.has(el) &&
           visible(el) &&
-          inline(view.getComputedStyle(el))
+          inline(style) &&
+          !isUnsupportedInline(el, style)
         )
           return NodeFilter.FILTER_SKIP;
         if (run.length) {
@@ -788,6 +797,13 @@ export class TranslationDom {
 
   accept(result: TranslationTextResult, preview = false) {
     const failed: string[] = [];
+    const staged: {
+      entry: TextEntry;
+      translation: string;
+      previousTranslation: string | undefined;
+      previousRefreshing: boolean | undefined;
+      previousPreview: string | undefined;
+    }[] = [];
     for (const block of result.blocks) {
       const entry = [...this.entries.values()].find((e) => e.id === block.id);
       if (
@@ -806,24 +822,56 @@ export class TranslationDom {
       }
       if (preview) {
         if (entry.translation !== undefined) continue;
+        staged.push({
+          entry,
+          translation: block.translation,
+          previousTranslation: entry.translation,
+          previousRefreshing: entry.refreshing,
+          previousPreview: entry.preview,
+        });
         entry.preview = block.translation;
       } else {
+        staged.push({
+          entry,
+          translation: block.translation,
+          previousTranslation: entry.translation,
+          previousRefreshing: entry.refreshing,
+          previousPreview: entry.preview,
+        });
         entry.translation = block.translation;
         delete entry.refreshing;
         delete entry.preview;
       }
+    }
+    this.reconcile();
+    for (const item of staged) {
+      if (this.layoutErrors.has(item.entry.id)) {
+        if (preview) {
+          if (item.previousPreview === undefined) delete item.entry.preview;
+          else item.entry.preview = item.previousPreview;
+        }
+        if (!failed.includes(item.entry.id)) failed.push(item.entry.id);
+        continue;
+      }
       if (!preview) {
-        this.cache.delete(entry.key);
-        this.cache.set(entry.key, {
-          text: entry.text,
-          translation: block.translation,
+        this.cache.delete(item.entry.key);
+        this.cache.set(item.entry.key, {
+          text: item.entry.text,
+          translation: item.translation,
         });
       }
     }
-    this.reconcile();
     for (const block of result.blocks)
       if (this.layoutErrors.has(block.id) && !failed.includes(block.id)) failed.push(block.id);
     return failed;
+  }
+
+  dispose() {
+    for (const key of this.cache.keys()) if (!key.isConnected) this.cache.delete(key);
+    this.entries.clear();
+    this.deferred.clear();
+    this.visible = [];
+    this.layout.invalidate();
   }
 
   clearPreview(ids: ReadonlySet<string>) {

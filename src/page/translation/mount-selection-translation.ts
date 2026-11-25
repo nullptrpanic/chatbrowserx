@@ -152,11 +152,20 @@ export function openSelectionTranslation(
         rect.left < view.innerWidth,
     );
     if (!host.isConnected || !anchor) return close();
-    host.style.zoom = String(1 / (doc.documentElement.currentCSSZoom || 1));
+    const rootZoom = doc.documentElement.currentCSSZoom || 1;
+    host.style.zoom = String(1 / rootZoom);
     const { width, height } = bubble.getBoundingClientRect();
     const margin = 8;
-    const viewportWidth = doc.documentElement.clientWidth || view.innerWidth;
-    const viewportHeight = doc.documentElement.clientHeight || view.innerHeight;
+    const rawViewportWidth =
+      doc.documentElement.clientWidth > 0
+        ? Math.min(view.innerWidth, doc.documentElement.clientWidth * rootZoom)
+        : view.innerWidth;
+    const rawViewportHeight =
+      doc.documentElement.clientHeight > 0
+        ? Math.min(view.innerHeight, doc.documentElement.clientHeight * rootZoom)
+        : view.innerHeight;
+    const viewportWidth = rawViewportWidth || view.innerWidth;
+    const viewportHeight = rawViewportHeight || view.innerHeight;
     const left = Math.max(margin, Math.min(anchor.left, viewportWidth - width - margin));
     const below = anchor.bottom + margin;
     const above = anchor.top - height - margin;

@@ -60,6 +60,32 @@ const svgAttributes = new Set(
 const transparent = (color: string) =>
   !color || color === 'transparent' || color === 'rgba(0, 0, 0, 0)';
 
+function splitCssLayers(value: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote = '';
+  let start = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const ch = value[index];
+    if (quote) {
+      if (ch === '\\') index += 1;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      const part = value.slice(start, index).trim();
+      if (part) parts.push(part);
+      start = index + 1;
+    }
+  }
+  const tail = value.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
 /** Image objects are passive illustrations, not interactive embedded documents. */
 export function translationImageUrl(source: Element): string | null {
   const url =
@@ -463,7 +489,13 @@ export class TranslationStructureLayout {
             translated.forEach((entry) => this.rejections.set(entry.id, 'unsafe-copy'));
             continue;
           }
-          for (const entry of translated) this.apply(next, entry);
+          for (const entry of translated) {
+            try {
+              this.apply(next, entry);
+            } catch {
+              this.errors.add(entry.id);
+            }
+          }
           // Build fully off-DOM, then swap synchronously. No empty frame while awaiting a model.
           if (group) group.layer.replaceWith(next.layer);
           else this.layer.append(next.layer);
@@ -471,7 +503,13 @@ export class TranslationStructureLayout {
           group = next;
         } else
           for (const entry of translated)
-            if (!group.original.has(entry.id)) this.apply(group, entry);
+            if (!group.original.has(entry.id)) {
+              try {
+                this.apply(group, entry);
+              } catch {
+                this.errors.add(entry.id);
+              }
+            }
         const constraints = readTranslationTextConstraints(
           flow?.parent ?? root,
           flow?.children,
@@ -504,7 +542,13 @@ export class TranslationStructureLayout {
           for (const entry of translated) {
             const value = textOf(entry);
             if (originals.has(entry.id) && value !== undefined) next.original.set(entry.id, value);
-            else this.apply(next, entry);
+            else {
+              try {
+                this.apply(next, entry);
+              } catch {
+                this.errors.add(entry.id);
+              }
+            }
           }
           group.layer.replaceWith(next.layer);
           this.groups.set(root, next);
@@ -1322,8 +1366,14 @@ export class TranslationStructureLayout {
             value !== null &&
             (svgAttributes.has(name) ||
               ((name === 'href' || name === 'xlink:href') && value.startsWith('#')))
-          )
-            target.setAttribute(name, value);
+          ) {
+            if (name === 'xlink:href') {
+              target.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', value);
+              target.setAttribute('href', value);
+            } else {
+              target.setAttribute(name, value);
+            }
+          }
         }
       for (const name of [
         'colspan',
@@ -1387,9 +1437,20 @@ export class TranslationStructureLayout {
         scrolls.push([source, target]);
       if (source !== root && s.position === 'sticky') {
         let port = source.parentElement;
-        while (port && !/^(auto|scroll|hidden)$/.test(this.view.getComputedStyle(port).overflowY))
+        while (
+          port &&
+          port !== this.doc.documentElement &&
+          port !== this.doc.body &&
+          !/^(auto|scroll|hidden)$/.test(this.view.getComputedStyle(port).overflowY)
+        )
           port = port.parentElement;
-        if (port && !root.contains(port)) sticky.push([source, target as HTMLElement, port]);
+        if (
+          port &&
+          port !== this.doc.documentElement &&
+          port !== this.doc.body &&
+          !root.contains(port)
+        )
+          sticky.push([source, target as HTMLElement, port]);
       }
       return target;
     };
@@ -1820,12 +1881,18 @@ export class TranslationStructureLayout {
     for (const el of group.backdrops) {
       const s = this.view.getComputedStyle(el),
         r = el.getBoundingClientRect();
-      if (s.backgroundImage && s.backgroundImage !== 'none')
-        backgrounds.push({
-          image: s.backgroundImage,
-          box: r,
-          repeat: s.backgroundRepeat,
-        });
+      if (s.backgroundImage && s.backgroundImage !== 'none') {
+        const layers = splitCssLayers(s.backgroundImage);
+        const repeats = splitCssLayers(s.backgroundRepeat || 'repeat');
+        for (const [index, layer] of layers.entries()) {
+          if (layer === 'none') continue;
+          backgrounds.push({
+            image: layer,
+            box: r,
+            repeat: repeats[index % repeats.length] ?? 'repeat',
+          });
+        }
+      }
       if (!transparent(s.backgroundColor))
         backgrounds.push({
           image: `linear-gradient(${s.backgroundColor},${s.backgroundColor})`,

@@ -1,13 +1,19 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTranslationGeometry } from '../../src/page/translation/translation-geometry';
-import { readTranslationTextConstraints } from '../../src/page/translation/translation-text-constraints';
+import {
+  applyTranslationTextConstraints,
+  readTranslationTextConstraints,
+} from '../../src/page/translation/translation-text-constraints';
 
 afterEach(() => vi.restoreAllMocks());
 
 beforeEach(() => {
   const create = document.createRange.bind(document);
   vi.spyOn(document, 'createRange').mockImplementation(() =>
-    Object.assign(create(), { getClientRects: () => [new DOMRect(0, 0, 100, 20)] }),
+    Object.assign(create(), {
+      getClientRects: () => [new DOMRect(0, 0, 100, 20)],
+      getBoundingClientRect: () => new DOMRect(0, 0, 100, 20),
+    }),
   );
 });
 
@@ -65,4 +71,53 @@ it('does not scan an omitted sibling when deriving constraints for a sliced flow
     copies,
   );
   expect(reads.mock.calls.some(([el]) => omitted.contains(el))).toBe(false);
+});
+
+describe('applyTranslationTextConstraints idempotency and zero font-size safety', () => {
+  it('avoids NaN/Infinity when font-size is 0 and avoids nesting min() across repeated runs', () => {
+    const source = document.createElement('div');
+    source.style.display = 'block';
+    source.style.fontSize = '0px';
+    source.style.height = '24px';
+    source.style.overflowX = 'hidden';
+    source.style.textOverflow = 'ellipsis';
+    source.style.maxWidth = '200px';
+    source.textContent = 'Label';
+    document.body.append(source);
+    vi.spyOn(source, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 120, 24));
+
+    const copy = document.createElement('div');
+    copy.style.maxWidth = '200px';
+    const span = document.createElement('span');
+    span.textContent = 'Translated label';
+    copy.append(span);
+    document.body.append(copy);
+
+    const copies = new Map<Node, Node>([[source, copy]]);
+    const geometry = createTranslationGeometry(window);
+    const plan = readTranslationTextConstraints(
+      source,
+      undefined,
+      [],
+      geometry,
+      { x: 0, y: 0, width: 400, height: 100 },
+      copies,
+    );
+    expect(
+      plan.labels.every((label) => Number.isFinite(label.lineLimit) && label.lineLimit >= 1),
+    ).toBe(true);
+
+    vi.stubGlobal('CSS', { supports: () => true });
+    try {
+      applyTranslationTextConstraints(plan, copies, [span]);
+      const firstMaxWidth = copy.style.maxWidth;
+      applyTranslationTextConstraints(plan, copies, [span]);
+      expect(copy.style.maxWidth).toBe(firstMaxWidth);
+      expect(copy.style.maxWidth).not.toContain('min(120px, min(');
+    } finally {
+      vi.unstubAllGlobals();
+      source.remove();
+      copy.remove();
+    }
+  });
 });

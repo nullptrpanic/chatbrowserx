@@ -218,4 +218,24 @@ describe('VirtualPointerOverlay', () => {
     expect(second).not.toBe(first);
     second.destroy();
   });
+
+  it('compensates for documentElement currentCSSZoom and isolates host styles', () => {
+    Object.defineProperty(document.documentElement, 'currentCSSZoom', {
+      configurable: true,
+      value: 2,
+    });
+    try {
+      const pointer = mountVirtualPointer(document, window);
+      const host = document.querySelector<HTMLElement>(
+        '[data-chatbrowserx-overlay="virtual-pointer"]',
+      );
+      expect(host?.style.zoom).toBe('0.5');
+      pointer.destroy();
+    } finally {
+      Object.defineProperty(document.documentElement, 'currentCSSZoom', {
+        configurable: true,
+        value: 1,
+      });
+    }
+  });
 });

@@ -270,7 +270,9 @@ export function readTranslationTextConstraints(
       const clamp = parseInt(s.webkitLineClamp) || 0;
       // A wrapper's font can be smaller than its caption. Budget complete text
       // lines, not the inherited wrapper line-height (which clips half a line).
-      const leading = clamp > 0 ? textLines(source).leading : lineHeight(s);
+      const rawLeading = clamp > 0 ? textLines(source).leading : lineHeight(s);
+      const safeLineHeight = lineHeight(s) > 0 ? lineHeight(s) : Math.max(1, contentHeight, 12);
+      const leading = rawLeading > 0 ? rawLeading : safeLineHeight;
       const boundary = protectedRegions.filter(
         (p) => p.y >= r.y + r.height && p.x < region.x + region.width && p.x + p.width > region.x,
       );
@@ -290,7 +292,7 @@ export function readTranslationTextConstraints(
           ? Math.min(clamp, linesBeforeNative, fixedLines)
           : fixedLabel || utility || detachedRowLabel
             ? 1
-            : Math.max(1, Math.round(contentHeight / lineHeight(s)));
+            : Math.max(1, Math.round(contentHeight / safeLineHeight));
       const budget: TranslationLabelBudget = {
         source,
         complete: !!utility,
@@ -529,28 +531,37 @@ export function readTranslationTextConstraints(
   return { labels, intrinsicLabels, rows, columns };
 }
 
+const baselineStyleByNode = new WeakMap<HTMLElement, string>();
+const constrainedNodesByCopyMap = new WeakMap<ReadonlyMap<Node, Node>, Set<HTMLElement>>();
+
 /** Only translated label paths are ellipsized; icons and badges keep their own paint. */
 function constrainLabel(
   cell: HTMLElement,
   translated: readonly HTMLElement[],
   flex: boolean,
+  touch: (el: HTMLElement) => void,
   allocated?: Set<HTMLElement>,
   sharedRow = false,
 ) {
-  if (!flex)
+  if (!flex) {
+    touch(cell);
     Object.assign(cell.style, {
       whiteSpace: 'nowrap',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
     });
+  }
   for (const span of translated) {
     if (!cell.contains(span)) continue;
     // Marker copies retain their own computed styles. Their explicit `normal`
     // must not override the enclosing single-line contract and create hidden
     // extra lines (or make the entire island fail collision validation).
-    for (const inline of span.querySelectorAll<HTMLElement>('*'))
+    for (const inline of span.querySelectorAll<HTMLElement>('*')) {
+      touch(inline);
       inline.style.whiteSpace = 'nowrap';
+    }
     for (let el: HTMLElement | null = span; el && el !== cell; el = el.parentElement) {
+      touch(el);
       allocated?.add(el);
       // A sole label wrapper may carry the item's outer spacing. The shared
       // row already owns that gap; do not charge it again inside each label.
@@ -609,10 +620,26 @@ export function applyTranslationTextConstraints(
   copies: ReadonlyMap<Node, Node>,
   translated: readonly HTMLElement[],
 ): ReadonlySet<HTMLElement> {
+  const previousTouched = constrainedNodesByCopyMap.get(copies);
+  if (previousTouched) {
+    for (const el of previousTouched) {
+      const baseline = baselineStyleByNode.get(el);
+      if (baseline !== undefined) el.style.cssText = baseline;
+    }
+    previousTouched.clear();
+  }
+  const touched = previousTouched ?? new Set<HTMLElement>();
+  constrainedNodesByCopyMap.set(copies, touched);
+  const touch = (el: HTMLElement) => {
+    if (!baselineStyleByNode.has(el)) baselineStyleByNode.set(el, el.style.cssText);
+    touched.add(el);
+  };
+
   const allocated = new Set<HTMLElement>();
   for (const { source, minimum } of plan.intrinsicLabels) {
     const copy = copies.get(source);
     if (!(copy instanceof HTMLElement) || !translated.some((span) => copy.contains(span))) continue;
+    touch(copy);
     Object.assign(copy.style, {
       width: 'max-content',
       minWidth: `${minimum}px`,
@@ -621,7 +648,10 @@ export function applyTranslationTextConstraints(
   }
   for (const { source, inlineSize } of plan.columns) {
     const copy = copies.get(source);
-    if (copy instanceof HTMLElement) copy.style.width = `${inlineSize}px`;
+    if (copy instanceof HTMLElement) {
+      touch(copy);
+      copy.style.width = `${inlineSize}px`;
+    }
   }
   for (const row of plan.rows) {
     const copy = copies.get(row.source);
@@ -653,8 +683,12 @@ export function applyTranslationTextConstraints(
     if (!needsBudget) continue;
     for (const hidden of row.hidden) {
       const el = copies.get(hidden);
-      if (el instanceof HTMLElement) el.style.display = 'none';
+      if (el instanceof HTMLElement) {
+        touch(el);
+        el.style.display = 'none';
+      }
     }
+    touch(copy);
     copy.style.columnGap = `${row.gap}px`;
     if (row.convert)
       Object.assign(copy.style, {
@@ -664,6 +698,7 @@ export function applyTranslationTextConstraints(
         alignItems: 'center',
       });
     for (const cell of cells) {
+      touch(cell.copy);
       Object.assign(cell.copy.style, {
         marginLeft: '0',
         marginRight: '0',
@@ -701,6 +736,7 @@ export function applyTranslationTextConstraints(
         cell.copy,
         translated,
         cell.copy.style.display.includes('flex'),
+        touch,
         allocated,
         true,
       );
@@ -715,10 +751,14 @@ export function applyTranslationTextConstraints(
     )
       continue;
     if (budget.formatting !== 'clamp' && budget.lineLimit === 1) {
+      touch(copy);
       const width = budget.inlineSize + (budget.borderBox ? budget.insets : 0);
       // Keep relative limits in CSS; parseFloat would turn 100% into 100px.
       // Intrinsic keywords are already accounted for by the measured source budget.
-      const maximum = `min(${width}px, ${copy.style.maxWidth})`;
+      const maximum =
+        copy.style.maxWidth && copy.style.maxWidth !== 'none'
+          ? `min(${width}px, ${copy.style.maxWidth})`
+          : `${width}px`;
       Object.assign(copy.style, {
         minWidth: '0',
         maxWidth: CSS.supports('max-width', maximum) ? maximum : `${width}px`,
@@ -727,11 +767,13 @@ export function applyTranslationTextConstraints(
         copy,
         translated,
         budget.formatting === 'flex',
+        touch,
         budget.formatting === 'atomic' ? allocated : undefined,
       );
     } else if (budget.blockSize > 0) {
       // Keep the source's multi-line clamp/height; never synthesize a single-line
       // contract for prose simply because it includes a hyperlink.
+      touch(copy);
       const s = copy.style;
       s.maxHeight = `${budget.blockSize + (budget.borderBox ? verticalInsets(s) : 0)}px`;
       s.overflow = 'hidden';

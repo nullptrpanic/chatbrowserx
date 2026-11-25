@@ -20,8 +20,13 @@ export interface TranslationElementFacts {
   overflowY: string;
   contain: string;
   transform: string;
+  translate: string;
+  scale: string;
+  rotate: string;
   filter: string;
+  backdropFilter: string;
   perspective: string;
+  containerType: string;
   willChange: string;
   clip: TranslationClipResult | undefined;
   hidden: boolean;
@@ -82,8 +87,13 @@ export function createTranslationGeometry(view: Window): TranslationGeometry {
       overflowY: s.overflowY || s.overflow,
       contain: s.contain,
       transform: s.transform,
+      translate: s.translate || 'none',
+      scale: s.scale || 'none',
+      rotate: s.rotate || 'none',
       filter: s.filter,
+      backdropFilter: s.backdropFilter || 'none',
       perspective: s.perspective,
+      containerType: s.containerType || 'normal',
       willChange: s.willChange,
       clip:
         localClip === undefined
@@ -109,10 +119,17 @@ export function createTranslationGeometry(view: Window): TranslationGeometry {
   const containingBlock = (f: Readonly<TranslationElementFacts>, position: string) =>
     (position === 'absolute' && f.position !== 'static') ||
     hasEffect(f.transform) ||
+    hasEffect(f.translate) ||
+    hasEffect(f.scale) ||
+    hasEffect(f.rotate) ||
     hasEffect(f.filter) ||
+    hasEffect(f.backdropFilter) ||
     hasEffect(f.perspective) ||
+    (!!f.containerType && f.containerType !== 'normal') ||
     /\b(layout|paint|strict|content)\b/.test(f.contain) ||
-    /\b(transform|filter|perspective)\b/.test(f.willChange) ||
+    /\b(transform|translate|scale|rotate|filter|backdrop-filter|perspective)\b/.test(
+      f.willChange,
+    ) ||
     f.contentVisibility === 'auto';
 
   return {

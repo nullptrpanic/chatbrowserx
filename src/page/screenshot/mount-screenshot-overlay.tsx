@@ -27,6 +27,7 @@ export function selectScreenshotRegion(
       inset: '0',
       zIndex: '2147483647',
       visibility: 'visible',
+      zoom: String(1 / (document.documentElement.currentCSSZoom || 1)),
     });
     const shadow = host.attachShadow({ mode: 'closed' });
     const mount = document.createElement('div');

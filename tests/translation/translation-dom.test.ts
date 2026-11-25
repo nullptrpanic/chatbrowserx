@@ -950,3 +950,41 @@ it('assigns distinct keys to multiple runs inside the same inline link so accept
   expect(failed).toEqual([]);
   expect(dom.missing()).toEqual([]);
 });
+
+it('excludes inline transformed spans and embedded canvas/svg fallback text in the second-pass walker', () => {
+  const { dom, area } = setup();
+  document.body.innerHTML =
+    '<p>Lead text <span style="display:inline;transform:rotate(45deg)">Rotated</span> <canvas>Canvas fallback</canvas> tail text.</p>';
+  dom.invalidate();
+  dom.update(area);
+
+  const texts = dom.missing().map((item) => item.text);
+  expect(texts.join(' ')).toContain('Lead text');
+  expect(texts.join(' ')).toContain('tail text.');
+  expect(texts.join(' ')).not.toContain('Rotated');
+  expect(texts.join(' ')).not.toContain('Canvas fallback');
+});
+
+it('does not persist a layout-failed translation into cache and preserves SVG xlink:href namespace', () => {
+  const { dom, area, layer } = setup();
+  document.body.innerHTML =
+    '<section><p>Hello world</p><svg><use xlink:href="#icon-arrow"></use></svg></section>';
+  dom.invalidate();
+  dom.update(area);
+  const [first] = dom.missing();
+  if (!first) throw new Error('Missing paragraph');
+
+  vi.spyOn(textConstraints, 'readTranslationTextConstraints').mockImplementationOnce(() => {
+    throw new Error('Transient layout failure');
+  });
+  expect(dom.accept({ blocks: [{ id: first.id, translation: '你好世界' }] })).toEqual([first.id]);
+  expect(dom.cache.size).toBe(0);
+
+  // Subsequent successful accept persists to cache and copies SVG xlink:href with XLink namespace.
+  dom.invalidate();
+  dom.update(area);
+  expect(dom.accept({ blocks: [{ id: first.id, translation: '你好世界' }] })).toEqual([]);
+  expect(dom.cache.size).toBe(1);
+  const copiedUse = layer.querySelector('use');
+  expect(copiedUse?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe('#icon-arrow');
+});

@@ -1,7 +1,4 @@
-import {
-  ChromeRuntimePort,
-  type RuntimePort,
-} from "../../platform/chrome/runtime-port";
+import { ChromeRuntimePort, type RuntimePort } from '../../platform/chrome/runtime-port';
 import {
   translationProgressSchema,
   translationTextResultSchema,
@@ -9,17 +6,14 @@ import {
   MAX_TRANSLATION_TEXT_REQUESTS,
   type TranslationLensOptions,
   type TranslationTextResult,
-} from "../../translation/region-translation";
-import { TranslationLensView } from "./translation-lens-view";
-import { intersectRegions, type TranslationRect } from "./translation-regions";
-import { TranslationDom } from "./translation-dom";
-import { collectTranslationContext } from "./translation-context";
+} from '../../translation/region-translation';
+import { TranslationLensView } from './translation-lens-view';
+import { intersectRegions, type TranslationRect } from './translation-regions';
+import { TranslationDom } from './translation-dom';
+import { collectTranslationContext } from './translation-context';
 
 const active = new WeakMap<Document, { sessionId: string; close(): void }>();
-const retained = new WeakMap<
-  Document,
-  { key: string; texts: TranslationDom["cache"] }
->();
+const retained = new WeakMap<Document, { key: string; texts: TranslationDom['cache'] }>();
 
 export function getTranslationSession(doc: Document = document): string | null {
   return active.get(doc)?.sessionId ?? null;
@@ -59,9 +53,7 @@ export function toggleTranslationLens(
   let cache = retained.get(doc);
   if (!options.cacheKey || cache?.key !== options.cacheKey) {
     retained.delete(doc);
-    cache = options.cacheKey
-      ? { key: options.cacheKey, texts: new Map() }
-      : undefined;
+    cache = options.cacheKey ? { key: options.cacheKey, texts: new Map() } : undefined;
     if (cache) retained.set(doc, cache);
   }
   let textTimer = 0,
@@ -78,32 +70,25 @@ export function toggleTranslationLens(
   const blockedTexts = () => new Set([...textPending, ...textFailed]);
   const dom = new TranslationDom(doc, view, domLayer, cache?.texts);
 
-  function status(value: "waiting" | "loading" | "ready" | "error") {
+  function status(value: 'waiting' | 'loading' | 'ready' | 'error') {
     const coverage = JSON.stringify(dom.report(textPending, textFailed));
     if (domLayer.dataset.translationCoverage !== coverage)
       domLayer.dataset.translationCoverage = coverage;
     const failure =
-      errors.get("session") ??
-      (dom.visible.some((e) => textFailed.has(e.id))
-        ? errors.get("text")
-        : undefined) ??
-      (dom.visible.some((e) => dom.layoutErrors.has(e.id))
-        ? "text/LAYOUT_UNAVAILABLE"
-        : undefined);
-    if (failure) return ui.status("error", failure);
+      errors.get('session') ??
+      (dom.visible.some((e) => textFailed.has(e.id)) ? errors.get('text') : undefined) ??
+      (dom.visible.some((e) => dom.layoutErrors.has(e.id)) ? 'text/LAYOUT_UNAVAILABLE' : undefined);
+    if (failure) return ui.status('error', failure);
     const unsupported =
-      value === "ready" &&
+      value === 'ready' &&
       (dom.unsupported.some((r) => intersectRegions(r, bounds())) ||
         dom.visible.some(
           (e) =>
-            dom.layoutUnsupported.has(e.id) &&
-            e.lines.some((r) => intersectRegions(r, bounds())),
+            dom.layoutUnsupported.has(e.id) && e.lines.some((r) => intersectRegions(r, bounds())),
         ));
-    ui.status(
-      unsupported ? "unsupported" : value === "error" ? "waiting" : value,
-    );
+    ui.status(unsupported ? 'unsupported' : value === 'error' ? 'waiting' : value);
   }
-  function fail(stage: "text" | "session", error: unknown) {
+  function fail(stage: 'text' | 'session', error: unknown) {
     // An invalid/failed stream must not leave its preview visible behind an error state.
     // Error cleanup takes precedence over deferring reflow during a gesture.
     if (scrollTimer) {
@@ -112,14 +97,14 @@ export function toggleTranslationLens(
     }
     const code =
       error &&
-      typeof error === "object" &&
-      "code" in error &&
-      typeof error.code === "string" &&
+      typeof error === 'object' &&
+      'code' in error &&
+      typeof error.code === 'string' &&
       /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
         ? error.code
-        : "INVALID_RESPONSE";
+        : 'INVALID_RESPONSE';
     errors.set(stage, `${stage}/${code}`);
-    status("error");
+    status('error');
   }
   ui.action.onclick = () => {
     void refresh(true);
@@ -128,16 +113,14 @@ export function toggleTranslationLens(
     return runtime.send({
       version: 1,
       requestId: `${sessionId}:${++requestSequence}`,
-      type: "translation.cancel",
+      type: 'translation.cancel',
       payload: { sessionId },
     });
   }
   async function refresh(retryOnly = false) {
     if (closed || refreshing) return;
     refreshing = true;
-    const retryIds = retryOnly
-      ? new Set([...textFailed, ...dom.layoutErrors])
-      : undefined;
+    const retryIds = retryOnly ? new Set([...textFailed, ...dom.layoutErrors]) : undefined;
     ++generation;
     view.clearTimeout(textTimer);
     textTimer = 0;
@@ -149,13 +132,13 @@ export function toggleTranslationLens(
     settleScroll();
     updateDom(bounds());
     dom.refresh(bounds(), retryIds);
-    status("loading");
+    status('loading');
     try {
       // Await cancellation before sending another batch with this session ID.
       const reply = await cancel();
       if (!reply.ok) throw reply.error;
     } catch (error) {
-      if (!closed) fail("session", error);
+      if (!closed) fail('session', error);
     } finally {
       refreshing = false;
       if (!closed) scheduleRead(bounds());
@@ -168,20 +151,19 @@ export function toggleTranslationLens(
   function scheduleRead(rect: TranslationRect) {
     if (closed || scrollTimer || refreshing) return;
     updateDom(rect);
-    if (errors.has("session")) return status("error");
+    if (errors.has('session')) return status('error');
     if (
       !textTimer &&
       (dom.needsReconcile ||
-        (textRequests < MAX_TRANSLATION_TEXT_REQUESTS &&
-          dom.missing(blockedTexts()).length))
+        (textRequests < MAX_TRANSLATION_TEXT_REQUESTS && dom.missing(blockedTexts()).length))
     )
       textTimer = view.setTimeout(() => {
         textTimer = 0;
         if (dom.needsReconcile) scheduleRead(bounds());
         else void readTexts();
       }, 150);
-    if (!dom.missing().length && !dom.needsReconcile) return status("ready");
-    status(textRequests ? "loading" : "waiting");
+    if (!dom.missing().length && !dom.needsReconcile) return status('ready');
+    status(textRequests ? 'loading' : 'waiting');
   }
   function redraw() {
     if (!closed) ui.redraw();
@@ -195,13 +177,10 @@ export function toggleTranslationLens(
     if (closed) return;
     if (
       event instanceof WheelEvent &&
-      (!event.isTrusted ||
-        event.ctrlKey ||
-        event.metaKey ||
-        (!event.deltaX && !event.deltaY))
+      (!event.isTrusted || event.ctrlKey || event.metaKey || (!event.deltaX && !event.deltaY))
     )
       return;
-    if (event?.type === "scroll" || event?.type === "wheel") {
+    if (event?.type === 'scroll' || event?.type === 'wheel') {
       // Synchronize before the browser paints, not after the next frame's source scan.
       // Capture wheel intent before custom scrollers move their content via CSS. Those
       // gestures need the same lifecycle even when no native scroll event is dispatched.
@@ -234,7 +213,7 @@ export function toggleTranslationLens(
       closed ||
       refreshing ||
       scrollTimer ||
-      errors.has("session") ||
+      errors.has('session') ||
       textRequests >= MAX_TRANSLATION_TEXT_REQUESTS ||
       doc.hidden
     )
@@ -260,7 +239,10 @@ export function toggleTranslationLens(
       const failed = dom.accept(result, true);
       if (failed.length) {
         failed.forEach((id) => textFailed.add(id));
-        fail("text", { code: "LAYOUT_UNAVAILABLE" });
+        const hasMarkupError = failed.some((id) => !dom.layoutErrors.has(id));
+        fail('text', {
+          code: hasMarkupError ? 'TRANSLATION_RESPONSE_INVALID' : 'LAYOUT_UNAVAILABLE',
+        });
       }
       // A cumulative stream can deliver many rows before the page can answer messages.
       // Keep the first preview immediate, then paint only the latest validated snapshot.
@@ -282,8 +264,7 @@ export function toggleTranslationLens(
       if (
         result.blocks.length <= displayed ||
         result.blocks.some((block) => !ids.has(block.id)) ||
-        new Set(result.blocks.map((block) => block.id)).size !==
-          result.blocks.length
+        new Set(result.blocks.map((block) => block.id)).size !== result.blocks.length
       )
         return;
       displayed = result.blocks.length;
@@ -305,7 +286,7 @@ export function toggleTranslationLens(
       const response = await runtime.send({
         version: 1,
         requestId,
-        type: "translation.read",
+        type: 'translation.read',
         payload: {
           sessionId,
           texts,
@@ -322,26 +303,33 @@ export function toggleTranslationLens(
       updateDom(bounds());
       const result = translationTextResultSchema.parse(response.data);
       const returned = new Set(result.blocks.map((block) => block.id));
-      if (
-        returned.size !== result.blocks.length ||
-        result.blocks.some((b) => !ids.has(b.id))
-      )
+      if (returned.size !== result.blocks.length || result.blocks.some((b) => !ids.has(b.id)))
         throw new TranslationResponseError();
       validateCache(result);
       const failed = dom.accept(result);
+      const failedSet = new Set(failed);
+      for (const id of returned) {
+        if (!failedSet.has(id)) textFailed.delete(id);
+      }
       if (failed.length) {
         failed.forEach((id) => textFailed.add(id));
-        fail("text", { code: "LAYOUT_UNAVAILABLE" });
+        const hasMarkupError = failed.some((id) => !dom.layoutErrors.has(id));
+        fail('text', {
+          code: hasMarkupError ? 'TRANSLATION_RESPONSE_INVALID' : 'LAYOUT_UNAVAILABLE',
+        });
       }
       const missing = [...ids].filter((id) => !returned.has(id));
       if (missing.length) {
         missing.forEach((id) => textFailed.add(id));
-        fail("text", { code: "TRANSLATION_RESPONSE_INVALID" });
+        fail('text', { code: 'TRANSLATION_RESPONSE_INVALID' });
+      }
+      if (!failed.length && !missing.length && textFailed.size === 0) {
+        errors.delete('text');
       }
     } catch (error) {
       if (!closed && requestGeneration === generation) {
         ids.forEach((id) => textFailed.add(id));
-        fail("text", error);
+        fail('text', error);
       }
     } finally {
       cleanup();
@@ -363,17 +351,15 @@ export function toggleTranslationLens(
     if (event.target instanceof Element && dom.motion(event.target)) redraw();
   };
   const animationEvents = [
-    "transitionrun",
-    "transitionend",
-    "transitioncancel",
-    "animationstart",
-    "animationend",
-    "animationcancel",
+    'transitionrun',
+    'transitionend',
+    'transitioncancel',
+    'animationstart',
+    'animationend',
+    'animationcancel',
   ] as const;
   const mutations = new MutationObserver((records) => {
-    const source = records.filter(
-      (r) => r.target !== host && !host.contains(r.target),
-    );
+    const source = records.filter((r) => r.target !== host && !host.contains(r.target));
     if (source.length && dom.mutate(source)) redraw();
   });
   mutations.observe(doc.documentElement, {
@@ -383,10 +369,7 @@ export function toggleTranslationLens(
     attributes: true,
     attributeOldValue: true,
   });
-  const resize =
-    typeof ResizeObserver === "undefined"
-      ? null
-      : new ResizeObserver(() => changed());
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => changed());
   resize?.observe(doc.documentElement);
   function close() {
     if (closed) return;
@@ -394,32 +377,31 @@ export function toggleTranslationLens(
     for (const cleanup of textPreviews) cleanup();
     view.clearTimeout(textTimer);
     view.clearTimeout(scrollTimer);
-    view.removeEventListener("resize", invalidate);
-    view.removeEventListener("scroll", invalidate, true);
-    view.removeEventListener("wheel", invalidate, true);
-    view.removeEventListener("pagehide", close);
-    doc.removeEventListener("load", changed, true);
-    for (const event of animationEvents)
-      view.removeEventListener(event, motion, true);
-    doc.fonts?.removeEventListener("loadingdone", changed);
+    view.removeEventListener('resize', invalidate);
+    view.removeEventListener('scroll', invalidate, true);
+    view.removeEventListener('wheel', invalidate, true);
+    view.removeEventListener('pagehide', close);
+    doc.removeEventListener('load', changed, true);
+    for (const event of animationEvents) view.removeEventListener(event, motion, true);
+    doc.fonts?.removeEventListener('loadingdone', changed);
     mutations.disconnect();
     resize?.disconnect();
-    doc.removeEventListener("visibilitychange", visibility);
-    view.visualViewport?.removeEventListener("resize", invalidate);
+    doc.removeEventListener('visibilitychange', visibility);
+    view.visualViewport?.removeEventListener('resize', invalidate);
+    dom.dispose();
     ui.close();
     active.delete(doc);
     void cancel().catch(() => undefined);
   }
-  view.addEventListener("resize", invalidate);
-  view.addEventListener("scroll", invalidate, true);
-  view.addEventListener("wheel", invalidate, { capture: true, passive: true });
-  view.addEventListener("pagehide", close);
-  doc.addEventListener("load", changed, true);
-  for (const event of animationEvents)
-    view.addEventListener(event, motion, true);
-  doc.fonts?.addEventListener("loadingdone", changed);
-  doc.addEventListener("visibilitychange", visibility);
-  view.visualViewport?.addEventListener("resize", invalidate);
+  view.addEventListener('resize', invalidate);
+  view.addEventListener('scroll', invalidate, true);
+  view.addEventListener('wheel', invalidate, { capture: true, passive: true });
+  view.addEventListener('pagehide', close);
+  doc.addEventListener('load', changed, true);
+  for (const event of animationEvents) view.addEventListener(event, motion, true);
+  doc.fonts?.addEventListener('loadingdone', changed);
+  doc.addEventListener('visibilitychange', visibility);
+  view.visualViewport?.addEventListener('resize', invalidate);
   active.set(doc, { sessionId, close });
   // Acknowledge the session before a large page's layout / source scan can delay the reply.
   redraw();

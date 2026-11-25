@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isUsableSelection, normalizeSelection } from './selection-geometry';
 import type { ScreenshotDrag, ScreenshotRect, ScreenshotSelection } from './screenshot-types';
 
@@ -22,10 +22,10 @@ function toSelection(rect: ScreenshotRect, view: Window): ScreenshotSelection {
 export function ScreenshotOverlay({ view, onComplete, onCancel }: ScreenshotOverlayProps) {
   const drag = useRef<ScreenshotDrag | null>(null);
   const [rect, setRect] = useState<ScreenshotRect | null>(null);
-  const viewport = useMemo(
-    () => ({ width: view.innerWidth, height: view.innerHeight }),
-    [view, view.innerHeight, view.innerWidth],
-  );
+  const [viewport, setViewport] = useState(() => ({
+    width: view.innerWidth,
+    height: view.innerHeight,
+  }));
 
   useEffect(() => {
     /** Cancels selection through the standard keyboard escape gesture. */
@@ -36,6 +36,7 @@ export function ScreenshotOverlay({ view, onComplete, onCancel }: ScreenshotOver
     function handleResize(): void {
       drag.current = null;
       setRect(null);
+      setViewport({ width: view.innerWidth, height: view.innerHeight });
     }
     view.addEventListener('keydown', handleKeyDown, true);
     view.addEventListener('resize', handleResize);
@@ -68,11 +69,23 @@ export function ScreenshotOverlay({ view, onComplete, onCancel }: ScreenshotOver
   /** Finishes pointer capture while leaving the rectangle available for confirmation. */
   function handlePointerUp(event: React.PointerEvent<HTMLDivElement>): void {
     if (drag.current === null) return;
-    event.currentTarget.releasePointerCapture(event.pointerId);
+    if (
+      typeof event.currentTarget.hasPointerCapture !== 'function' ||
+      event.currentTarget.hasPointerCapture(event.pointerId)
+    ) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     drag.current = { ...drag.current, endX: event.clientX, endY: event.clientY };
     const next = normalizeSelection(drag.current, viewport);
     setRect(isUsableSelection(next) ? next : null);
     drag.current = null;
+  }
+
+  /** Clears an in-progress drag if the browser cancels or revokes pointer capture. */
+  function handlePointerCancel(): void {
+    if (drag.current === null) return;
+    drag.current = null;
+    setRect(null);
   }
 
   return (
@@ -81,6 +94,8 @@ export function ScreenshotOverlay({ view, onComplete, onCancel }: ScreenshotOver
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
     >
       <style>{`
         :host { all: initial; }

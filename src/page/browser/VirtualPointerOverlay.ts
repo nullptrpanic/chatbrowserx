@@ -35,11 +35,13 @@ export class VirtualPointerOverlay {
     this.#host = document_.createElement('div');
     this.#host.dataset.chatbrowserxOverlay = 'virtual-pointer';
     Object.assign(this.#host.style, {
+      all: 'initial',
       position: 'fixed',
       inset: '0',
       pointerEvents: 'none',
       zIndex: '2147483647',
       overflow: 'hidden',
+      zoom: String(1 / (document_.documentElement?.currentCSSZoom || 1)),
     });
     this.#shadow = this.#host.attachShadow({ mode: 'open' });
     const style = document_.createElement('style');
@@ -116,6 +118,7 @@ export class VirtualPointerOverlay {
       this.#cursor.style.opacity = '0';
       return;
     }
+    this.#host.style.zoom = String(1 / (this.#document.documentElement?.currentCSSZoom || 1));
     this.#cursor.style.transitionDuration = '0ms';
     this.#cursor.style.opacity = '0';
     this.#cursor.style.transform = `translate3d(${effect.fromX}px, ${effect.fromY}px, 0)`;
