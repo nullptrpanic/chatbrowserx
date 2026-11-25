@@ -16,39 +16,103 @@ interface ParsedMarkdownTable {
   readonly nextIndex: number;
 }
 
+const trailingPunctuationChars = new Set([
+  '.',
+  ',',
+  ';',
+  ':',
+  '!',
+  '?',
+  '。',
+  '，',
+  '；',
+  '：',
+  '！',
+  '？',
+  "'",
+  '"',
+]);
+
+const matchingOpenBracket: Readonly<Record<string, string>> = {
+  ')': '(',
+  ']': '[',
+  '}': '{',
+};
+
+function countChar(text: string, target: string): number {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === target) count += 1;
+  }
+  return count;
+}
+
+/** Strips sentence-ending punctuation and unmatched closing brackets from a bare URL token. */
+function splitTrailingUrlPunctuation(token: string): {
+  readonly url: string;
+  readonly trailing: string;
+} {
+  let end = token.length;
+  while (end > 0) {
+    const last = token[end - 1] ?? '';
+    if (trailingPunctuationChars.has(last)) {
+      end -= 1;
+      continue;
+    }
+    const open = matchingOpenBracket[last];
+    if (open !== undefined) {
+      const candidate = token.slice(0, end);
+      if (countChar(candidate, last) > countChar(candidate, open)) {
+        end -= 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return {
+    url: token.slice(0, end),
+    trailing: token.slice(end),
+  };
+}
+
 /** Renders a safe inline Markdown subset while React escapes all remaining text. */
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
-  return text.split(inlinePattern).map((part, index) => {
+  return text.split(inlinePattern).flatMap((part, index): ReactNode[] => {
     const key = `${keyPrefix}:${String(index)}`;
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
+    if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) {
+      return [
         <code className="markdown-inline-code" key={`${key}:code`}>
           {part.slice(1, -1)}
-        </code>
-      );
+        </code>,
+      ];
     }
     if (
-      (part.startsWith('**') && part.endsWith('**')) ||
-      (part.startsWith('__') && part.endsWith('__'))
+      part.length > 4 &&
+      ((part.startsWith('**') && part.endsWith('**')) ||
+        (part.startsWith('__') && part.endsWith('__')))
     ) {
-      return <strong key={`${key}:strong`}>{renderInline(part.slice(2, -2), key)}</strong>;
+      return [<strong key={`${key}:strong`}>{renderInline(part.slice(2, -2), key)}</strong>];
     }
     const markdownLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(part);
     if (markdownLink !== null) {
-      return (
+      return [
         <a key={`${key}:link`} href={markdownLink[2]} target="_blank" rel="noreferrer noopener">
           {markdownLink[1]}
-        </a>
-      );
+        </a>,
+      ];
     }
     if (/^https?:\/\//.test(part)) {
-      return (
-        <a key={`${key}:link`} href={part} target="_blank" rel="noreferrer noopener">
-          {part}
-        </a>
-      );
+      const { url, trailing } = splitTrailingUrlPunctuation(part);
+      if (url.length > 'https://'.length || (url.startsWith('http://') && url.length > 7)) {
+        const link = (
+          <a key={`${key}:link`} href={url} target="_blank" rel="noreferrer noopener">
+            {url}
+          </a>
+        );
+        return trailing.length > 0 ? [link, trailing] : [link];
+      }
     }
-    return part;
+    return [part];
   });
 }
 
@@ -328,7 +392,7 @@ export function RestrictedMarkdown({ text }: { readonly text: string }) {
     <div className="message-markdown">
       {blocks.flatMap((block, blockIndex) => {
         const key = String(blockIndex);
-        if (block.startsWith('```') && block.endsWith('```')) {
+        if (block.length >= 6 && block.startsWith('```') && block.endsWith('```')) {
           const fence = parseFence(block);
           return (
             <pre

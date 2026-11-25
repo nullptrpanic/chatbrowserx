@@ -109,4 +109,45 @@ describe('HistoryView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('操作失败，请重试。');
     expect(screen.getByRole('button', { name: '确认删除：Older task' })).toBeVisible();
   });
+
+  it('disables the delete button while deletion is in flight and localizes aria-labels', async () => {
+    let finishDelete!: () => void;
+    const onDelete = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDelete = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    render(
+      <HistoryView
+        conversations={[
+          {
+            id: 'conversation_old',
+            title: 'Older task',
+            tabId: 9,
+            createdAt: 800,
+            updatedAt: 1_000,
+            taskStatus: 'failed',
+          },
+        ]}
+        activeId={null}
+        t={createTranslator('en')}
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClear={vi.fn(async () => undefined)}
+        onDelete={onDelete}
+      />,
+    );
+
+    const deleteButton = screen.getByRole('button', { name: 'Delete conversation: Older task' });
+    await user.click(deleteButton);
+    const confirmButton = screen.getByRole('button', { name: 'Confirm delete: Older task' });
+    await user.click(confirmButton);
+    expect(confirmButton).toBeDisabled();
+    expect(onDelete).toHaveBeenCalledTimes(1);
+
+    finishDelete();
+    await vi.waitFor(() => expect(confirmButton).not.toBeDisabled());
+  });
 });

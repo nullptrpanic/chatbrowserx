@@ -1,5 +1,5 @@
 import { Check, Copy, Eraser, ExternalLink, Globe2, Reply } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type {
   PanelMessage,
@@ -12,6 +12,11 @@ import type { AttachmentDraftClient } from './use-image-draft';
 import { copyMessageToClipboard } from './copy-message';
 import { MessageImages } from './MessageImages';
 import { RestrictedMarkdown } from './RestrictedMarkdown';
+
+const messageTimeFormat = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+});
 
 export interface MessageItemProps {
   readonly message: PanelMessage;
@@ -55,6 +60,19 @@ export function MessageItem({
   const [faviconFailed, setFaviconFailed] = useState(false);
   const [confirmingContextClear, setConfirmingContextClear] = useState(false);
   const [clearingContext, setClearingContext] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
   const displayedAt =
     message.role === 'assistant' ? (run?.startedAt ?? message.createdAt) : message.createdAt;
   const sourcePage = message.role === 'user' ? message.sourcePage : undefined;
@@ -161,10 +179,7 @@ export function MessageItem({
             </button>
           )}
           <time dateTime={new Date(displayedAt).toISOString()}>
-            {new Intl.DateTimeFormat(undefined, {
-              hour: '2-digit',
-              minute: '2-digit',
-            }).format(displayedAt)}
+            {messageTimeFormat.format(displayedAt)}
           </time>
         </header>
         {message.replyTo === undefined ? null : (
@@ -244,8 +259,13 @@ export function MessageItem({
                   client: attachments,
                 })
                   .then(() => {
+                    if (!mountedRef.current) return;
                     setCopied(true);
-                    setTimeout(() => setCopied(false), 1_500);
+                    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = setTimeout(() => {
+                      copyTimerRef.current = null;
+                      setCopied(false);
+                    }, 1_500);
                   })
                   .catch(noop);
               }}

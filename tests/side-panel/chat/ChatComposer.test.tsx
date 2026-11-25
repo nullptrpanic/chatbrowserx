@@ -433,4 +433,68 @@ describe('ChatComposer', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('已有任务运行中');
     expect(screen.getByRole('textbox')).toHaveValue('Keep this draft');
   });
+
+  it('closes the screenshot menu on Escape and outside pointerdown', async () => {
+    const client = {
+      captureScreenshot: vi.fn(async () => null),
+    } as unknown as PanelClient;
+    const user = userEvent.setup();
+
+    render(
+      <ChatComposer
+        client={client}
+        attachments={{ addFiles: vi.fn(async () => []), get: vi.fn(async () => undefined) }}
+        text=""
+        running={false}
+        taskLocked={false}
+        hasToken
+        t={createTranslator('zh-CN')}
+        onTextChange={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '截图' }));
+    expect(screen.getByRole('menu')).toBeVisible();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '截图' }));
+    expect(screen.getByRole('menu')).toBeVisible();
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('surfaces specific attachment policy errors instead of a generic failure', async () => {
+    const { AttachmentPolicyError } = await import('../../../src/attachments/attachment-service');
+    const client = {
+      captureScreenshot: vi.fn(async () => null),
+    } as unknown as PanelClient;
+    const user = userEvent.setup();
+    const oversized = new File(['x'], 'big.png', { type: 'image/png' });
+
+    render(
+      <ChatComposer
+        client={client}
+        attachments={{
+          addFiles: vi.fn(async () => {
+            throw new AttachmentPolicyError('IMAGE_TOO_LARGE');
+          }),
+          get: vi.fn(async () => undefined),
+        }}
+        text=""
+        running={false}
+        taskLocked={false}
+        hasToken
+        t={createTranslator('zh-CN')}
+        onTextChange={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await user.upload(screen.getByLabelText('添加图片'), oversized);
+    expect(await screen.findByRole('alert')).toHaveTextContent('单张图片不能超过 10 MB');
+  });
 });

@@ -17,6 +17,15 @@ export interface SettingsViewProps {
   readonly onSyncToken: (selection: CredentialSyncSelection) => Promise<CredentialSyncStatus>;
 }
 
+function isValidSandboxServerUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /** Renders registered provider settings plus the optional Sandbox connection. */
 export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: SettingsViewProps) {
   const [providerId, setProviderId] = useState(settings.providerId ?? '');
@@ -41,6 +50,9 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     readonly snapshot?: PanelSettingsSnapshot;
   } | null>(null);
   const syncRequest = useRef(0);
+  const accessTokenDirty = useRef(false);
+  const sandboxTokenDirty = useRef(false);
+  const mountedRef = useRef(true);
   const visibleModelIds = [
     ...new Set(models.filter((item) => !item.hidden).map((item) => item.id)),
   ];
@@ -77,15 +89,22 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
   ]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     void onLoad()
       .then((loaded) => {
         if (!active) return;
         setLoadFailed(false);
-        setAccessToken(loaded.accessToken);
+        if (!accessTokenDirty.current) setAccessToken(loaded.accessToken);
         setModels(loaded.models ?? []);
         setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
-        setSandboxToken(loaded.sandboxToken ?? '');
+        if (!sandboxTokenDirty.current) setSandboxToken(loaded.sandboxToken ?? '');
       })
       .catch(() => {
         if (active) setLoadFailed(true);
@@ -119,19 +138,39 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     }
   }
 
-  /** Saves the visible settings while omitting credential fields the user leaves blank. */
+  /** Validates fields across all tabs, persists changes, and refreshes model metadata separately. */
   async function save(): Promise<void> {
+    const trimmedModel = model.trim();
+    const trimmedReasoningEffort = reasoningEffort.trim();
+    const trimmedAuthPath = authPath.trim();
+    const trimmedSandboxServer = sandboxServer.trim();
+
+    if (
+      trimmedModel.length === 0 ||
+      trimmedReasoningEffort.length === 0 ||
+      (credentialSource === 'sandbox' && trimmedAuthPath.length === 0)
+    ) {
+      setActiveTab('general');
+      setStatus('error');
+      return;
+    }
+    if (trimmedSandboxServer.length > 0 && !isValidSandboxServerUrl(trimmedSandboxServer)) {
+      setActiveTab('sandbox');
+      setStatus('error');
+      return;
+    }
+
     setLoadFailed(false);
     setStatus('saving');
     const input: SavePanelSettingsInput = {
       ...(providerId ? { providerId } : {}),
-      model: model.trim(),
-      reasoningEffort,
+      model: trimmedModel,
+      reasoningEffort: trimmedReasoningEffort,
       systemPrompt,
       language,
       credentialSource: credentialSource,
-      authPath: authPath.trim(),
-      sandboxServer: sandboxServer.trim(),
+      authPath: trimmedAuthPath,
+      sandboxServer: trimmedSandboxServer,
       ...(credentialSource !== 'manual' || accessToken.trim().length === 0
         ? {}
         : { accessToken: accessToken.trim() }),
@@ -139,13 +178,20 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     };
     try {
       await onSave(input);
+    } catch {
+      if (mountedRef.current) setStatus('error');
+      return;
+    }
+    if (!mountedRef.current) return;
+    clearSyncResult();
+    setStatus('saved');
+    try {
       const loaded = await onLoad();
+      if (!mountedRef.current) return;
       setModels(loaded.models ?? []);
       setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
-      clearSyncResult();
-      setStatus('saved');
     } catch {
-      setStatus('error');
+      if (mountedRef.current) setModelDiscoveryFailed(true);
     }
   }
 
@@ -205,6 +251,7 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                     setReasoningEffort(selected.defaults.reasoningEffort);
                     setAuthPath(selected.defaults.authPath);
                     setCredentialSource('manual');
+                    accessTokenDirty.current = true;
                     setAccessToken('');
                     setModels([]);
                     clearSyncResult();
@@ -293,7 +340,10 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                     : t('providerToken')
                 }
                 value={accessToken}
-                onChange={setAccessToken}
+                onChange={(value) => {
+                  accessTokenDirty.current = true;
+                  setAccessToken(value);
+                }}
                 t={t}
               />
             )}
@@ -411,7 +461,10 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
               label={t('sandboxToken')}
               hint={settings.hasSandboxToken ? t('tokenStored') : t('sandboxToken')}
               value={sandboxToken}
-              onChange={setSandboxToken}
+              onChange={(value) => {
+                sandboxTokenDirty.current = true;
+                setSandboxToken(value);
+              }}
               t={t}
             />
           </div>

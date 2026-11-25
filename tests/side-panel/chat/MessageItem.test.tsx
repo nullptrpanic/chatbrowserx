@@ -1,79 +1,70 @@
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createTranslator } from "../../../src/shared/i18n/i18n";
-import { copyMessageToClipboard } from "../../../src/side-panel/chat/copy-message";
-import { MessageItem } from "../../../src/side-panel/chat/MessageItem";
-import type {
-  PanelMessage,
-  PanelTask,
-} from "../../../src/shared/protocol/panel-types";
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTranslator } from '../../../src/shared/i18n/i18n';
+import { copyMessageToClipboard } from '../../../src/side-panel/chat/copy-message';
+import { MessageItem } from '../../../src/side-panel/chat/MessageItem';
+import type { PanelMessage, PanelTask } from '../../../src/shared/protocol/panel-types';
 
-const t = createTranslator("zh-CN");
+const t = createTranslator('zh-CN');
 const attachments = {
   addFiles: vi.fn(async () => []),
   get: vi.fn(async (id: string) => ({
     id,
-    blob: new Blob(["png"], { type: "image/png" }),
-    mimeType: "image/png",
+    blob: new Blob(['png'], { type: 'image/png' }),
+    mimeType: 'image/png',
     byteSize: 3,
     width: 10,
     height: 10,
-    source: "file" as const,
+    source: 'file' as const,
     createdAt: 1_000,
-    fileName: "photo.png",
+    fileName: 'photo.png',
   })),
 };
-const originalClipboard = Object.getOwnPropertyDescriptor(
-  navigator,
-  "clipboard",
-);
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 
 afterEach(() => {
   vi.unstubAllGlobals();
   if (originalClipboard === undefined) {
-    Reflect.deleteProperty(navigator, "clipboard");
+    Reflect.deleteProperty(navigator, 'clipboard');
   } else {
-    Object.defineProperty(navigator, "clipboard", originalClipboard);
+    Object.defineProperty(navigator, 'clipboard', originalClipboard);
   }
 });
 
 function readBlobText(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.addEventListener("load", () => resolve(String(reader.result ?? "")));
-    reader.addEventListener("error", () =>
-      reject(new Error("Test Blob could not be read.")),
-    );
+    reader.addEventListener('load', () => resolve(String(reader.result ?? '')));
+    reader.addEventListener('error', () => reject(new Error('Test Blob could not be read.')));
     reader.readAsText(blob);
   });
 }
 
 function requireBlob(value: ClipboardItemData | undefined): Blob {
-  if (!(value instanceof Blob))
-    throw new Error("Expected clipboard data to be a Blob.");
+  if (!(value instanceof Blob)) throw new Error('Expected clipboard data to be a Blob.');
   return value;
 }
 
-describe("MessageItem", () => {
-  it("shows the public summary beside streaming text and removes it when the answer completes", () => {
+describe('MessageItem', () => {
+  it('shows the public summary beside streaming text and removes it when the answer completes', () => {
     const message: PanelMessage = {
-      id: "answer",
-      taskId: "task",
-      role: "assistant",
-      status: "streaming",
-      text: "Answer in progress.",
+      id: 'answer',
+      taskId: 'task',
+      role: 'assistant',
+      status: 'streaming',
+      text: 'Answer in progress.',
       attachmentIds: [],
       createdAt: 1,
       updatedAt: 1,
     };
     const task: PanelTask = {
-      id: "task",
+      id: 'task',
       latestRunId: null,
       runs: [],
-      detailLevel: "summary",
-      status: "planning",
-      goal: "Answer",
+      detailLevel: 'summary',
+      status: 'planning',
+      goal: 'Answer',
       tabId: 1,
       createdAt: 1,
       updatedAt: 2,
@@ -84,57 +75,43 @@ describe("MessageItem", () => {
       events: [],
       toolResults: [],
       supplements: [],
-      reasoningSummary: "Checking the available evidence.",
+      reasoningSummary: 'Checking the available evidence.',
     };
     const { rerender } = render(
-      <MessageItem
-        message={message}
-        task={task}
-        attachments={attachments}
-        t={t}
-      />,
+      <MessageItem message={message} task={task} attachments={attachments} t={t} />,
     );
-    expect(screen.getByText(task.reasoningSummary ?? "")).toBeVisible();
+    expect(screen.getByText(task.reasoningSummary ?? '')).toBeVisible();
     expect(screen.getByText(message.text)).toBeVisible();
     rerender(
       <MessageItem
-        message={{ ...message, status: "complete", text: "Final answer." }}
-        task={{ ...task, status: "completed" }}
+        message={{ ...message, status: 'complete', text: 'Final answer.' }}
+        task={{ ...task, status: 'completed' }}
         attachments={attachments}
         t={t}
       />,
     );
-    expect(
-      screen.queryByText("Checking the available evidence."),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText("Final answer.")).toBeVisible();
+    expect(screen.queryByText('Checking the available evidence.')).not.toBeInTheDocument();
+    expect(screen.getByText('Final answer.')).toBeVisible();
   });
 
-  it.each([
-    "planning",
-    "queued",
-    "waiting_for_auth",
-    "paused",
-    "completed",
-    "failed",
-  ] as const)(
-    "does not tell the user to submit again when the owning run is %s",
+  it.each(['planning', 'queued', 'waiting_for_auth', 'paused', 'completed', 'failed'] as const)(
+    'does not tell the user to submit again when the owning run is %s',
     (status) => {
       render(
         <MessageItem
           message={{
-            id: "assistant_continuing",
-            taskId: "task_1",
-            runId: "run_1",
-            role: "assistant",
-            status: "interrupted",
-            text: "Preserved response",
+            id: 'assistant_continuing',
+            taskId: 'task_1',
+            runId: 'run_1',
+            role: 'assistant',
+            status: 'interrupted',
+            text: 'Preserved response',
             attachmentIds: [],
             createdAt: 1_000,
             updatedAt: 1_100,
           }}
           run={{
-            id: "run_1",
+            id: 'run_1',
             attempt: 1,
             status,
             startedAt: 1_000,
@@ -145,20 +122,20 @@ describe("MessageItem", () => {
           t={t}
         />,
       );
-      expect(screen.getByText("Preserved response")).toBeVisible();
-      expect(screen.queryByText(t("interrupted"))).not.toBeInTheDocument();
+      expect(screen.getByText('Preserved response')).toBeVisible();
+      expect(screen.queryByText(t('interrupted'))).not.toBeInTheDocument();
     },
   );
 
-  it("explains that the next submission continues an interrupted task", () => {
+  it('explains that the next submission continues an interrupted task', () => {
     render(
       <MessageItem
         message={{
-          id: "assistant_interrupted",
-          taskId: "task_interrupted",
-          role: "assistant",
-          status: "interrupted",
-          text: "已保留的部分回复",
+          id: 'assistant_interrupted',
+          taskId: 'task_interrupted',
+          role: 'assistant',
+          status: 'interrupted',
+          text: '已保留的部分回复',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -168,59 +145,48 @@ describe("MessageItem", () => {
       />,
     );
 
-    expect(
-      screen.getByText("本次输出已中断；下一次提交将在当前任务中继续。"),
-    ).toBeVisible();
+    expect(screen.getByText('本次输出已中断；下一次提交将在当前任务中继续。')).toBeVisible();
     expect(screen.queryByText(/点击继续/)).not.toBeInTheDocument();
   });
 
-  it("offers Reply beside Copy for a completed assistant answer", async () => {
+  it('offers Reply beside Copy for a completed assistant answer', async () => {
     const user = userEvent.setup();
     const onReply = vi.fn();
     const message = {
-      id: "assistant_reply_target",
-      taskId: "task_reply_target",
-      role: "assistant" as const,
-      status: "complete" as const,
-      text: "这是需要继续追问的完整回答。",
+      id: 'assistant_reply_target',
+      taskId: 'task_reply_target',
+      role: 'assistant' as const,
+      status: 'complete' as const,
+      text: '这是需要继续追问的完整回答。',
       attachmentIds: [],
       createdAt: 1_000,
       updatedAt: 1_000,
     };
 
-    render(
-      <MessageItem
-        message={message}
-        attachments={attachments}
-        t={t}
-        onReply={onReply}
-      />,
-    );
+    render(<MessageItem message={message} attachments={attachments} t={t} onReply={onReply} />);
 
-    const actions = screen.getByRole("button", { name: "复制" }).parentElement;
+    const actions = screen.getByRole('button', { name: '复制' }).parentElement;
     expect(actions).not.toBeNull();
-    expect(
-      within(actions as HTMLElement).getByRole("button", { name: "回复" }),
-    ).toBeVisible();
+    expect(within(actions as HTMLElement).getByRole('button', { name: '回复' })).toBeVisible();
 
-    await user.click(screen.getByRole("button", { name: "回复" }));
+    await user.click(screen.getByRole('button', { name: '回复' }));
     expect(onReply).toHaveBeenCalledWith(message);
   });
 
-  it("renders the replied answer snapshot inside the sent user bubble", () => {
+  it('renders the replied answer snapshot inside the sent user bubble', () => {
     render(
       <MessageItem
         message={{
-          id: "user_reply",
-          taskId: "task_reply",
-          role: "user",
-          status: "complete",
-          text: "这里能再解释一下吗？",
+          id: 'user_reply',
+          taskId: 'task_reply',
+          role: 'user',
+          status: 'complete',
+          text: '这里能再解释一下吗？',
           attachmentIds: [],
           replyTo: {
-            messageId: "assistant_older",
-            taskId: "task_older",
-            excerpt: "这是之前回答中需要继续讨论的部分。",
+            messageId: 'assistant_older',
+            taskId: 'task_older',
+            excerpt: '这是之前回答中需要继续讨论的部分。',
             attachmentCount: 0,
             createdAt: 900,
           },
@@ -232,20 +198,20 @@ describe("MessageItem", () => {
       />,
     );
 
-    const quote = screen.getByText("这是之前回答中需要继续讨论的部分。");
-    expect(quote.closest(".message-reply-reference")).not.toBeNull();
-    expect(quote.closest(".message-bubble")).not.toBeNull();
+    const quote = screen.getByText('这是之前回答中需要继续讨论的部分。');
+    expect(quote.closest('.message-reply-reference')).not.toBeNull();
+    expect(quote.closest('.message-bubble')).not.toBeNull();
   });
 
-  it("renders assistant content inside a left-aligned message bubble", () => {
+  it('renders assistant content inside a left-aligned message bubble', () => {
     render(
       <MessageItem
         message={{
-          id: "assistant_1",
-          taskId: "task_1",
-          role: "assistant",
-          status: "complete",
-          text: "这是回复内容。",
+          id: 'assistant_1',
+          taskId: 'task_1',
+          role: 'assistant',
+          status: 'complete',
+          text: '这是回复内容。',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -255,26 +221,22 @@ describe("MessageItem", () => {
       />,
     );
 
+    expect(screen.getByText('这是回复内容。').closest('.message-bubble')).not.toBeNull();
+    expect(screen.getByRole('article')).toHaveClass('message-assistant');
     expect(
-      screen.getByText("这是回复内容。").closest(".message-bubble"),
-    ).not.toBeNull();
-    expect(screen.getByRole("article")).toHaveClass("message-assistant");
-    expect(
-      screen
-        .getByRole("button", { name: "复制" })
-        .querySelector(".lucide-copy"),
+      screen.getByRole('button', { name: '复制' }).querySelector('.lucide-copy'),
     ).not.toBeNull();
   });
 
-  it("renders the existing copy action for a user message", () => {
+  it('renders the existing copy action for a user message', () => {
     render(
       <MessageItem
         message={{
-          id: "user_copy",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "复制这段用户输入",
+          id: 'user_copy',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '复制这段用户输入',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -284,26 +246,26 @@ describe("MessageItem", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: "复制" })).toBeVisible();
+    expect(screen.getByRole('button', { name: '复制' })).toBeVisible();
   });
 
-  it("renders the source page beside the user label and opens it from the question bubble", async () => {
+  it('renders the source page beside the user label and opens it from the question bubble', async () => {
     const user = userEvent.setup();
     const sourcePage = {
       tabId: 7,
-      title: "Median of Two Sorted Arrays",
-      url: "https://leetcode.com/problems/median-of-two-sorted-arrays/description/",
-      favIconUrl: "https://leetcode.com/favicon.ico",
+      title: 'Median of Two Sorted Arrays',
+      url: 'https://leetcode.com/problems/median-of-two-sorted-arrays/description/',
+      favIconUrl: 'https://leetcode.com/favicon.ico',
     };
     const onOpenSourcePage = vi.fn(async () => undefined);
     render(
       <MessageItem
         message={{
-          id: "user_source",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "帮我填写这道题",
+          id: 'user_source',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '帮我填写这道题',
           attachmentIds: [],
           sourcePage,
           createdAt: 1_000,
@@ -315,46 +277,43 @@ describe("MessageItem", () => {
       />,
     );
 
-    const meta = screen.getByText("你").closest(".message-meta");
+    const meta = screen.getByText('你').closest('.message-meta');
     expect(meta).not.toBeNull();
-    const source = within(meta as HTMLElement).getByRole("button", {
-      name: "打开来源页面：Median of Two Sorted Arrays",
+    const source = within(meta as HTMLElement).getByRole('button', {
+      name: '打开来源页面：Median of Two Sorted Arrays',
     });
-    expect(source).toHaveTextContent("Median of Two Sorted Arrays");
-    expect(source.querySelector("img")).toHaveAttribute(
-      "src",
-      "https://leetcode.com/favicon.ico",
-    );
+    expect(source).toHaveTextContent('Median of Two Sorted Arrays');
+    expect(source.querySelector('img')).toHaveAttribute('src', 'https://leetcode.com/favicon.ico');
 
     await user.click(source);
 
     expect(onOpenSourcePage).toHaveBeenCalledWith(sourcePage);
-    expect(screen.getByRole("article")).toHaveClass("has-source-page");
+    expect(screen.getByRole('article')).toHaveClass('has-source-page');
   });
 
-  it("copies user text and images as cross-application plain and rich clipboard formats", async () => {
+  it('copies user text and images as cross-application plain and rich clipboard formats', async () => {
     let clipboardData: Record<string, ClipboardItemData> | undefined;
     function TestClipboardItem(data: Record<string, ClipboardItemData>) {
       clipboardData = data;
       return { data };
     }
-    vi.stubGlobal("ClipboardItem", TestClipboardItem);
+    vi.stubGlobal('ClipboardItem', TestClipboardItem);
     const user = userEvent.setup();
     const write = vi.fn(async () => undefined);
     const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, "clipboard", {
+    Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { write, writeText },
     });
     render(
       <MessageItem
         message={{
-          id: "user_rich_copy",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "<script>unsafe</script>\n第二行",
-          attachmentIds: ["attachment_1"],
+          id: 'user_rich_copy',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '<script>unsafe</script>\n第二行',
+          attachmentIds: ['attachment_1'],
           createdAt: 1_000,
           updatedAt: 1_000,
         }}
@@ -363,33 +322,33 @@ describe("MessageItem", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "复制" }));
-    await screen.findByRole("button", { name: "已复制" });
+    await user.click(screen.getByRole('button', { name: '复制' }));
+    await screen.findByRole('button', { name: '已复制' });
 
     expect(clipboardData).toBeDefined();
     expect(write).toHaveBeenCalledOnce();
     expect(writeText).not.toHaveBeenCalled();
-    expect(await readBlobText(requireBlob(clipboardData?.["text/plain"]))).toBe(
-      "<script>unsafe</script>\n第二行",
+    expect(await readBlobText(requireBlob(clipboardData?.['text/plain']))).toBe(
+      '<script>unsafe</script>\n第二行',
     );
-    const html = await readBlobText(requireBlob(clipboardData?.["text/html"]));
-    expect(html).toContain("&lt;script&gt;unsafe&lt;/script&gt;<br>第二行");
-    expect(html).toContain("data:image/png;base64,cG5n");
-    expect(html).not.toContain("<script>");
+    const html = await readBlobText(requireBlob(clipboardData?.['text/html']));
+    expect(html).toContain('&lt;script&gt;unsafe&lt;/script&gt;<br>第二行');
+    expect(html).toContain('data:image/png;base64,cG5n');
+    expect(html).not.toContain('<script>');
   });
 
-  it("offers the copy action for an image-only user message", async () => {
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:copy-image");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  it('offers the copy action for an image-only user message', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:copy-image');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     render(
       <MessageItem
         message={{
-          id: "user_image_copy",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "",
-          attachmentIds: ["attachment_1"],
+          id: 'user_image_copy',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '',
+          attachmentIds: ['attachment_1'],
           createdAt: 1_000,
           updatedAt: 1_000,
         }}
@@ -398,55 +357,52 @@ describe("MessageItem", () => {
       />,
     );
 
-    expect(await screen.findByRole("button", { name: "复制" })).toBeVisible();
+    expect(await screen.findByRole('button', { name: '复制' })).toBeVisible();
   });
 
-  it("falls back to plain text when a target rejects the rich clipboard item", async () => {
+  it('falls back to plain text when a target rejects the rich clipboard item', async () => {
     function TestClipboardItem(data: Record<string, ClipboardItemData>) {
       return { data };
     }
-    vi.stubGlobal("ClipboardItem", TestClipboardItem);
+    vi.stubGlobal('ClipboardItem', TestClipboardItem);
     const write = vi.fn(async () => {
-      throw new DOMException(
-        "Rich clipboard is unavailable.",
-        "NotAllowedError",
-      );
+      throw new DOMException('Rich clipboard is unavailable.', 'NotAllowedError');
     });
     const writeText = vi.fn(async () => undefined);
-    Object.defineProperty(navigator, "clipboard", {
+    Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { write, writeText },
     });
 
     await expect(
       copyMessageToClipboard({
-        text: "保留文字",
-        attachmentIds: ["attachment_1"],
+        text: '保留文字',
+        attachmentIds: ['attachment_1'],
         client: attachments,
       }),
     ).resolves.toBeUndefined();
 
     expect(write).toHaveBeenCalledOnce();
-    expect(writeText).toHaveBeenCalledWith("保留文字");
+    expect(writeText).toHaveBeenCalledWith('保留文字');
   });
 
-  it("keeps the copy action unchanged when the system clipboard rejects the write", async () => {
+  it('keeps the copy action unchanged when the system clipboard rejects the write', async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => {
-      throw new DOMException("Clipboard permission denied.", "NotAllowedError");
+      throw new DOMException('Clipboard permission denied.', 'NotAllowedError');
     });
-    Object.defineProperty(navigator, "clipboard", {
+    Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
     render(
       <MessageItem
         message={{
-          id: "user_copy_failure",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "不能误报成功",
+          id: 'user_copy_failure',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '不能误报成功',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -456,27 +412,25 @@ describe("MessageItem", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "复制" }));
+    await user.click(screen.getByRole('button', { name: '复制' }));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
 
-    expect(screen.getByRole("button", { name: "复制" })).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: "已复制" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '已复制' })).not.toBeInTheDocument();
   });
 
-  it("keeps sent images inside the user message bubble", async () => {
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:message-image");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  it('keeps sent images inside the user message bubble', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:message-image');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     render(
       <MessageItem
         message={{
-          id: "user_1",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "看这张图",
-          attachmentIds: ["attachment_1"],
+          id: 'user_1',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '看这张图',
+          attachmentIds: ['attachment_1'],
           createdAt: 1_000,
           updatedAt: 1_000,
         }}
@@ -486,26 +440,24 @@ describe("MessageItem", () => {
     );
 
     expect(
-      (await screen.findByRole("img", { name: "photo.png" })).closest(
-        ".message-bubble",
-      ),
+      (await screen.findByRole('img', { name: 'photo.png' })).closest('.message-bubble'),
     ).not.toBeNull();
   });
 
-  it("opens a sent image in the page viewport when that surface is available", async () => {
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:message-image");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  it('opens a sent image in the page viewport when that surface is available', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:message-image');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const openImagePreview = vi.fn(async () => true);
     const user = userEvent.setup();
     render(
       <MessageItem
         message={{
-          id: "user_preview",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "",
-          attachmentIds: ["attachment_1"],
+          id: 'user_preview',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '',
+          attachmentIds: ['attachment_1'],
           createdAt: 1_000,
           updatedAt: 1_000,
         }}
@@ -515,27 +467,25 @@ describe("MessageItem", () => {
       />,
     );
 
-    await user.click(await screen.findByRole("button", { name: "photo.png" }));
+    await user.click(await screen.findByRole('button', { name: 'photo.png' }));
 
-    expect(openImagePreview).toHaveBeenCalledWith("attachment_1");
-    expect(
-      screen.queryByRole("dialog", { name: "图片预览" }),
-    ).not.toBeInTheDocument();
+    expect(openImagePreview).toHaveBeenCalledWith('attachment_1');
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).not.toBeInTheDocument();
   });
 
-  it("keeps the local preview close control outside the image canvas", async () => {
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:message-image");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  it('keeps the local preview close control outside the image canvas', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:message-image');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const user = userEvent.setup();
     render(
       <MessageItem
         message={{
-          id: "user_local_preview",
-          taskId: "task_1",
-          role: "user",
-          status: "complete",
-          text: "",
-          attachmentIds: ["attachment_1"],
+          id: 'user_local_preview',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: '',
+          attachmentIds: ['attachment_1'],
           createdAt: 1_000,
           updatedAt: 1_000,
         }}
@@ -544,25 +494,25 @@ describe("MessageItem", () => {
       />,
     );
 
-    await user.click(await screen.findByRole("button", { name: "photo.png" }));
+    await user.click(await screen.findByRole('button', { name: 'photo.png' }));
 
-    const dialog = screen.getByRole("dialog", { name: "图片预览" });
-    const close = screen.getByRole("button", { name: "关闭预览" });
-    const canvas = dialog.querySelector(".image-preview-canvas");
-    expect(close.closest(".image-preview-toolbar")).not.toBeNull();
+    const dialog = screen.getByRole('dialog', { name: '图片预览' });
+    const close = screen.getByRole('button', { name: '关闭预览' });
+    const canvas = dialog.querySelector('.image-preview-canvas');
+    expect(close.closest('.image-preview-toolbar')).not.toBeNull();
     expect(canvas).not.toBeNull();
     expect(canvas).not.toContainElement(close);
   });
 
-  it("keeps an empty failed assistant reply with its failure details and retry action", () => {
+  it('keeps an empty failed assistant reply with its failure details and retry action', () => {
     const { rerender } = render(
       <MessageItem
         message={{
-          id: "assistant_error",
-          taskId: "task_error",
-          role: "assistant",
-          status: "error",
-          text: "",
+          id: 'assistant_error',
+          taskId: 'task_error',
+          role: 'assistant',
+          status: 'error',
+          text: '',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -570,12 +520,12 @@ describe("MessageItem", () => {
         attachments={attachments}
         t={t}
         task={{
-          id: "task_error",
+          id: 'task_error',
           latestRunId: null,
           runs: [],
-          detailLevel: "full",
-          status: "failed",
-          goal: "Failed request",
+          detailLevel: 'full',
+          status: 'failed',
+          goal: 'Failed request',
           tabId: 7,
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -583,15 +533,15 @@ describe("MessageItem", () => {
           detailItemCount: 0,
           contextCleared: false,
           lastError: {
-            code: "TaskInputError",
+            code: 'TaskInputError',
             retryable: false,
-            userMessage: "Task input could not be prepared.",
+            userMessage: 'Task input could not be prepared.',
           },
           events: [
             {
               sequence: 1,
-              type: "task.failed",
-              reason: "task_input_preparation_failed",
+              type: 'task.failed',
+              reason: 'task_input_preparation_failed',
               at: 1_000,
             },
           ],
@@ -602,24 +552,19 @@ describe("MessageItem", () => {
       />,
     );
 
-    expect(screen.getByRole("article")).toHaveClass(
-      "message-assistant",
-      "is-error",
-    );
-    expect(screen.getByText("任务执行失败，未生成回复。")).toBeVisible();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Task input could not be prepared.",
-    );
-    expect(screen.getByRole("button", { name: "重试" })).toBeVisible();
+    expect(screen.getByRole('article')).toHaveClass('message-assistant', 'is-error');
+    expect(screen.getByText('任务执行失败，未生成回复。')).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent('Task input could not be prepared.');
+    expect(screen.getByRole('button', { name: '重试' })).toBeVisible();
 
     rerender(
       <MessageItem
         message={{
-          id: "assistant_interrupted",
-          taskId: "task_interrupted",
-          role: "assistant",
-          status: "interrupted",
-          text: "",
+          id: 'assistant_interrupted',
+          taskId: 'task_interrupted',
+          role: 'assistant',
+          status: 'interrupted',
+          text: '',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -628,16 +573,16 @@ describe("MessageItem", () => {
         t={t}
       />,
     );
-    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.queryByRole('article')).not.toBeInTheDocument();
 
     rerender(
       <MessageItem
         message={{
-          id: "assistant_streaming",
-          taskId: "task_streaming",
-          role: "assistant",
-          status: "streaming",
-          text: "",
+          id: 'assistant_streaming',
+          taskId: 'task_streaming',
+          role: 'assistant',
+          status: 'streaming',
+          text: '',
           attachmentIds: [],
           createdAt: 1_000,
           updatedAt: 1_000,
@@ -646,30 +591,30 @@ describe("MessageItem", () => {
         t={t}
       />,
     );
-    expect(screen.getByRole("article")).toHaveClass("message-assistant");
-    expect(screen.getByRole("status")).toHaveTextContent("正在生成");
+    expect(screen.getByRole('article')).toHaveClass('message-assistant');
+    expect(screen.getByRole('status')).toHaveTextContent('正在生成');
   });
 
-  it("confirms cancelled-task context clearing and shows the shared cleared state", async () => {
+  it('confirms cancelled-task context clearing and shows the shared cleared state', async () => {
     const user = userEvent.setup();
     const onClearTaskContext = vi.fn(async () => undefined);
     const message = {
-      id: "assistant_cancelled",
-      taskId: "task_cancelled",
-      role: "assistant" as const,
-      status: "interrupted" as const,
-      text: "已保留的部分回复",
+      id: 'assistant_cancelled',
+      taskId: 'task_cancelled',
+      role: 'assistant' as const,
+      status: 'interrupted' as const,
+      text: '已保留的部分回复',
       attachmentIds: [],
       createdAt: 1_000,
       updatedAt: 1_000,
     };
     const task = {
-      id: "task_cancelled",
+      id: 'task_cancelled',
       latestRunId: null,
       runs: [],
-      detailLevel: "full" as const,
-      status: "cancelled" as const,
-      goal: "Cancelled task",
+      detailLevel: 'full' as const,
+      status: 'cancelled' as const,
+      goal: 'Cancelled task',
       tabId: 7,
       createdAt: 1_000,
       updatedAt: 1_100,
@@ -692,13 +637,11 @@ describe("MessageItem", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "清除任务上下文" }));
+    await user.click(screen.getByRole('button', { name: '清除任务上下文' }));
     expect(
-      screen.getByText(
-        "只清除用于继续执行的上下文，聊天记录和执行详情会保留。",
-      ),
+      screen.getByText('只清除用于继续执行的上下文，聊天记录和执行详情会保留。'),
     ).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "确认清除" }));
+    await user.click(screen.getByRole('button', { name: '确认清除' }));
     expect(onClearTaskContext).toHaveBeenCalledOnce();
 
     rerender(
@@ -711,6 +654,65 @@ describe("MessageItem", () => {
         onClearTaskContext={onClearTaskContext}
       />,
     );
-    expect(screen.getByRole("button", { name: "上下文已清除" })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '上下文已清除' })).toBeDisabled();
+  });
+
+  it('handles rejected attachment reads gracefully without unhandled rejections', async () => {
+    const failingAttachments = {
+      addFiles: vi.fn(async () => []),
+      get: vi.fn(async () => {
+        throw new Error('IndexedDB unavailable');
+      }),
+    };
+    render(
+      <MessageItem
+        message={{
+          id: 'user_broken_img',
+          taskId: 'task_1',
+          role: 'user',
+          status: 'complete',
+          text: 'Image read fails',
+          attachmentIds: ['missing_1'],
+          createdAt: 1_000,
+          updatedAt: 1_000,
+        }}
+        attachments={failingAttachments}
+        t={t}
+      />,
+    );
+
+    await vi.waitFor(() => expect(failingAttachments.get).toHaveBeenCalledWith('missing_1'));
+    expect(screen.getByText('Image read fails')).toBeVisible();
+  });
+
+  it('does not re-focus the preview dialog close button when parent re-renders with a new onClose reference', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stable-dialog');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    const message: PanelMessage = {
+      id: 'user_dialog_focus',
+      taskId: 'task_1',
+      role: 'user',
+      status: 'complete',
+      text: 'Initial',
+      attachmentIds: ['attachment_1'],
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    };
+    const { rerender } = render(<MessageItem message={message} attachments={attachments} t={t} />);
+
+    await user.click(await screen.findByRole('button', { name: 'photo.png' }));
+    const closeButton = screen.getByRole('button', { name: '关闭预览' });
+    expect(document.activeElement).toBe(closeButton);
+
+    const focusSpy = vi.spyOn(closeButton, 'focus');
+    rerender(
+      <MessageItem
+        message={{ ...message, text: 'Streaming update' }}
+        attachments={attachments}
+        t={t}
+      />,
+    );
+    expect(focusSpy).not.toHaveBeenCalled();
   });
 });

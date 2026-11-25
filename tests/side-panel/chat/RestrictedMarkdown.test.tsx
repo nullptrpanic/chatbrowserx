@@ -170,4 +170,36 @@ describe('RestrictedMarkdown', () => {
       expect(code).toHaveTextContent('const x = 1;');
     },
   );
+
+  it.each(['`', '``', '**', '***', '****', '__', '___', '____'])(
+    'preserves standalone short literal delimiter %s without erasing it',
+    (delimiter) => {
+      const text = `Keep ${delimiter} intact`;
+      const { container } = render(<RestrictedMarkdown text={text} />);
+
+      expect(container.textContent).toBe(text);
+      expect(container.querySelector('code')).toBeNull();
+      expect(container.querySelector('strong')).toBeNull();
+    },
+  );
+
+  it('strips trailing sentence punctuation and unmatched closing parens from bare URLs while preserving balanced parens', () => {
+    const { container } = render(
+      <RestrictedMarkdown
+        text={
+          'See https://example.com/path. Also (https://en.wikipedia.org/wiki/Foo_(bar)), and https://example.com/end!'
+        }
+      />,
+    );
+
+    const links = [...container.querySelectorAll('a')];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      'https://example.com/path',
+      'https://en.wikipedia.org/wiki/Foo_(bar)',
+      'https://example.com/end',
+    ]);
+    expect(container.textContent).toBe(
+      'See https://example.com/path. Also (https://en.wikipedia.org/wiki/Foo_(bar)), and https://example.com/end!',
+    );
+  });
 });

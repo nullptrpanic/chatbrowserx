@@ -9,6 +9,13 @@ const runningTaskStatuses: ReadonlySet<PanelConversationSummary['taskStatus']> =
   'planning',
 ]);
 
+const historyDateFormat = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 export interface HistoryViewProps {
   readonly conversations: readonly PanelConversationSummary[];
   readonly activeId: string | null;
@@ -31,13 +38,9 @@ export function HistoryView({
 }: HistoryViewProps) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [clearing, setClearing] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
-  const dateFormat = new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
   return (
     <section className="history-view" aria-labelledby="history-title">
       <div className="view-heading">
@@ -58,6 +61,7 @@ export function HistoryView({
         <div className="history-list">
           {conversations.map((conversation) => {
             const confirming = confirmDeleteId === conversation.id;
+            const deleting = deletingId === conversation.id;
             return (
               <div className="history-row" key={conversation.id}>
                 <button
@@ -78,7 +82,7 @@ export function HistoryView({
                     ) : null}
                   </span>
                   <span className="history-item-meta">
-                    {dateFormat.format(conversation.updatedAt)}
+                    {historyDateFormat.format(conversation.updatedAt)}
                     {conversation.taskStatus === null
                       ? ''
                       : ` · ${taskStatusLabel(conversation.taskStatus, t)}`}
@@ -87,17 +91,26 @@ export function HistoryView({
                 <button
                   type="button"
                   className={`history-delete ${confirming ? 'is-confirming' : ''}`}
-                  aria-label={`${t(confirming ? 'deleteConfirm' : 'deleteConversation')}：${conversation.title}`}
+                  disabled={deleting || clearing}
+                  aria-label={t(confirming ? 'deleteConfirmTitle' : 'deleteConversationTitle', {
+                    title: conversation.title,
+                  })}
                   title={t(confirming ? 'deleteConfirm' : 'deleteConversation')}
                   onClick={() => {
+                    if (deleting) return;
                     if (!confirming) {
                       setActionFailed(false);
                       setConfirmDeleteId(conversation.id);
                       return;
                     }
+                    setDeletingId(conversation.id);
+                    setActionFailed(false);
                     void onDelete(conversation.id)
                       .then(() => setConfirmDeleteId(null))
-                      .catch(() => setActionFailed(true));
+                      .catch(() => setActionFailed(true))
+                      .finally(() =>
+                        setDeletingId((current) => (current === conversation.id ? null : current)),
+                      );
                   }}
                 >
                   <Trash2 size={14} />
@@ -116,15 +129,20 @@ export function HistoryView({
         <button
           type="button"
           className="clear-conversation-button"
+          disabled={clearing || deletingId !== null}
           onClick={() => {
+            if (clearing) return;
             if (!confirmClear) {
               setActionFailed(false);
               setConfirmClear(true);
               return;
             }
+            setClearing(true);
+            setActionFailed(false);
             void onClear()
               .then(() => setConfirmClear(false))
-              .catch(() => setActionFailed(true));
+              .catch(() => setActionFailed(true))
+              .finally(() => setClearing(false));
           }}
         >
           <Trash2 size={14} /> {confirmClear ? t('clearConfirm') : t('clearConversation')}

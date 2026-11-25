@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import { IconButton } from './IconButton';
 
@@ -13,9 +13,29 @@ export function ClearConversationButton({ t, onClear }: ClearConversationButtonP
   const [open, setOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [failed, setFailed] = useState(false);
+  const controlRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || clearing) return;
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape') setOpen(false);
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      const target = event.target;
+      if (target instanceof Node && !controlRef.current?.contains(target)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [clearing, open]);
 
   return (
-    <div className="clear-conversation-control">
+    <div className="clear-conversation-control" ref={controlRef}>
       <IconButton
         className="clear-conversation-trigger"
         label={t('clearConversation')}

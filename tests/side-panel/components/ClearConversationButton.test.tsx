@@ -37,4 +37,20 @@ describe('ClearConversationButton', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('清空失败，请重试。');
     expect(screen.getByRole('dialog', { name: '清空当前对话？' })).toBeVisible();
   });
+
+  it('dismisses the confirmation popover on Escape or outside click', async () => {
+    const user = userEvent.setup();
+    render(
+      <ClearConversationButton
+        t={createTranslator('zh-CN')}
+        onClear={vi.fn(async () => undefined)}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '清空当前对话' }));
+    expect(screen.getByRole('dialog', { name: '清空当前对话？' })).toBeVisible();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
 });

@@ -28,19 +28,27 @@ export function MessageImages({
   const attachmentKey = attachmentIds.join('\u001f');
 
   useEffect(() => {
+    const stableIds = attachmentKey.length === 0 ? [] : attachmentKey.split('\u001f');
+    if (stableIds.length === 0) {
+      setImages((previous) => (previous.length === 0 ? previous : []));
+      return;
+    }
     let active = true;
     const urls: string[] = [];
-    const stableIds = attachmentKey.length === 0 ? [] : attachmentKey.split('\u001f');
-    void Promise.all(stableIds.map((id) => client.get(id))).then((records) => {
-      if (!active) return;
-      const loaded = records.flatMap((record) => {
-        if (record === undefined) return [];
-        const url = URL.createObjectURL(record.blob);
-        urls.push(url);
-        return [{ id: record.id, url, alt: record.fileName ?? t('imageAttachment') }];
+    void Promise.all(stableIds.map((id) => client.get(id)))
+      .then((records) => {
+        if (!active) return;
+        const loaded = records.flatMap((record) => {
+          if (record === undefined) return [];
+          const url = URL.createObjectURL(record.blob);
+          urls.push(url);
+          return [{ id: record.id, url, alt: record.fileName ?? t('imageAttachment') }];
+        });
+        setImages(loaded);
+      })
+      .catch(() => {
+        if (active) setImages([]);
       });
-      setImages(loaded);
-    });
     return () => {
       active = false;
       for (const url of urls) URL.revokeObjectURL(url);
@@ -58,7 +66,12 @@ export function MessageImages({
           className="message-image-button"
           onClick={() => {
             void (async () => {
-              const opened = (await onOpenImagePreview?.(image.id)) ?? false;
+              let opened = false;
+              try {
+                opened = (await onOpenImagePreview?.(image.id)) ?? false;
+              } catch {
+                // Fall back to the local dialog when page-level preview fails.
+              }
               if (!opened) setPreviewId(image.id);
             })();
           }}

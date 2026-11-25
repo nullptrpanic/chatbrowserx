@@ -14,6 +14,8 @@ export interface ImagePreviewDialogProps {
 export function ImagePreviewDialog({ open, src, alt, onClose, t }: ImagePreviewDialogProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -21,14 +23,14 @@ export function ImagePreviewDialog({ open, src, alt, onClose, t }: ImagePreviewD
     closeRef.current?.focus();
     /** Closes the modal through the standard Escape keyboard gesture. */
     function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') onCloseRef.current();
     }
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       invokerRef.current?.focus();
     };
-  }, [onClose, open]);
+  }, [open]);
 
   if (!open) return null;
   return createPortal(
