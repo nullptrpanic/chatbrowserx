@@ -1,11 +1,19 @@
-import { Camera, ChevronDown, ImagePlus, Languages, Send, Square, X } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { Translator } from '../../shared/i18n/i18n';
-import type { MessageKey } from '../../shared/i18n/messages.zh-CN';
-import type { PanelMessage } from '../../shared/protocol/panel-types';
-import type { PanelClient } from '../state/panel-client';
-import { ImageAttachmentStrip } from './ImageAttachmentStrip';
-import { useImageDraft, type AttachmentDraftClient } from './use-image-draft';
+import {
+  Camera,
+  ChevronDown,
+  ImagePlus,
+  Languages,
+  Send,
+  Square,
+  X,
+} from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { Translator } from "../../shared/i18n/i18n";
+import type { MessageKey } from "../../shared/i18n/messages.zh-CN";
+import type { PanelMessage } from "../../shared/protocol/panel-types";
+import type { PanelClient } from "../state/panel-client";
+import { ImageAttachmentStrip } from "./ImageAttachmentStrip";
+import { useImageDraft, type AttachmentDraftClient } from "./use-image-draft";
 
 export interface ChatComposerProps {
   readonly client: PanelClient;
@@ -24,23 +32,23 @@ export interface ChatComposerProps {
 }
 
 function resizeComposerInput(element: HTMLTextAreaElement): void {
-  element.style.height = 'auto';
+  element.style.height = "auto";
   element.style.height = `${String(Math.min(element.scrollHeight, 220))}px`;
 }
 
 /** Maps only public screenshot reasons to localized guidance, never raw browser errors. */
 function screenshotErrorMessage(cause: unknown): MessageKey {
-  switch (cause instanceof Error ? cause.message : '') {
-    case 'TAB_NOT_VISIBLE':
-      return 'screenshotTabChanged';
-    case 'PAGE_ACCESS_UNAVAILABLE':
-      return 'screenshotPageAccess';
-    case 'SELECTION_FAILED':
-      return 'screenshotSelectionError';
-    case 'IMAGE_PROCESSING_FAILED':
-      return 'screenshotProcessingError';
+  switch (cause instanceof Error ? cause.message : "") {
+    case "TAB_NOT_VISIBLE":
+      return "screenshotTabChanged";
+    case "PAGE_ACCESS_UNAVAILABLE":
+      return "screenshotPageAccess";
+    case "SELECTION_FAILED":
+      return "screenshotSelectionError";
+    case "IMAGE_PROCESSING_FAILED":
+      return "screenshotProcessingError";
     default:
-      return 'screenshotError';
+      return "screenshotError";
   }
 }
 
@@ -58,7 +66,7 @@ export function ChatComposer({
   replyTarget = null,
   onCancelReply = noop,
   onDraftSent = () => {
-    onTextChange('');
+    onTextChange("");
     if (!running) onCancelReply();
   },
   onOpenSettings,
@@ -103,14 +111,16 @@ export function ChatComposer({
         );
       }
       onDraftSent();
-      draft.remove(...draft.attachmentIds);
+      draft.consume(...draft.attachmentIds);
     } catch (cause) {
       setError(
-        !running && cause instanceof Error && cause.message === 'TASK_ALREADY_RUNNING'
-          ? 'taskAlreadyRunning'
+        !running &&
+          cause instanceof Error &&
+          cause.message === "TASK_ALREADY_RUNNING"
+          ? "taskAlreadyRunning"
           : running
-            ? 'supplementError'
-            : 'sendError',
+            ? "supplementError"
+            : "sendError",
       );
     } finally {
       setBusy(false);
@@ -118,7 +128,7 @@ export function ChatComposer({
   }
 
   /** Captures one user-selected screenshot mode and appends its persisted Blob reference. */
-  async function capture(mode: 'viewport' | 'region'): Promise<void> {
+  async function capture(mode: "viewport" | "region"): Promise<void> {
     setScreenshotMenu(false);
     setBusy(true);
     setError(null);
@@ -133,26 +143,26 @@ export function ChatComposer({
   }
 
   return (
-    <section className="composer" aria-label={t('taskComposer')}>
+    <section className="composer" aria-label={t("taskComposer")}>
       <div
-        className={`composer-input-surface${inputLocked ? ' composer-input-surface-disabled' : ''}`}
+        className={`composer-input-surface${inputLocked ? " composer-input-surface-disabled" : ""}`}
       >
         {replyTarget === null ? null : (
           <div className="composer-reply-reference">
             <div>
-              <span>{t('replyingTo')}</span>
+              <span>{t("replyingTo")}</span>
               <p>
                 {replyTarget.text.length > 0
                   ? replyTarget.text
-                  : t('replyImageCount', {
+                  : t("replyImageCount", {
                       count: replyTarget.attachmentIds.length,
                     })}
               </p>
             </div>
             <button
               type="button"
-              aria-label={t('cancelReply')}
-              title={t('cancelReply')}
+              aria-label={t("cancelReply")}
+              title={t("cancelReply")}
               onClick={onCancelReply}
             >
               <X size={14} />
@@ -162,7 +172,9 @@ export function ChatComposer({
         <ImageAttachmentStrip
           items={draft.items}
           onRemove={draft.remove}
-          onOpenImagePreview={(attachmentId) => client.openImagePreview(attachmentId)}
+          onOpenImagePreview={(attachmentId) =>
+            client.openImagePreview(attachmentId)
+          }
           t={t}
         />
         <textarea
@@ -170,18 +182,26 @@ export function ChatComposer({
           value={text}
           rows={1}
           maxLength={20_000}
-          placeholder={t('composerPlaceholder')}
-          aria-label={t('composerPlaceholder')}
+          placeholder={t("composerPlaceholder")}
+          aria-label={t("composerPlaceholder")}
           disabled={inputLocked}
           onChange={(event) => onTextChange(event.target.value)}
           onPaste={draft.handlePaste}
           onInput={(event) => resizeComposerInput(event.currentTarget)}
           onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !inputLocked) {
+            if (
+              (event.metaKey || event.ctrlKey) &&
+              event.key === "Enter" &&
+              !inputLocked
+            ) {
               event.preventDefault();
               void submit();
             }
-            if (event.key === 'Backspace' && text.length === 0 && draft.items.length > 0) {
+            if (
+              event.key === "Backspace" &&
+              text.length === 0 &&
+              draft.items.length > 0
+            ) {
               const last = draft.items.at(-1);
               if (last !== undefined) draft.remove(last.id);
             }
@@ -190,7 +210,7 @@ export function ChatComposer({
       </div>
       {draft.error === null && error === null ? null : (
         <p className="composer-error" role="alert">
-          {t(error ?? 'attachmentError')}
+          {t(error ?? "attachmentError")}
         </p>
       )}
       <div className="composer-toolbar">
@@ -200,12 +220,12 @@ export function ChatComposer({
           type="file"
           accept="image/png,image/jpeg,image/webp,image/gif"
           multiple
-          aria-label={t('addImage')}
+          aria-label={t("addImage")}
           disabled={busy || inputLocked}
           onChange={(event) => {
             const files = [...(event.currentTarget.files ?? [])];
-            event.currentTarget.value = '';
-            void draft.addFiles(files, 'file');
+            event.currentTarget.value = "";
+            void draft.addFiles(files, "file");
           }}
         />
         <div className="composer-tools">
@@ -213,34 +233,42 @@ export function ChatComposer({
             type="button"
             className="composer-tool"
             disabled={busy || inputLocked}
-            aria-label={t('image')}
-            title={t('addImage')}
+            aria-label={t("image")}
+            title={t("addImage")}
             onClick={() => fileInput.current?.click()}
           >
             <ImagePlus size={16} />
-            <span className="composer-tool-label">{t('image')}</span>
+            <span className="composer-tool-label">{t("image")}</span>
           </button>
           <div className="screenshot-control">
             <button
               type="button"
               className="composer-tool"
               disabled={busy || inputLocked}
-              aria-label={t('screenshot')}
-              title={t('screenshot')}
+              aria-label={t("screenshot")}
+              title={t("screenshot")}
               aria-expanded={screenshotMenu}
               onClick={() => setScreenshotMenu((value) => !value)}
             >
               <Camera size={16} />
-              <span className="composer-tool-label">{t('screenshot')}</span>
+              <span className="composer-tool-label">{t("screenshot")}</span>
               <ChevronDown size={13} />
             </button>
             {screenshotMenu && !inputLocked ? (
               <div className="screenshot-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => void capture('region')}>
-                  {t('regionScreenshot')}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void capture("region")}
+                >
+                  {t("regionScreenshot")}
                 </button>
-                <button type="button" role="menuitem" onClick={() => void capture('viewport')}>
-                  {t('viewportScreenshot')}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void capture("viewport")}
+                >
+                  {t("viewportScreenshot")}
                 </button>
               </div>
             ) : null}
@@ -250,8 +278,16 @@ export function ChatComposer({
             className="composer-tool"
             disabled={busy}
             aria-pressed={regionTranslationActive}
-            aria-label={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
-            title={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
+            aria-label={t(
+              regionTranslationActive
+                ? "stopRegionTranslation"
+                : "regionTranslation",
+            )}
+            title={t(
+              regionTranslationActive
+                ? "stopRegionTranslation"
+                : "regionTranslation",
+            )}
             onClick={() => {
               if (!hasToken && !regionTranslationActive) {
                 onOpenSettings();
@@ -263,16 +299,19 @@ export function ChatComposer({
                 .toggleRegionTranslation()
                 .catch((error: unknown) =>
                   setError(
-                    error instanceof Error && error.message === 'INVALID_MESSAGE'
-                      ? 'translationReloadRequired'
-                      : 'translationError',
+                    error instanceof Error &&
+                      error.message === "INVALID_MESSAGE"
+                      ? "translationReloadRequired"
+                      : "translationError",
                   ),
                 )
                 .finally(() => setBusy(false));
             }}
           >
             <Languages size={16} />
-            <span className="composer-tool-label">{t('regionTranslation')}</span>
+            <span className="composer-tool-label">
+              {t("regionTranslation")}
+            </span>
           </button>
         </div>
         <div className="composer-actions">
@@ -283,7 +322,7 @@ export function ChatComposer({
               disabled={busy}
               onClick={() => void client.cancelTask()}
             >
-              <Square size={12} fill="currentColor" /> {t('stop')}
+              <Square size={12} fill="currentColor" /> {t("stop")}
             </button>
           ) : null}
           <button
@@ -293,7 +332,9 @@ export function ChatComposer({
             onClick={() => void submit()}
           >
             <Send size={15} />
-            {busy ? t(running ? 'supplementing' : 'sending') : t(running ? 'supplement' : 'send')}
+            {busy
+              ? t(running ? "supplementing" : "sending")
+              : t(running ? "supplement" : "send")}
           </button>
         </div>
       </div>

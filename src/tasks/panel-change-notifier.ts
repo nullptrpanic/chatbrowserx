@@ -1,19 +1,22 @@
-import type { Clock } from '../shared/time';
-import type { PanelStateChangedNotification } from '../shared/protocol/message-types';
+import type { Clock } from "../shared/time";
+import type { PanelStateChangedNotification } from "../shared/protocol/message-types";
 
 export interface PanelChangeNotifierDependencies {
   readonly clock: Clock;
-  readonly publish: (notification: PanelStateChangedNotification) => Promise<void>;
+  readonly publish: (
+    notification: PanelStateChangedNotification,
+  ) => Promise<void>;
 }
 
 /** Owns one process-wide monotonic panel version and coalesces synchronous change bursts. */
 export class PanelChangeNotifier {
   readonly #dependencies: PanelChangeNotifierDependencies;
-  #version = 0;
+  #version: number;
   #publicationQueued = false;
 
   constructor(dependencies: PanelChangeNotifierDependencies) {
     this.#dependencies = dependencies;
+    this.#version = Math.max(1, dependencies.clock.now());
   }
 
   getVersion(): number {
@@ -27,7 +30,11 @@ export class PanelChangeNotifier {
     queueMicrotask(() => {
       this.#publicationQueued = false;
       void this.#dependencies
-        .publish({ version: 1, type: 'panel.stateChanged', stateVersion: this.#version })
+        .publish({
+          version: 1,
+          type: "panel.stateChanged",
+          stateVersion: this.#version,
+        })
         .catch(() => undefined);
     });
   }

@@ -2091,7 +2091,6 @@ describe("TaskExecutor", () => {
     });
     await database.add("attachments", {
       id: "attachment_screenshot",
-      blob: new Blob(["image"], { type: "image/png" }),
       mimeType: "image/png",
       byteSize: 5,
       width: 1,
@@ -2099,6 +2098,11 @@ describe("TaskExecutor", () => {
       source: "viewport_capture",
       createdAt: dependencies.clock.now(),
     });
+    await database.add(
+      "attachment-blobs",
+      new Blob(["image"], { type: "image/png" }),
+      "attachment_screenshot",
+    );
     let turn = 0;
     const inputs: AgentPlanInput[] = [];
     const planner = {
@@ -2296,7 +2300,6 @@ describe("TaskExecutor", () => {
       if (call_.operation === "capture_screenshot") {
         await database.add("attachments", {
           id: "attachment_capture",
-          blob: new Blob(["image"], { type: "image/png" }),
           mimeType: "image/png",
           byteSize: 5,
           width: 1,
@@ -2304,6 +2307,11 @@ describe("TaskExecutor", () => {
           source: "viewport_capture",
           createdAt: dependencies.clock.now(),
         });
+        await database.add(
+          "attachment-blobs",
+          new Blob(["image"], { type: "image/png" }),
+          "attachment_capture",
+        );
         return {
           output: '{"ok":true,"assetId":"attachment_capture"}',
           attachmentIds: ["attachment_capture"],
@@ -3776,7 +3784,6 @@ describe("TaskExecutor", () => {
     });
     await database.put("attachments", {
       id: "image_supplement",
-      blob: new Blob(["image"], { type: "image/png" }),
       mimeType: "image/png",
       byteSize: 5,
       width: null,
@@ -3784,6 +3791,11 @@ describe("TaskExecutor", () => {
       source: "file",
       createdAt: 1_000,
     });
+    await database.put(
+      "attachment-blobs",
+      new Blob(["image"], { type: "image/png" }),
+      "image_supplement",
+    );
     let addedAtCompletion = false;
     const save = repository.saveTransition.bind(repository);
     vi.spyOn(repository, "saveTransition").mockImplementation(async (input) => {

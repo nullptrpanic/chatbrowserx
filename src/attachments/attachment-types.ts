@@ -1,7 +1,7 @@
-import type { AttachmentId, ToolCallKey } from '../shared/ids';
+import type { AttachmentId, ToolCallKey } from "../shared/ids";
 
 export type AttachmentSource =
-  'paste' | 'file' | 'viewport_capture' | 'region_capture' | 'visual_fallback';
+  "paste" | "file" | "viewport_capture" | "region_capture" | "visual_fallback";
 
 export interface NewAttachment {
   readonly id: AttachmentId;
@@ -16,6 +16,7 @@ export interface NewAttachment {
 }
 
 export type AttachmentRecord = NewAttachment;
+export type AttachmentMetadata = Omit<AttachmentRecord, "blob">;
 
 export interface AttachmentReference {
   readonly attachmentId: AttachmentId;
