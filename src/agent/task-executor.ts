@@ -1,76 +1,53 @@
-import type { ConversationRepository } from "../persistence/conversation-repository";
+import type { ConversationRepository } from '../persistence/conversation-repository';
 import {
+  TaskRepositoryBusyError,
   TaskRepositoryConflictError,
   type TaskRepository,
-} from "../persistence/task-repository";
+} from '../persistence/task-repository';
 import {
   isProviderError,
   providerErrorFromCode,
   type ProviderError,
-} from "../providers/provider-error";
-import type { IdGenerator, TaskId, TaskRunId } from "../shared/ids";
-import type { Clock } from "../shared/time";
-import type { Checkpoint } from "../tasks/checkpoint-types";
-import type {
-  ContinuationItem,
-  PendingToolCall,
-} from "../tasks/continuation-types";
-import type { TaskSnapshot } from "../tasks/task-command-service";
-import type { MessageRecord } from "../tasks/message-types";
-import type { TaskError } from "../tasks/task-errors";
-import { TaskLeaseManager } from "../tasks/task-lease";
-import {
-  transitionTask,
-  type TaskTransitionType,
-} from "../tasks/task-transition";
-import type {
-  Task,
-  TaskEvent,
-  TaskModelTurnMetrics,
-  TaskRun,
-} from "../tasks/task-types";
-import type {
-  MaterializedToolResult,
-  ToolResult,
-} from "../tasks/tool-result-types";
-import {
-  pendingTaskSupplementIds,
-  selectPendingTaskSupplements,
-} from "../tasks/task-supplements";
+} from '../providers/provider-error';
+import type { IdGenerator, TaskId, TaskRunId } from '../shared/ids';
+import type { Clock } from '../shared/time';
+import type { Checkpoint } from '../tasks/checkpoint-types';
+import type { ContinuationItem, PendingToolCall } from '../tasks/continuation-types';
+import type { TaskSnapshot } from '../tasks/task-command-service';
+import type { MessageRecord } from '../tasks/message-types';
+import type { TaskError } from '../tasks/task-errors';
+import { LEASE_HEARTBEAT_INTERVAL_MS, TaskLeaseManager } from '../tasks/task-lease';
+import { transitionTask, type TaskTransitionType } from '../tasks/task-transition';
+import type { Task, TaskEvent, TaskModelTurnMetrics, TaskRun } from '../tasks/task-types';
+import type { MaterializedToolResult, ToolResult } from '../tasks/tool-result-types';
+import { pendingTaskSupplementIds, selectPendingTaskSupplements } from '../tasks/task-supplements';
 import type {
   AgentEvent,
   AgentModelTurn,
   AgentRuntimePort,
   AssistantCommentary,
-} from "./execution-types";
-import type {
-  ToolExecutionPolicy,
-  ToolRuntimePort,
-  ValidatedToolCall,
-} from "../tools/types";
-import type { AgentSession } from "../tasks/agent-session-types";
-import { sessionToolResult } from "./context/agent-session";
-import { isModelInputPreparationError } from "./model/model-input-preparation-error";
+} from './execution-types';
+import type { ToolExecutionPolicy, ToolRuntimePort, ValidatedToolCall } from '../tools/types';
+import type { AgentSession } from '../tasks/agent-session-types';
+import { sessionToolResult } from './context/agent-session';
+import { isModelInputPreparationError } from './model/model-input-preparation-error';
 
 export type TaskExecutorErrorCode =
-  "TASK_NOT_FOUND" | "CHECKPOINT_NOT_FOUND" | "TASK_BUSY" | "TASK_STATE_STALE";
+  'TASK_NOT_FOUND' | 'CHECKPOINT_NOT_FOUND' | 'TASK_BUSY' | 'TASK_STATE_STALE';
 
 export class TaskExecutorError extends Error {
   readonly code: TaskExecutorErrorCode;
 
   constructor(code: TaskExecutorErrorCode, message: string) {
     super(message);
-    this.name = "TaskExecutorError";
+    this.name = 'TaskExecutorError';
     this.code = code;
   }
 }
 
 export interface TaskExecutorDependencies {
   readonly repository: TaskRepository;
-  readonly conversations: Pick<
-    ConversationRepository,
-    "listTaskMessages" | "updateMessage"
-  >;
+  readonly conversations: Pick<ConversationRepository, 'listTaskMessages' | 'updateMessage'>;
   readonly runtime: AgentRuntimePort;
   readonly tools: ToolRuntimePort;
   readonly clock: Clock;
@@ -99,23 +76,22 @@ interface ActiveTaskSnapshot extends TaskSnapshot {
   readonly checkpoint: Checkpoint;
 }
 
-const runnableStatuses = new Set<TaskRun["status"]>(["queued", "planning"]);
+const runnableStatuses = new Set<TaskRun['status']>(['queued', 'planning']);
 const MAX_STALE_BOUNDARY_RETRIES = 8;
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted)
-    throw new DOMException("Task execution was aborted.", "AbortError");
+  if (signal.aborted) throw new DOMException('Task execution was aborted.', 'AbortError');
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  return error instanceof Error && error.name === 'AbortError';
 }
 
 function invalidPlannerResultError(): TaskError {
   return {
-    code: "InvalidProviderResponse",
+    code: 'InvalidProviderResponse',
     retryable: false,
-    recoveryAction: "review_provider_status",
-    userMessage: "The provider returned an invalid response.",
+    recoveryAction: 'review_provider_status',
+    userMessage: 'The provider returned an invalid response.',
     evidenceRef: null,
   };
 }
@@ -127,12 +103,12 @@ function modelInputPreparationStage(error: unknown): string | null {
 function taskInputError(error: unknown): TaskError {
   const stage = modelInputPreparationStage(error);
   return {
-    code: "TaskInputError",
+    code: 'TaskInputError',
     retryable: false,
-    recoveryAction: "review_task_input",
+    recoveryAction: 'review_task_input',
     userMessage:
       stage === null
-        ? "Task input could not be prepared."
+        ? 'Task input could not be prepared.'
         : `Task input could not be prepared (stage: ${stage}).`,
     evidenceRef: stage === null ? null : `input_preparation:${stage}`,
   };
@@ -140,9 +116,9 @@ function taskInputError(error: unknown): TaskError {
 
 function toolCallLimitError(family: string): TaskError {
   return {
-    code: "ToolCallLimitError",
+    code: 'ToolCallLimitError',
     retryable: false,
-    recoveryAction: "review_task_input",
+    recoveryAction: 'review_task_input',
     userMessage: `The task exceeded the ${family} tool-call limit.`,
     evidenceRef: null,
   };
@@ -150,59 +126,57 @@ function toolCallLimitError(family: string): TaskError {
 
 function taskErrorFromProvider(error: ProviderError): TaskError {
   switch (error.code) {
-    case "PROVIDER_MISMATCH":
-    case "FORBIDDEN":
-    case "CONTEXT_LIMIT":
+    case 'PROVIDER_MISMATCH':
+    case 'FORBIDDEN':
+    case 'CONTEXT_LIMIT':
       return {
-        code: "TaskInputError",
+        code: 'TaskInputError',
         retryable: false,
-        recoveryAction: "review_task_input",
+        recoveryAction: 'review_task_input',
         userMessage: error.message,
         evidenceRef: `provider:${error.code.toLowerCase()}`,
       };
-    case "AUTH":
+    case 'AUTH':
       return {
-        code: "AuthError",
+        code: 'AuthError',
         retryable: false,
-        recoveryAction: "update_credentials",
+        recoveryAction: 'update_credentials',
         userMessage: error.message,
         evidenceRef: null,
       };
-    case "RATE_LIMIT":
+    case 'RATE_LIMIT':
       return {
-        code: "RateLimitError",
+        code: 'RateLimitError',
         retryable: true,
-        recoveryAction: "resume_later",
-        userMessage: "The provider rate limit was reached.",
+        recoveryAction: 'resume_later',
+        userMessage: 'The provider rate limit was reached.',
         evidenceRef: null,
       };
-    case "TRANSIENT":
+    case 'TRANSIENT':
       return {
-        code: "TransientProviderError",
+        code: 'TransientProviderError',
         retryable: true,
-        recoveryAction: "resume_task",
-        userMessage: "The provider is temporarily unavailable.",
-        evidenceRef: error.transientStage
-          ? `provider:${error.transientStage}`
-          : null,
+        recoveryAction: 'resume_task',
+        userMessage: 'The provider is temporarily unavailable.',
+        evidenceRef: error.transientStage ? `provider:${error.transientStage}` : null,
       };
-    case "INVALID_RESPONSE":
+    case 'INVALID_RESPONSE':
       return {
-        code: "InvalidProviderResponse",
+        code: 'InvalidProviderResponse',
         retryable: false,
-        recoveryAction: "review_provider_status",
+        recoveryAction: 'review_provider_status',
         userMessage:
           error.invalidResponseStage === null
-            ? "The provider returned an invalid response."
+            ? 'The provider returned an invalid response.'
             : `The provider returned an invalid response (stage: ${error.invalidResponseStage}).`,
         evidenceRef: null,
       };
-    case "ABORTED":
+    case 'ABORTED':
       return {
-        code: "TaskInterrupted",
+        code: 'TaskInterrupted',
         retryable: true,
-        recoveryAction: "resume_task",
-        userMessage: "The task was interrupted.",
+        recoveryAction: 'resume_task',
+        userMessage: 'The task was interrupted.',
         evidenceRef: null,
       };
   }
@@ -215,17 +189,12 @@ function completionReviewRetryCount(
   toolName: string,
 ): number {
   let count = 0;
-  const previousName = toolName.replace(".", "_");
+  const previousName = toolName.replace('.', '_');
   for (const event of [...events].reverse()) {
     if (event.runId !== runId) break;
+    if (event.type === 'tool.call' && event.name !== toolName && event.name !== previousName) break;
     if (
-      event.type === "tool.call" &&
-      event.name !== toolName &&
-      event.name !== previousName
-    )
-      break;
-    if (
-      event.type === "status.changed" &&
+      event.type === 'status.changed' &&
       (event.reason === `completion_review:${toolName}` ||
         event.reason === `completion_review:${previousName}`)
     )
@@ -242,9 +211,7 @@ function taskModelTurnMetrics(turn: AgentModelTurn): TaskModelTurnMetrics {
     inputItemCount: turn.inputItemCount,
     elapsedMs: turn.elapsedMs,
     firstEventMs: turn.firstEventMs,
-    ...(turn.firstTextMs === undefined
-      ? {}
-      : { firstTextMs: turn.firstTextMs }),
+    ...(turn.firstTextMs === undefined ? {} : { firstTextMs: turn.firstTextMs }),
     ...(usage === null
       ? {}
       : {
@@ -274,85 +241,94 @@ export class TaskExecutor {
     this.#leases = new TaskLeaseManager(dependencies.repository);
   }
 
-  async run(
-    taskId: TaskId,
-    signal: AbortSignal,
-    expectedRunId?: TaskRunId,
-  ): Promise<TaskSnapshot> {
+  async run(taskId: TaskId, signal: AbortSignal, expectedRunId?: TaskRunId): Promise<TaskSnapshot> {
     throwIfAborted(signal);
-    const ownerId = this.#createId("runner");
-    if (
-      !(await this.#leases.acquire(
-        taskId,
-        ownerId,
-        this.#dependencies.clock.now(),
-      ))
-    ) {
-      throw new TaskExecutorError("TASK_BUSY", "Task is already running.");
+    const ownerId = this.#createId('runner');
+    if (!(await this.#leases.acquire(taskId, ownerId, this.#dependencies.clock.now()))) {
+      throw new TaskExecutorError('TASK_BUSY', 'Task is already running.');
     }
     let snapshot: TaskSnapshot;
+    const leaseAbort = new AbortController();
+    const executionSignal = AbortSignal.any([signal, leaseAbort.signal]);
+    let leaseLost = false;
+    let heartbeatStopped = false;
+    let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleHeartbeat = (): void => {
+      if (heartbeatStopped) return;
+      heartbeatTimer = setTimeout(() => {
+        if (heartbeatStopped) return;
+        void this.#leases.renew(taskId, ownerId, this.#dependencies.clock.now()).then(
+          (renewed) => {
+            if (heartbeatStopped) return;
+            if (!renewed) {
+              leaseLost = true;
+              leaseAbort.abort(new TaskExecutorError('TASK_BUSY', 'Task lease was lost.'));
+              return;
+            }
+            scheduleHeartbeat();
+          },
+          () => {
+            if (heartbeatStopped) return;
+            leaseLost = true;
+            leaseAbort.abort(new TaskExecutorError('TASK_BUSY', 'Task lease was lost.'));
+          },
+        );
+      }, LEASE_HEARTBEAT_INTERVAL_MS);
+    };
+    scheduleHeartbeat();
     const active = (): ActiveTaskSnapshot => {
       if (!snapshot.checkpoint)
-        throw new TaskExecutorError(
-          "CHECKPOINT_NOT_FOUND",
-          "Task checkpoint is missing.",
-        );
+        throw new TaskExecutorError('CHECKPOINT_NOT_FOUND', 'Task checkpoint is missing.');
       return { ...snapshot, checkpoint: snapshot.checkpoint };
     };
     try {
       snapshot = await this.#loadSnapshot(taskId);
-      if (expectedRunId !== undefined && snapshot.run.id !== expectedRunId)
-        return snapshot;
+      if (expectedRunId !== undefined && snapshot.run.id !== expectedRunId) return snapshot;
       if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
-      if (snapshot.task.status !== "planning")
-        snapshot = await this.#saveBoundary(active(), ownerId, signal, {
-          type: "planning.started",
-          reason: "model_request_started",
+      if (snapshot.task.status !== 'planning')
+        snapshot = await this.#saveBoundary(active(), ownerId, executionSignal, {
+          type: 'planning.started',
+          reason: 'model_request_started',
         });
       if (active().checkpoint.pendingToolCall) {
-        snapshot = await this.#executePendingTool(active(), ownerId, signal);
+        snapshot = await this.#executePendingTool(active(), ownerId, executionSignal);
         if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
       }
       try {
         await this.#dependencies.runtime.run(
           {
             prepare: async () => {
-              snapshot = await this.#applySupplements(
-                active(),
-                ownerId,
-                signal,
-              );
+              snapshot = await this.#applySupplements(active(), ownerId, executionSignal);
               return active();
             },
             observe: async (event) => {
-              snapshot = await this.#acceptEvent(
-                active(),
-                ownerId,
-                signal,
-                event,
-              );
+              snapshot = await this.#acceptEvent(active(), ownerId, executionSignal, event);
               return snapshot;
             },
           },
-          signal,
+          executionSignal,
         );
       } catch (error) {
+        if (leaseLost && !signal.aborted) {
+          throw new TaskExecutorError('TASK_BUSY', 'Task lease was lost.');
+        }
         if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
         // Framework errors retain their underlying tool/model error for the host taxonomy.
-        const cause =
-          error && typeof error === "object" && "error" in error
-            ? error.error
-            : error;
-        snapshot = await this.#handleFailure(
-          active(),
-          ownerId,
-          signal,
-          cause,
-          "model",
-        );
+        const cause = error && typeof error === 'object' && 'error' in error ? error.error : error;
+        snapshot = await this.#handleFailure(active(), ownerId, executionSignal, cause, 'model');
+      }
+      if (leaseLost && !signal.aborted) {
+        throw new TaskExecutorError('TASK_BUSY', 'Task lease was lost.');
       }
       return snapshot;
+    } catch (error) {
+      if (leaseLost && !signal.aborted) {
+        throw new TaskExecutorError('TASK_BUSY', 'Task lease was lost.');
+      }
+      throw error;
     } finally {
+      heartbeatStopped = true;
+      if (heartbeatTimer !== undefined) clearTimeout(heartbeatTimer);
       try {
         await this.#dependencies.tools.release(ownerId);
       } finally {
@@ -369,14 +345,13 @@ export class TaskExecutor {
   ): Promise<TaskSnapshot> {
     snapshot = await this.#refreshCurrentAttempt(snapshot);
     if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
-    if (result.type === "tool.hosted") {
+    if (result.type === 'tool.hosted') {
       const callId = result.item.id;
-      if (!callId) throw new Error("Hosted tool result has no identity.");
-      if (snapshot.toolResults.some((item) => item.callId === callId))
-        return snapshot;
+      if (!callId) throw new Error('Hosted tool result has no identity.');
+      if (snapshot.toolResults.some((item) => item.callId === callId)) return snapshot;
       return this.#saveProgress(snapshot, ownerId, signal, {
-        type: "planning.retrying",
-        reason: "hosted_tool_recorded",
+        type: 'planning.retrying',
+        reason: 'hosted_tool_recorded',
         ...(result.session ? { session: result.session } : {}),
         ...(result.commentary?.length ? { commentary: result.commentary } : {}),
         hostedTool: {
@@ -392,117 +367,100 @@ export class TaskExecutor {
         },
       });
     }
-    if (result.type === "assistant.commentary")
+    if (result.type === 'assistant.commentary')
       return this.#saveProgress(snapshot, ownerId, signal, {
-        type: "assistant.commentary-recorded",
-        reason: "assistant_commentary_recorded",
+        type: 'assistant.commentary-recorded',
+        reason: 'assistant_commentary_recorded',
         commentary: [result.item],
       });
-    if (result.type === "reasoning.summary")
+    if (result.type === 'reasoning.summary')
       return this.#saveProgress(snapshot, ownerId, signal, {
-        type: "reasoning.summary-recorded",
-        reason: "model_reasoning_summary_recorded",
+        type: 'reasoning.summary-recorded',
+        reason: 'model_reasoning_summary_recorded',
         reasoningSummary: result.text,
       });
-    if (result.type === "session.updated")
+    if (result.type === 'session.updated')
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "planning.retrying",
+        type: 'planning.retrying',
         reason: result.reason,
         session: result.session,
-        ...(result.modelTurn
-          ? { modelTurn: taskModelTurnMetrics(result.modelTurn) }
-          : {}),
+        ...(result.modelTurn ? { modelTurn: taskModelTurnMetrics(result.modelTurn) } : {}),
       });
-    if (result.type === "context.compaction") {
-      if (result.phase === "completed")
-        await this.#dependencies.tools.contextCompacted();
+    if (result.type === 'context.compaction') {
+      if (result.phase === 'completed') await this.#dependencies.tools.contextCompacted();
       const compactedItem =
-        result.phase === "completed"
-          ? result.session.items.find((item) => item.type === "compaction")
+        result.phase === 'completed'
+          ? result.session.items.find((item) => item.type === 'compaction')
           : undefined;
       const compactionBoundary: ContinuationItem | null =
-        result.phase === "completed"
+        result.phase === 'completed'
           ? {
-              type: "compaction",
+              type: 'compaction',
               itemId:
                 compactedItem &&
-                "id" in compactedItem &&
-                typeof compactedItem.id === "string" &&
+                'id' in compactedItem &&
+                typeof compactedItem.id === 'string' &&
                 compactedItem.id.length > 0
                   ? compactedItem.id
-                  : this.#createId("compaction"),
+                  : this.#createId('compaction'),
               encryptedContent:
                 compactedItem &&
-                "encrypted_content" in compactedItem &&
-                typeof compactedItem.encrypted_content === "string" &&
+                'encrypted_content' in compactedItem &&
+                typeof compactedItem.encrypted_content === 'string' &&
                 compactedItem.encrypted_content.length > 0
                   ? compactedItem.encrypted_content
-                  : "compacted",
+                  : 'compacted',
             }
           : null;
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type:
-          result.phase === "completed"
-            ? "task.context-compacted"
-            : "planning.retrying",
+        type: result.phase === 'completed' ? 'task.context-compacted' : 'planning.retrying',
         reason: `context_compaction_${result.phase}`,
         session: result.session,
-        ...(compactionBoundary === null
-          ? {}
-          : { continuationItems: [compactionBoundary] }),
-        ...(result.modelTurn
-          ? { modelTurn: taskModelTurnMetrics(result.modelTurn) }
-          : {}),
-        ...(result.phase === "completed" ? { lastModelInputTokens: null } : {}),
+        ...(compactionBoundary === null ? {} : { continuationItems: [compactionBoundary] }),
+        ...(result.modelTurn ? { modelTurn: taskModelTurnMetrics(result.modelTurn) } : {}),
+        ...(result.phase === 'completed' ? { lastModelInputTokens: null } : {}),
       });
     }
     const metadata = {
       ...(result.session ? { session: result.session } : {}),
-      ...(result.modelTurn
-        ? { modelTurn: taskModelTurnMetrics(result.modelTurn) }
-        : {}),
+      ...(result.modelTurn ? { modelTurn: taskModelTurnMetrics(result.modelTurn) } : {}),
       ...(result.commentary?.length ? { commentary: result.commentary } : {}),
     };
-    if (result.type === "task.completed") {
+    if (result.type === 'task.completed') {
       const review = await this.#dependencies.tools.reviewCompletion?.({
         ...snapshot,
       });
       const exhausted =
-        review?.type === "continue" &&
-        completionReviewRetryCount(
-          snapshot.events,
-          snapshot.run.id,
-          review.toolName,
-        ) >= 2;
-      if (review?.type === "continue" && !exhausted) {
+        review?.type === 'continue' &&
+        completionReviewRetryCount(snapshot.events, snapshot.run.id, review.toolName) >= 2;
+      if (review?.type === 'continue' && !exhausted) {
         await this.#interruptReply(snapshot.task, result.messageId);
         return this.#saveBoundary(snapshot, ownerId, signal, {
-          type: "planning.retrying",
+          type: 'planning.retrying',
           reason: `completion_review:${review.toolName}`,
           ...metadata,
         });
       }
       const continuationItems = snapshot.checkpoint.continuationItems.some(
-        (item) =>
-          item.type === "message_ref" && item.messageId === result.messageId,
+        (item) => item.type === 'message_ref' && item.messageId === result.messageId,
       )
         ? snapshot.checkpoint.continuationItems
         : [
             ...snapshot.checkpoint.continuationItems,
-            { type: "message_ref" as const, messageId: result.messageId },
+            { type: 'message_ref' as const, messageId: result.messageId },
           ];
       if (review) {
         return this.#saveProgress(snapshot, ownerId, signal, {
-          type: "task.paused",
-          reason: "completion_review_blocked",
+          type: 'task.paused',
+          reason: 'completion_review_blocked',
           error: {
-            code: "TaskInputError",
+            code: 'TaskInputError',
             retryable: true,
-            recoveryAction: "resume_task",
+            recoveryAction: 'resume_task',
             userMessage:
-              review.type === "blocked"
+              review.type === 'blocked'
                 ? review.reason
-                : "The task still has unresolved progress. Review the remaining work before resuming.",
+                : 'The task still has unresolved progress. Review the remaining work before resuming.',
             evidenceRef: null,
           },
           continuationItems,
@@ -511,7 +469,7 @@ export class TaskExecutor {
         });
       }
       return this.#saveProgress(snapshot, ownerId, signal, {
-        type: "task.completed",
+        type: 'task.completed',
         reason: result.reason,
         continuationItems,
         pendingToolCall: null,
@@ -519,50 +477,43 @@ export class TaskExecutor {
       });
     }
     const call = result.call;
-    if (
-      snapshot.toolResults.some((completed) => completed.callId === call.callId)
-    )
+    if (snapshot.toolResults.some((completed) => completed.callId === call.callId))
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "task.failed",
-        reason: "duplicate_tool_call_id",
+        type: 'task.failed',
+        reason: 'duplicate_tool_call_id',
         error: invalidPlannerResultError(),
       });
     const policy = this.#dependencies.tools.policyFor(call.name, call);
     if (!policy)
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "task.failed",
-        reason: "unregistered_tool_call",
+        type: 'task.failed',
+        reason: 'unregistered_tool_call',
         error: invalidPlannerResultError(),
       });
-    if (
-      this.#dependencies.tools.callsUsed(call.name, { ...snapshot }) >=
-      policy.maxCalls
-    )
+    if (this.#dependencies.tools.callsUsed(call.name, { ...snapshot }) >= policy.maxCalls)
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "task.failed",
+        type: 'task.failed',
         reason: `${policy.budgetGroup}_tool_call_limit_reached`,
         error: toolCallLimitError(policy.budgetLabel ?? policy.budgetGroup),
       });
     snapshot = await this.#saveBoundary(snapshot, ownerId, signal, {
-      type: "tool.call-recorded",
+      type: 'tool.call-recorded',
       reason: `${call.name}_call_recorded`,
       continuationItems: [
         ...snapshot.checkpoint.continuationItems,
         {
-          type: "function_call",
+          type: 'function_call',
           callId: call.callId,
           name: call.name,
           argumentsJson: call.argumentsJson,
-          ...(result.modelOutputItems
-            ? { modelOutputItems: result.modelOutputItems }
-            : {}),
+          ...(result.modelOutputItems ? { modelOutputItems: result.modelOutputItems } : {}),
         },
       ],
       pendingToolCall: {
         callId: call.callId,
         name: call.name,
         argumentsJson: call.argumentsJson,
-        executionState: "recorded",
+        executionState: 'recorded',
         ...(policy.executionIdPrefix
           ? { executionId: this.#createId(policy.executionIdPrefix) }
           : {}),
@@ -582,21 +533,16 @@ export class TaskExecutor {
     if (pending === null) return snapshot;
 
     if (this.#dependencies.tools.policyFor(pending.name) !== null) {
-      return this.#executePendingRegisteredTool(
-        snapshot,
-        ownerId,
-        signal,
-        pending,
-      );
+      return this.#executePendingRegisteredTool(snapshot, ownerId, signal, pending);
     }
     return this.#handleFailure(
       snapshot,
       ownerId,
       signal,
-      providerErrorFromCode("INVALID_RESPONSE", {
-        invalidResponseStage: "tool_call",
+      providerErrorFromCode('INVALID_RESPONSE', {
+        invalidResponseStage: 'tool_call',
       }),
-      "model",
+      'model',
     );
   }
 
@@ -612,10 +558,10 @@ export class TaskExecutor {
         snapshot,
         ownerId,
         signal,
-        providerErrorFromCode("INVALID_RESPONSE", {
-          invalidResponseStage: "tool_call",
+        providerErrorFromCode('INVALID_RESPONSE', {
+          invalidResponseStage: 'tool_call',
         }),
-        "model",
+        'model',
       );
     }
     let call;
@@ -626,18 +572,16 @@ export class TaskExecutor {
         snapshot,
         ownerId,
         signal,
-        providerErrorFromCode("INVALID_RESPONSE", {
-          invalidResponseStage: "tool_call",
+        providerErrorFromCode('INVALID_RESPONSE', {
+          invalidResponseStage: 'tool_call',
         }),
-        defaultPolicy.errorSource ?? "model",
+        defaultPolicy.errorSource ?? 'model',
       );
     }
     snapshot = await this.#refreshCurrentAttempt(snapshot);
     if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
     const activePending = snapshot.checkpoint.pendingToolCall ?? pending;
-    const policy =
-      this.#dependencies.tools.policyFor(activePending.name, call) ??
-      defaultPolicy;
+    const policy = this.#dependencies.tools.policyFor(activePending.name, call) ?? defaultPolicy;
     const buildExecutionContext = (
       currentSnapshot: ActiveTaskSnapshot,
       currentPending: PendingToolCall,
@@ -651,9 +595,7 @@ export class TaskExecutor {
       sessionOwnerId: ownerId,
       availableAssetIds: [
         ...new Set(
-          currentSnapshot.toolResults.flatMap((result) => [
-            ...(result.attachmentIds ?? []),
-          ]),
+          currentSnapshot.toolResults.flatMap((result) => [...(result.attachmentIds ?? [])]),
         ),
       ],
       ...(currentPending.executionId === undefined
@@ -662,11 +604,7 @@ export class TaskExecutor {
     });
     const executionContext = buildExecutionContext(snapshot, activePending);
     try {
-      const preflight = await this.#dependencies.tools.preflight(
-        call,
-        executionContext,
-        signal,
-      );
+      const preflight = await this.#dependencies.tools.preflight(call, executionContext, signal);
       if (preflight !== null) {
         return this.#recordRegisteredToolResult(
           snapshot,
@@ -685,13 +623,10 @@ export class TaskExecutor {
         call,
         policy,
         error,
-        "execute",
+        'execute',
       );
     }
-    if (
-      policy.mutation &&
-      activePending.executionState === "may_have_dispatched"
-    ) {
+    if (policy.mutation && activePending.executionState === 'may_have_dispatched') {
       if (activePending.executionId === undefined) {
         return this.#recordToolResult(
           snapshot,
@@ -700,10 +635,10 @@ export class TaskExecutor {
           activePending,
           JSON.stringify({
             ok: false,
-            code: "AMBIGUOUS_EXECUTION",
+            code: 'AMBIGUOUS_EXECUTION',
             message:
               policy.ambiguousMessage ??
-              "The previous tool action may already have run. Inspect its effects before choosing the next action.",
+              'The previous tool action may already have run. Inspect its effects before choosing the next action.',
             retryable: false,
           }),
         );
@@ -716,21 +651,17 @@ export class TaskExecutor {
           activePending,
           JSON.stringify({
             ok: false,
-            code: "AMBIGUOUS_EXECUTION",
+            code: 'AMBIGUOUS_EXECUTION',
             message:
               policy.ambiguousMessage ??
-              "The previous tool action may already have run. Inspect its effects before choosing the next action.",
+              'The previous tool action may already have run. Inspect its effects before choosing the next action.',
             retryable: false,
           }),
         );
       }
       try {
-        const recovery = await this.#dependencies.tools.recover(
-          call,
-          executionContext,
-          signal,
-        );
-        if (recovery.status === "finished") {
+        const recovery = await this.#dependencies.tools.recover(call, executionContext, signal);
+        if (recovery.status === 'finished') {
           return this.#recordRegisteredToolResult(
             snapshot,
             ownerId,
@@ -739,7 +670,7 @@ export class TaskExecutor {
             recovery.result,
           );
         }
-        if (recovery.status === "running") {
+        if (recovery.status === 'running') {
           return this.#pauseRegisteredToolRecovery(
             snapshot,
             ownerId,
@@ -758,7 +689,7 @@ export class TaskExecutor {
           call,
           policy,
           error,
-          "recover",
+          'recover',
         );
       }
     }
@@ -776,20 +707,20 @@ export class TaskExecutor {
           activePending,
           JSON.stringify({
             ok: false,
-            code: "SUPERSEDED_BY_USER_INPUT",
+            code: 'SUPERSEDED_BY_USER_INPUT',
             message:
-              "This action was not dispatched because newer user input arrived. Read the latest user instructions before choosing another action.",
+              'This action was not dispatched because newer user input arrived. Read the latest user instructions before choosing another action.',
             retryable: false,
           }),
         );
       }
-      if (activePending.executionState === "recorded") {
+      if (activePending.executionState === 'recorded') {
         dispatchedPending = {
           ...activePending,
-          executionState: "may_have_dispatched",
+          executionState: 'may_have_dispatched',
         };
         snapshot = await this.#saveBoundary(snapshot, ownerId, signal, {
-          type: "tool.execution-started",
+          type: 'tool.execution-started',
           reason: `${call.name}_execution_started`,
           pendingToolCall: dispatchedPending,
         });
@@ -802,13 +733,7 @@ export class TaskExecutor {
         buildExecutionContext(snapshot, dispatchedPending),
         signal,
       );
-      return this.#recordRegisteredToolResult(
-        snapshot,
-        ownerId,
-        signal,
-        dispatchedPending,
-        result,
-      );
+      return this.#recordRegisteredToolResult(snapshot, ownerId, signal, dispatchedPending, result);
     } catch (error) {
       return this.#handleRegisteredToolFailure(
         snapshot,
@@ -818,7 +743,7 @@ export class TaskExecutor {
         call,
         policy,
         error,
-        "execute",
+        'execute',
       );
     }
   }
@@ -827,28 +752,22 @@ export class TaskExecutor {
     snapshot: ActiveTaskSnapshot,
     pending: PendingToolCall,
   ): Promise<boolean> {
-    if (pendingTaskSupplementIds(snapshot.events, snapshot.task.id).size > 0)
-      return true;
+    if (pendingTaskSupplementIds(snapshot.events, snapshot.task.id).size > 0) return true;
     const callEvent = snapshot.events.findLast(
-      (event) => event.type === "tool.call" && event.callId === pending.callId,
+      (event) => event.type === 'tool.call' && event.callId === pending.callId,
     );
     if (callEvent === undefined) return false;
     const messageIds = new Set(
       snapshot.events.flatMap((event) =>
         event.sequence > callEvent.sequence &&
-        (event.type === "message.recorded" ||
-          event.type === "supplement.applied")
+        (event.type === 'message.recorded' || event.type === 'supplement.applied')
           ? [event.messageId]
           : [],
       ),
     );
     if (messageIds.size === 0) return false;
-    const messages = await this.#dependencies.conversations.listTaskMessages(
-      snapshot.task.id,
-    );
-    return messages.some(
-      (message) => message.role === "user" && messageIds.has(message.id),
-    );
+    const messages = await this.#dependencies.conversations.listTaskMessages(snapshot.task.id);
+    return messages.some((message) => message.role === 'user' && messageIds.has(message.id));
   }
 
   async #recordRegisteredToolResult(
@@ -856,7 +775,7 @@ export class TaskExecutor {
     ownerId: string,
     signal: AbortSignal,
     pending: PendingToolCall,
-    result: Awaited<ReturnType<ToolRuntimePort["execute"]>>,
+    result: Awaited<ReturnType<ToolRuntimePort['execute']>>,
   ): Promise<ActiveTaskSnapshot> {
     return this.#recordToolResult(
       snapshot,
@@ -880,16 +799,16 @@ export class TaskExecutor {
     userMessage: string,
   ): Promise<ActiveTaskSnapshot> {
     return this.#saveBoundary(snapshot, ownerId, signal, {
-      type: "task.paused",
+      type: 'task.paused',
       reason,
       error: {
-        code: "TransientProviderError",
+        code: 'TransientProviderError',
         retryable: true,
-        recoveryAction: "retry",
+        recoveryAction: 'retry',
         userMessage,
         evidenceRef: null,
       },
-      pendingToolCall: { ...pending, executionState: "may_have_dispatched" },
+      pendingToolCall: { ...pending, executionState: 'may_have_dispatched' },
     });
   }
 
@@ -901,54 +820,38 @@ export class TaskExecutor {
     call: ValidatedToolCall,
     policy: ToolExecutionPolicy,
     error: unknown,
-    phase: "execute" | "recover",
+    phase: 'execute' | 'recover',
   ): Promise<ActiveTaskSnapshot> {
     if (signal.aborted || isAbortError(error)) throw error;
     const executionState =
-      snapshot.checkpoint.pendingToolCall?.executionState ??
-      pending.executionState;
+      snapshot.checkpoint.pendingToolCall?.executionState ?? pending.executionState;
     const action = this.#dependencies.tools.failureFor(call, error, {
       phase,
       executionState,
     });
     if (action === null) {
-      return this.#handleFailure(
-        snapshot,
-        ownerId,
-        signal,
-        error,
-        policy.errorSource ?? "model",
-      );
+      return this.#handleFailure(snapshot, ownerId, signal, error, policy.errorSource ?? 'model');
     }
-    if (action.type === "record") {
-      return this.#recordToolResult(
-        snapshot,
-        ownerId,
-        signal,
-        pending,
-        action.output,
-      );
+    if (action.type === 'record') {
+      return this.#recordToolResult(snapshot, ownerId, signal, pending, action.output);
     }
-    if (action.type === "auth") {
+    if (action.type === 'auth') {
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "task.auth-required",
+        type: 'task.auth-required',
         reason: action.reason,
         error: {
-          code: "AuthError",
+          code: 'AuthError',
           retryable: false,
-          recoveryAction: "update_credentials",
+          recoveryAction: 'update_credentials',
           userMessage: action.userMessage,
           evidenceRef: null,
         },
-        pendingToolCall:
-          phase === "recover"
-            ? pending
-            : { ...pending, executionState: "recorded" },
+        pendingToolCall: phase === 'recover' ? pending : { ...pending, executionState: 'recorded' },
       });
     }
-    if (action.type === "fail") {
+    if (action.type === 'fail') {
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "task.failed",
+        type: 'task.failed',
         reason: action.reason,
         error: {
           code: action.code,
@@ -960,16 +863,16 @@ export class TaskExecutor {
       });
     }
     return this.#saveBoundary(snapshot, ownerId, signal, {
-      type: "task.paused",
+      type: 'task.paused',
       reason: action.reason,
       error: {
-        code: action.code ?? "TransientProviderError",
+        code: action.code ?? 'TransientProviderError',
         retryable: true,
-        recoveryAction: action.recoveryAction ?? "retry",
+        recoveryAction: action.recoveryAction ?? 'retry',
         userMessage: action.userMessage,
         evidenceRef: null,
       },
-      pendingToolCall: { ...pending, executionState: "may_have_dispatched" },
+      pendingToolCall: { ...pending, executionState: 'may_have_dispatched' },
     });
   }
 
@@ -982,26 +885,19 @@ export class TaskExecutor {
     attachmentIds: readonly string[] = [],
     modelAttachmentIds: readonly string[] | undefined = undefined,
     modelOutput: string | undefined = undefined,
-    checkpointEffect: Awaited<
-      ReturnType<ToolRuntimePort["execute"]>
-    >["checkpoint"] = undefined,
+    checkpointEffect: Awaited<ReturnType<ToolRuntimePort['execute']>>['checkpoint'] = undefined,
   ): Promise<ActiveTaskSnapshot> {
     const durableAttachmentIds = [...new Set(attachmentIds)];
-    const continuationAttachmentIds = [
-      ...new Set(modelAttachmentIds ?? durableAttachmentIds),
-    ];
+    const continuationAttachmentIds = [...new Set(modelAttachmentIds ?? durableAttachmentIds)];
     if (
       durableAttachmentIds.length > 8 ||
       durableAttachmentIds.some((id) => id.length === 0 || id.length > 256) ||
       continuationAttachmentIds.length > 8 ||
       continuationAttachmentIds.some(
-        (id) =>
-          id.length === 0 ||
-          id.length > 256 ||
-          !durableAttachmentIds.includes(id),
+        (id) => id.length === 0 || id.length > 256 || !durableAttachmentIds.includes(id),
       )
     ) {
-      throw new Error("Tool attachment references are invalid.");
+      throw new Error('Tool attachment references are invalid.');
     }
     const completedResult: MaterializedToolResult = {
       taskId: snapshot.task.id,
@@ -1010,9 +906,7 @@ export class TaskExecutor {
       toolName: pending.name,
       argumentsJson: pending.argumentsJson,
       output,
-      ...(modelOutput === undefined || modelOutput.length >= output.length
-        ? {}
-        : { modelOutput }),
+      ...(modelOutput === undefined || modelOutput.length >= output.length ? {} : { modelOutput }),
       attachmentIds: durableAttachmentIds,
       createdAt: this.#dependencies.clock.now(),
     };
@@ -1034,13 +928,13 @@ export class TaskExecutor {
         : undefined;
     return this.#saveBoundary(snapshot, ownerId, signal, {
       ...(nextSession ? { session: nextSession } : {}),
-      type: "tool.result-recorded",
+      type: 'tool.result-recorded',
       reason: `${pending.name}_result_recorded`,
       toolResults: [...snapshot.toolResults, completedResult],
       continuationItems: [
         ...snapshot.checkpoint.continuationItems,
         {
-          type: "function_call_output_ref",
+          type: 'function_call_output_ref',
           callId: pending.callId,
           attachmentIds: continuationAttachmentIds,
         },
@@ -1063,78 +957,61 @@ export class TaskExecutor {
   ): Promise<ActiveTaskSnapshot> {
     snapshot = await this.#refreshCurrentAttempt(snapshot);
     if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
-    if (pendingTaskSupplementIds(snapshot.events, snapshot.task.id).size === 0)
-      return snapshot;
-    const messages = await this.#dependencies.conversations.listTaskMessages(
-      snapshot.task.id,
-    );
-    const supplements = selectPendingTaskSupplements(
-      messages,
-      snapshot.events,
-      snapshot.task.id,
-    );
+    if (pendingTaskSupplementIds(snapshot.events, snapshot.task.id).size === 0) return snapshot;
+    const messages = await this.#dependencies.conversations.listTaskMessages(snapshot.task.id);
+    const supplements = selectPendingTaskSupplements(messages, snapshot.events, snapshot.task.id);
     if (supplements.length === 0) return snapshot;
 
     // Freeze the visible answer into context before starting a supplement's new reply segment.
     // A completion race or worker restart may leave it outside the last committed checkpoint.
-    const messagesById = new Map(
-      messages.map((message) => [message.id, message]),
-    );
+    const messagesById = new Map(messages.map((message) => [message.id, message]));
     let previousReply: MessageRecord | undefined;
     for (const event of snapshot.events) {
       if (event.runId !== snapshot.run.id) continue;
-      if (
-        event.type === "supplement.applied" ||
-        event.type === "context.compacted"
-      ) {
+      if (event.type === 'supplement.applied' || event.type === 'context.compacted') {
         previousReply = undefined;
-      } else if (event.type === "message.recorded") {
+      } else if (event.type === 'message.recorded') {
         const message = messagesById.get(event.messageId);
-        if (message?.role === "assistant") previousReply = message;
+        if (message?.role === 'assistant') previousReply = message;
       }
     }
     const continuationItems = [...snapshot.checkpoint.continuationItems];
     if (
       previousReply !== undefined &&
-      previousReply.status !== "error" &&
-      (previousReply.text.length > 0 ||
-        previousReply.attachmentIds.length > 0) &&
+      previousReply.status !== 'error' &&
+      (previousReply.text.length > 0 || previousReply.attachmentIds.length > 0) &&
       !continuationItems.some((item) =>
-        item.type === "message_ref"
+        item.type === 'message_ref'
           ? item.messageId === previousReply?.id
-          : item.type === "function_call" &&
+          : item.type === 'function_call' &&
             item.modelOutputItems?.some(
               (output) =>
-                output.type === "assistant_message_ref" &&
-                output.messageId === previousReply?.id,
+                output.type === 'assistant_message_ref' && output.messageId === previousReply?.id,
             ),
       )
     ) {
-      if (previousReply.status === "streaming") {
+      if (previousReply.status === 'streaming') {
         await this.#dependencies.conversations.updateMessage({
           ...previousReply,
-          status: "interrupted",
-          updatedAt: Math.max(
-            previousReply.updatedAt,
-            this.#dependencies.clock.now(),
-          ),
+          status: 'interrupted',
+          updatedAt: Math.max(previousReply.updatedAt, this.#dependencies.clock.now()),
         });
       }
       continuationItems.push({
-        type: "message_ref",
+        type: 'message_ref',
         messageId: previousReply.id,
       });
     }
 
     const appliedSupplements = supplements.slice(0, 100);
     return this.#saveBoundary(snapshot, ownerId, signal, {
-      type: "task.supplements-applied",
-      reason: "user_supplements_applied",
+      type: 'task.supplements-applied',
+      reason: 'user_supplements_applied',
       supplementIds: appliedSupplements.map(({ id }) => id),
       continuationItems: [
         ...continuationItems,
         ...appliedSupplements.map((message): ContinuationItem => ({
-          type: "message_ref",
+          type: 'message_ref',
           messageId: message.id,
         })),
       ],
@@ -1143,32 +1020,24 @@ export class TaskExecutor {
 
   /** Returns a just-completed reply to the reusable interrupted state without changing its text. */
   async #interruptReply(task: Task, messageId: string): Promise<void> {
-    const messages = await this.#dependencies.conversations.listTaskMessages(
-      task.id,
-    );
+    const messages = await this.#dependencies.conversations.listTaskMessages(task.id);
     const message = messages.find(
       (candidate) =>
         candidate.id === messageId &&
         candidate.taskId === task.id &&
-        candidate.kind === "conversation" &&
-        candidate.role === "assistant",
+        candidate.kind === 'conversation' &&
+        candidate.role === 'assistant',
     );
     if (message === undefined) {
-      throw new TaskExecutorError(
-        "TASK_STATE_STALE",
-        "Completed reply message is missing.",
-      );
+      throw new TaskExecutorError('TASK_STATE_STALE', 'Completed reply message is missing.');
     }
-    if (message.status === "interrupted") return;
-    if (message.status !== "complete") {
-      throw new TaskExecutorError(
-        "TASK_STATE_STALE",
-        "Completed reply message is invalid.",
-      );
+    if (message.status === 'interrupted') return;
+    if (message.status !== 'complete') {
+      throw new TaskExecutorError('TASK_STATE_STALE', 'Completed reply message is invalid.');
     }
     await this.#dependencies.conversations.updateMessage({
       ...message,
-      status: "interrupted",
+      status: 'interrupted',
       updatedAt: Math.max(message.updatedAt, this.#dependencies.clock.now()),
     });
   }
@@ -1186,31 +1055,29 @@ export class TaskExecutor {
       const inputError = taskInputError(error);
       const inputStage = modelInputPreparationStage(error);
       return this.#saveBoundary(snapshot, ownerId, signal, {
-        type: "task.failed",
+        type: 'task.failed',
         reason:
-          source === "model"
-            ? `task_input_preparation_failed${inputStage === null ? "" : `:${inputStage}`}`
+          source === 'model'
+            ? `task_input_preparation_failed${inputStage === null ? '' : `:${inputStage}`}`
             : `${source}_execution_failed`,
         error: inputError,
       });
     }
-    if (error.code === "ABORTED") throw error;
+    if (error.code === 'ABORTED') throw error;
     const taskError = taskErrorFromProvider(error);
     return this.#saveBoundary(snapshot, ownerId, signal, {
       type:
-        error.code === "AUTH"
-          ? "task.auth-required"
-          : error.code === "INVALID_RESPONSE"
-            ? "task.failed"
-            : "task.paused",
+        error.code === 'AUTH'
+          ? 'task.auth-required'
+          : error.code === 'INVALID_RESPONSE'
+            ? 'task.failed'
+            : 'task.paused',
       reason:
-        error.code === "AUTH"
+        error.code === 'AUTH'
           ? `${source}_authentication_required`
-          : error.code === "INVALID_RESPONSE"
+          : error.code === 'INVALID_RESPONSE'
             ? `invalid_${source}_response${
-                error.invalidResponseStage === null
-                  ? ""
-                  : `:${error.invalidResponseStage}`
+                error.invalidResponseStage === null ? '' : `:${error.invalidResponseStage}`
               }`
             : `${source}_retry_required`,
       error: taskError,
@@ -1218,22 +1085,15 @@ export class TaskExecutor {
   }
 
   async #loadSnapshot(taskId: TaskId): Promise<ActiveTaskSnapshot> {
-    const snapshot =
-      await this.#dependencies.repository.readActiveRuntimeSnapshot(taskId);
+    const snapshot = await this.#dependencies.repository.readActiveRuntimeSnapshot(taskId);
     if (snapshot === undefined) {
-      throw new TaskExecutorError("TASK_NOT_FOUND", "Task does not exist.");
+      throw new TaskExecutorError('TASK_NOT_FOUND', 'Task does not exist.');
     }
     if (snapshot.run.checkpointId === null) {
-      throw new TaskExecutorError(
-        "CHECKPOINT_NOT_FOUND",
-        "Task checkpoint is missing.",
-      );
+      throw new TaskExecutorError('CHECKPOINT_NOT_FOUND', 'Task checkpoint is missing.');
     }
     if (snapshot.checkpoint === undefined) {
-      throw new TaskExecutorError(
-        "CHECKPOINT_NOT_FOUND",
-        "Task checkpoint is missing.",
-      );
+      throw new TaskExecutorError('CHECKPOINT_NOT_FOUND', 'Task checkpoint is missing.');
     }
     return {
       task: snapshot.task,
@@ -1245,9 +1105,7 @@ export class TaskExecutor {
   }
 
   /** Reloads durable events written during a model turn without crossing attempt boundaries. */
-  async #refreshCurrentAttempt(
-    snapshot: ActiveTaskSnapshot,
-  ): Promise<ActiveTaskSnapshot> {
+  async #refreshCurrentAttempt(snapshot: ActiveTaskSnapshot): Promise<ActiveTaskSnapshot> {
     const delta = await this.#dependencies.repository.readActiveRuntimeDelta(
       snapshot.task.id,
       snapshot.task.lastEventSequence,
@@ -1258,8 +1116,8 @@ export class TaskExecutor {
       delta.checkpoint?.id !== snapshot.checkpoint.id
     ) {
       throw new TaskExecutorError(
-        "TASK_STATE_STALE",
-        "Task attempt changed while preparing the next model request.",
+        'TASK_STATE_STALE',
+        'Task attempt changed while preparing the next model request.',
       );
     }
     return {
@@ -1276,7 +1134,7 @@ export class TaskExecutor {
     snapshot: ActiveTaskSnapshot,
     ownerId: string,
     signal: AbortSignal,
-    input: BoundaryInput & { readonly type: "task.completed" },
+    input: BoundaryInput & { readonly type: 'task.completed' },
   ): Promise<TaskSnapshot>;
   async #saveProgress(
     snapshot: ActiveTaskSnapshot,
@@ -1297,7 +1155,7 @@ export class TaskExecutor {
     snapshot: ActiveTaskSnapshot,
     ownerId: string,
     signal: AbortSignal,
-    input: BoundaryInput & { readonly type: "task.completed" },
+    input: BoundaryInput & { readonly type: 'task.completed' },
   ): Promise<TaskSnapshot>;
   async #saveBoundary(
     snapshot: ActiveTaskSnapshot,
@@ -1315,13 +1173,8 @@ export class TaskExecutor {
     for (let attempt = 0; ; attempt += 1) {
       throwIfAborted(signal);
       const leaseNow = this.#dependencies.clock.now();
-      const renewed = await this.#leases.renew(
-        workingSnapshot.task.id,
-        ownerId,
-        leaseNow,
-      );
-      if (!renewed)
-        throw new TaskExecutorError("TASK_BUSY", "Task lease was lost.");
+      const renewed = await this.#leases.renew(workingSnapshot.task.id, ownerId, leaseNow);
+      if (!renewed) throw new TaskExecutorError('TASK_BUSY', 'Task lease was lost.');
       const current = await this.#refreshCurrentAttempt(workingSnapshot);
       const currentTask = current.task;
       const currentRun = current.run;
@@ -1331,10 +1184,7 @@ export class TaskExecutor {
         currentRun.checkpointId !== workingSnapshot.checkpoint.id ||
         currentCheckpoint.id !== workingSnapshot.checkpoint.id
       ) {
-        throw new TaskExecutorError(
-          "TASK_STATE_STALE",
-          "Task changed during execution.",
-        );
+        throw new TaskExecutorError('TASK_STATE_STALE', 'Task changed during execution.');
       }
       if (attempt > 0 && !runnableStatuses.has(currentTask.status)) {
         return current;
@@ -1354,21 +1204,15 @@ export class TaskExecutor {
       const nextToolResults = input.hostedTool
         ? [...current.toolResults, input.hostedTool]
         : (input.toolResults ?? current.toolResults);
-      const completedCallIds = new Set(
-        current.toolResults.map((result) => result.callId),
-      );
-      const newResults = nextToolResults.filter(
-        (result) => !completedCallIds.has(result.callId),
-      );
+      const completedCallIds = new Set(current.toolResults.map((result) => result.callId));
+      const newResults = nextToolResults.filter((result) => !completedCallIds.has(result.callId));
       const canonicalResults: ToolResult[] = newResults.map((result) => ({
         taskId: result.taskId,
         runId: result.runId,
         callId: result.callId,
         toolName: result.toolName,
         output: result.output,
-        ...(result.modelOutput === undefined
-          ? {}
-          : { modelOutput: result.modelOutput }),
+        ...(result.modelOutput === undefined ? {} : { modelOutput: result.modelOutput }),
         attachmentIds: result.attachmentIds,
         createdAt: result.createdAt,
         ...(result.providerHosted ? { providerHosted: true } : {}),
@@ -1376,111 +1220,98 @@ export class TaskExecutor {
 
       let sequence = currentTask.lastEventSequence;
       const eventBase = () => ({
-        id: this.#createId("event"),
+        id: this.#createId('event'),
         taskId: currentTask.id,
         runId: currentRun.id,
         sequence: (sequence += 1),
         at: now,
       });
       const events: TaskEvent[] = (input.commentary ?? []).map((item) =>
-        "text" in item
-          ? { ...eventBase(), type: "assistant.commentary", ...item }
-          : { ...eventBase(), type: "assistant.commentary-linked", ...item },
+        'text' in item
+          ? { ...eventBase(), type: 'assistant.commentary', ...item }
+          : { ...eventBase(), type: 'assistant.commentary-linked', ...item },
       );
       if (input.hostedTool) {
         events.push({
           ...eventBase(),
-          type: "tool.call",
+          type: 'tool.call',
           callId: input.hostedTool.callId,
           name: input.hostedTool.toolName,
           argumentsJson: input.hostedTool.argumentsJson,
         });
         events.push({
           ...eventBase(),
-          type: "tool.result",
+          type: 'tool.result',
           callId: input.hostedTool.callId,
         });
       }
       if (input.modelTurn !== undefined) {
         events.push({
           ...eventBase(),
-          type: "model.turn",
+          type: 'model.turn',
           metrics: input.modelTurn,
         });
       }
-      if (input.type === "reasoning.summary-recorded") {
+      if (input.type === 'reasoning.summary-recorded') {
         if (input.reasoningSummary === undefined) {
-          throw new TaskExecutorError(
-            "TASK_STATE_STALE",
-            "Reasoning summary is missing.",
-          );
+          throw new TaskExecutorError('TASK_STATE_STALE', 'Reasoning summary is missing.');
         }
         events.push({
           ...eventBase(),
-          type: "reasoning.summary",
+          type: 'reasoning.summary',
           summary: input.reasoningSummary,
         });
-      } else if (input.type === "tool.call-recorded") {
+      } else if (input.type === 'tool.call-recorded') {
         const pending = input.pendingToolCall;
         if (pending === undefined || pending === null) {
-          throw new TaskExecutorError(
-            "TASK_STATE_STALE",
-            "Recorded tool call is missing.",
-          );
+          throw new TaskExecutorError('TASK_STATE_STALE', 'Recorded tool call is missing.');
         }
         events.push({
           ...eventBase(),
-          type: "tool.call",
+          type: 'tool.call',
           callId: pending.callId,
           name: pending.name,
           argumentsJson: pending.argumentsJson,
         });
-      } else if (input.type === "tool.execution-started") {
-        const pending =
-          input.pendingToolCall ?? currentCheckpoint.pendingToolCall;
+      } else if (input.type === 'tool.execution-started') {
+        const pending = input.pendingToolCall ?? currentCheckpoint.pendingToolCall;
         if (pending === null || pending === undefined) {
-          throw new TaskExecutorError(
-            "TASK_STATE_STALE",
-            "Dispatched tool call is missing.",
-          );
+          throw new TaskExecutorError('TASK_STATE_STALE', 'Dispatched tool call is missing.');
         }
         events.push({
           ...eventBase(),
-          type: "tool.dispatched",
+          type: 'tool.dispatched',
           callId: pending.callId,
         });
-      } else if (input.type === "tool.result-recorded") {
+      } else if (input.type === 'tool.result-recorded') {
         const result = newResults.at(-1);
         if (result === undefined) {
-          throw new TaskExecutorError(
-            "TASK_STATE_STALE",
-            "Recorded tool result is missing.",
-          );
+          throw new TaskExecutorError('TASK_STATE_STALE', 'Recorded tool result is missing.');
         }
         events.push({
           ...eventBase(),
-          type: "tool.result",
+          type: 'tool.result',
           callId: result.callId,
         });
-      } else if (input.type === "task.supplements-applied") {
+      } else if (input.type === 'task.supplements-applied') {
         for (const messageId of input.supplementIds ?? []) {
           events.push({
             ...eventBase(),
-            type: "supplement.applied",
+            type: 'supplement.applied',
             messageId,
           });
         }
-      } else if (input.type === "task.context-compacted") {
+      } else if (input.type === 'task.context-compacted') {
         events.push({
           ...eventBase(),
-          type: "context.compacted",
+          type: 'context.compacted',
           releasedTextCharacters: 0,
           releasedImages: 0,
         });
-      } else if (input.type !== "assistant.commentary-recorded") {
+      } else if (input.type !== 'assistant.commentary-recorded') {
         events.push({
           ...eventBase(),
-          type: "status.changed",
+          type: 'status.changed',
           taskStatus: transitioned.task.status,
           runStatus: transitioned.run.status,
           reason: input.reason,
@@ -1488,16 +1319,11 @@ export class TaskExecutor {
         });
       }
       if (events.length === 0) {
-        throw new TaskExecutorError(
-          "TASK_STATE_STALE",
-          "Task boundary produced no event.",
-        );
+        throw new TaskExecutorError('TASK_STATE_STALE', 'Task boundary produced no event.');
       }
 
-      const {
-        lastModelInputTokens: previousLastModelInputTokens,
-        ...previousCheckpoint
-      } = currentCheckpoint;
+      const { lastModelInputTokens: previousLastModelInputTokens, ...previousCheckpoint } =
+        currentCheckpoint;
       const lastModelInputTokens =
         input.lastModelInputTokens === null
           ? undefined
@@ -1506,46 +1332,48 @@ export class TaskExecutor {
             previousLastModelInputTokens);
       const checkpoint: Checkpoint = {
         ...previousCheckpoint,
-        continuationItems:
-          input.continuationItems ?? currentCheckpoint.continuationItems,
+        continuationItems: input.continuationItems ?? currentCheckpoint.continuationItems,
         pendingToolCall:
           input.pendingToolCall === undefined
             ? currentCheckpoint.pendingToolCall
             : input.pendingToolCall,
         ...(lastModelInputTokens === undefined ? {} : { lastModelInputTokens }),
         browserToolCallsInAttempt:
-          input.browserToolCallsInAttempt ??
-          currentCheckpoint.browserToolCallsInAttempt ??
-          0,
+          input.browserToolCallsInAttempt ?? currentCheckpoint.browserToolCallsInAttempt ?? 0,
         ...(input.browserTargetTabId === undefined
           ? {}
           : { browserTargetTabId: input.browserTargetTabId }),
       };
-      const completed = input.type === "task.completed";
+      const completed = input.type === 'task.completed';
       const task: Task = { ...transitioned.task, lastEventSequence: sequence };
       const run: TaskRun = {
         ...transitioned.run,
         checkpointId: completed ? null : checkpoint.id,
       };
+      const leaseGeneration = this.#leases.getGeneration(workingSnapshot.task.id, ownerId);
+      if (leaseGeneration === undefined) {
+        throw new TaskExecutorError('TASK_BUSY', 'Task lease was lost.');
+      }
       try {
         const saved = await this.#dependencies.repository.saveTransition({
           task,
           run,
           events,
           checkpoint,
+          expectedLease: { ownerId, generation: leaseGeneration },
           ...(input.session ? { session: input.session } : {}),
           ...(completed
             ? {
                 deleteCheckpoint: true,
                 followUpFactory: {
                   ids: this.#dependencies.ids,
-                  clock: this.#dependencies.clock,
+                  clock: {
+                    now: () => Math.max(this.#dependencies.clock.now(), now),
+                  },
                 },
               }
             : {}),
-          ...(canonicalResults.length === 0
-            ? {}
-            : { toolResults: canonicalResults }),
+          ...(canonicalResults.length === 0 ? {} : { toolResults: canonicalResults }),
         });
         return {
           task: saved
@@ -1556,18 +1384,17 @@ export class TaskExecutor {
             : task,
           run,
           checkpoint: completed ? null : checkpoint,
-          events: [
-            ...current.events,
-            ...events,
-            ...(saved?.sourceEvents ?? []),
-          ],
+          events: [...current.events, ...events, ...(saved?.sourceEvents ?? [])],
           toolResults: nextToolResults,
           ...(saved ? { nextTask: saved.nextTask } : {}),
         };
       } catch (error) {
+        if (error instanceof TaskRepositoryBusyError) {
+          throw new TaskExecutorError('TASK_BUSY', 'Task lease was lost.');
+        }
         if (
           !(error instanceof TaskRepositoryConflictError) ||
-          error.code !== "STALE_BOUNDARY" ||
+          error.code !== 'STALE_BOUNDARY' ||
           attempt >= MAX_STALE_BOUNDARY_RETRIES
         ) {
           throw error;
@@ -1583,10 +1410,7 @@ export class TaskExecutor {
   #createId(prefix: string): string {
     const id = this.#dependencies.ids.create(prefix).trim();
     if (id.length === 0) {
-      throw new TaskExecutorError(
-        "TASK_STATE_STALE",
-        "Identifier generation failed.",
-      );
+      throw new TaskExecutorError('TASK_STATE_STALE', 'Identifier generation failed.');
     }
     return id;
   }

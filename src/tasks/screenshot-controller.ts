@@ -69,7 +69,12 @@ export class ScreenshotController {
     try {
       const before = await this.#dependencies.page
         .setOverlaysHidden(tabId, true)
-        .catch(() => undefined);
+        .catch((cause: unknown) => {
+          if (cause instanceof ScreenshotError && cause.code === 'PAGE_ACCESS_UNAVAILABLE') {
+            throw cause;
+          }
+          return undefined;
+        });
       validate(before);
       const blob = await this.#dependencies.capture(tabId);
       captured = true;

@@ -2,6 +2,8 @@ import { PROTOCOL_VERSION, type ExtensionResponse } from '../../shared/protocol/
 import type { MessageRouter } from './message-router';
 
 export const RECOVERY_ALARM_NAME = 'task-recovery-scan';
+export const ATTACHMENT_GC_ALARM_NAME = 'attachment-orphan-gc';
+const ATTACHMENT_GC_PERIOD_MINUTES = 360;
 
 export type BackgroundInstalledListener = () => void;
 export type BackgroundStartupListener = () => void;
@@ -71,6 +73,7 @@ export interface RegisterBackgroundDependencies {
   readonly onTabInvalidated?: (tabId: number) => Promise<void>;
   readonly onTabRemoved?: (tabId: number) => Promise<void>;
   readonly onActiveTabChanged?: (activeTabId: number | null) => Promise<void>;
+  readonly onAttachmentGc?: () => Promise<void>;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -95,10 +98,18 @@ function observeOperation(operation: Promise<unknown>, onError: (error: unknown)
 /**
  * Creates the stable fallback response used only if a supposedly total router rejects unexpectedly.
  */
-function backgroundUnavailableResponse(): ExtensionResponse {
+function backgroundUnavailableResponse(message?: unknown): ExtensionResponse {
+  const requestId =
+    typeof message === 'object' &&
+    message !== null &&
+    'requestId' in message &&
+    typeof message.requestId === 'string' &&
+    message.requestId.trim().length > 0
+      ? message.requestId
+      : 'unavailable';
   return {
     version: PROTOCOL_VERSION,
-    requestId: 'unavailable',
+    requestId,
     ok: false,
     error: {
       code: 'BACKGROUND_UNAVAILABLE',
@@ -136,6 +147,14 @@ export function registerBackground(
     if (alarm?.periodInMinutes !== 1) {
       await api.alarms.create(RECOVERY_ALARM_NAME, { periodInMinutes: 1 });
     }
+    if (dependencies.onAttachmentGc) {
+      const gcAlarm = await api.alarms.get(ATTACHMENT_GC_ALARM_NAME);
+      if (gcAlarm?.periodInMinutes !== ATTACHMENT_GC_PERIOD_MINUTES) {
+        await api.alarms.create(ATTACHMENT_GC_ALARM_NAME, {
+          periodInMinutes: ATTACHMENT_GC_PERIOD_MINUTES,
+        });
+      }
+    }
   };
 
   api.runtime.onInstalled.addListener(() => {
@@ -153,6 +172,8 @@ export function registerBackground(
   api.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === RECOVERY_ALARM_NAME) {
       observeOperation(recovery.requestRecoveryScan(), onError);
+    } else if (alarm.name === ATTACHMENT_GC_ALARM_NAME && dependencies.onAttachmentGc) {
+      observeOperation(dependencies.onAttachmentGc(), onError);
     }
   });
   api.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -170,7 +191,7 @@ export function registerBackground(
       .then(sendResponse)
       .catch((error: unknown) => {
         onError(error);
-        sendResponse(backgroundUnavailableResponse());
+        sendResponse(backgroundUnavailableResponse(message));
       });
     return true;
   });

@@ -55,6 +55,7 @@ interface BackgroundServices {
   ): Promise<boolean>;
   invalidateTab(tabId: number): Promise<void>;
   removeTab(tabId: number): void;
+  gcAttachments(): Promise<number>;
 }
 
 const systemClock: Clock = {
@@ -260,6 +261,9 @@ async function createBackgroundServices(
     removeTab(tabId: number): void {
       browserSessions.forgetTab(tabId);
     },
+    gcAttachments(): Promise<number> {
+      return attachments.deleteUnreferenced(systemClock.now() - 24 * 60 * 60 * 1_000);
+    },
     async openSelection(tabId, frameId, options) {
       const { language } = await settings.get();
       const t = createTranslator(resolveLanguage(language, navigator.language));
@@ -276,22 +280,13 @@ async function createBackgroundServices(
 }
 
 const credentialStore = new ChromeCredentialStore();
-const services = createBackgroundServices(credentialStore);
-registerSelectionTranslationMenu({
-  contextMenus: chrome.contextMenus,
-  runtime: chrome.runtime,
-  language: navigator.language,
-  open: async (tabId, frameId, options) => (await services).openSelection(tabId, frameId, options),
-});
-chrome.runtime.onConnect.addListener((port) => {
-  serveSelectionTranslation(port, async (text, signal) =>
-    (await services).translation.readSelection(text, signal),
-  );
-});
-const lazyRouter: MessageRouter = async (value, context) => (await services).router(value, context);
+let pendingServices: Promise<BackgroundServices> | undefined;
+
+const lazyRouter: MessageRouter = async (value, context) =>
+  (await getBackgroundServices()).router(value, context);
 const lazyRecovery: RecoveryTriggerPort = {
-  requestRecoveryScan: async () => (await services).agent.recover(),
-  handleBrowserStartup: async () => (await services).agent.handleBrowserStartup(),
+  requestRecoveryScan: async () => (await getBackgroundServices()).agent.recover(),
+  handleBrowserStartup: async () => (await getBackgroundServices()).agent.handleBrowserStartup(),
 };
 
 const registration = registerBackground({
@@ -299,10 +294,42 @@ const registration = registerBackground({
   router: lazyRouter,
   recovery: lazyRecovery,
   credentialStore,
-  onTabInvalidated: async (tabId) => (await services).invalidateTab(tabId),
-  onTabRemoved: async (tabId) => (await services).removeTab(tabId),
+  onTabInvalidated: async (tabId) => (await getBackgroundServices()).invalidateTab(tabId),
+  onTabRemoved: async (tabId) => (await getBackgroundServices()).removeTab(tabId),
   onActiveTabChanged: async (activeTabId) =>
-    (await services).translation.deactivateOtherTabs(activeTabId),
+    (await getBackgroundServices()).translation.deactivateOtherTabs(activeTabId),
+  onAttachmentGc: async () => {
+    await (await getBackgroundServices()).gcAttachments();
+  },
+});
+
+function getBackgroundServices(): Promise<BackgroundServices> {
+  if (pendingServices === undefined) {
+    const created = registration.ready
+      .catch(() => credentialStore.initialize())
+      .then(() => createBackgroundServices(credentialStore))
+      .catch((error: unknown) => {
+        if (pendingServices === created) {
+          pendingServices = undefined;
+        }
+        throw error;
+      });
+    pendingServices = created;
+  }
+  return pendingServices;
+}
+
+registerSelectionTranslationMenu({
+  contextMenus: chrome.contextMenus,
+  runtime: chrome.runtime,
+  language: navigator.language,
+  open: async (tabId, frameId, options) =>
+    (await getBackgroundServices()).openSelection(tabId, frameId, options),
+});
+chrome.runtime.onConnect.addListener((port) => {
+  serveSelectionTranslation(port, async (text, signal) =>
+    (await getBackgroundServices()).translation.readSelection(text, signal),
+  );
 });
 
 void registration.ready.catch(() => undefined);

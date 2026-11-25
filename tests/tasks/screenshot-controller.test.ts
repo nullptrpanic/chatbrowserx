@@ -148,4 +148,16 @@ describe('ScreenshotController', () => {
       [7, false],
     ]);
   });
+
+  it('preserves PAGE_ACCESS_UNAVAILABLE instead of swallowing it during overlay hiding', async () => {
+    const deps = fixture();
+    deps.page.setOverlaysHidden.mockRejectedValueOnce(
+      new ScreenshotError('PAGE_ACCESS_UNAVAILABLE'),
+    );
+
+    await expect(new ScreenshotController(deps).captureViewport(7)).rejects.toMatchObject({
+      code: 'PAGE_ACCESS_UNAVAILABLE',
+    });
+    expect(deps.capture).not.toHaveBeenCalled();
+  });
 });

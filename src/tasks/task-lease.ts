@@ -2,6 +2,7 @@ import type { TaskId } from '../shared/ids';
 import type { TaskRepository } from '../persistence/task-repository';
 
 export const LEASE_DURATION_MS = 30_000;
+export const LEASE_HEARTBEAT_INTERVAL_MS = 10_000;
 
 export class TaskLeaseManager {
   readonly #repository: TaskRepository;
@@ -12,6 +13,13 @@ export class TaskLeaseManager {
    */
   constructor(repository: TaskRepository) {
     this.#repository = repository;
+  }
+
+  /**
+   * Returns the fencing generation currently held by this manager for the given task/owner pair.
+   */
+  getGeneration(taskId: TaskId, ownerId: string): number | undefined {
+    return this.#ownedGenerations.get(this.#ownershipKey(taskId, ownerId));
   }
 
   /**
@@ -33,17 +41,19 @@ export class TaskLeaseManager {
   }
 
   /**
-   * Renews a currently tracked ownership using the repository's atomic owner check.
+   * Renews a currently tracked ownership only while its fencing generation is still live.
    */
   async renew(taskId: TaskId, ownerId: string, now: number): Promise<boolean> {
     const ownershipKey = this.#ownershipKey(taskId, ownerId);
-    if (!this.#ownedGenerations.has(ownershipKey)) {
+    const generation = this.#ownedGenerations.get(ownershipKey);
+    if (generation === undefined) {
       return false;
     }
 
-    const lease = await this.#repository.tryAcquireLease({
+    const lease = await this.#repository.renewLease({
       taskId,
       ownerId,
+      generation,
       now,
       durationMs: LEASE_DURATION_MS,
     });

@@ -74,8 +74,22 @@ export function serveSelectionTranslation(
   }
   const abort = new AbortController();
   const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]);
-  port.onDisconnect.addListener(() => abort.abort());
+  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+    abort.abort();
+    port.disconnect();
+  }, 10_000);
+  const clearIdleTimer = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+  port.onDisconnect.addListener(() => {
+    clearIdleTimer();
+    abort.abort();
+  });
   const read = (value: unknown) => {
+    clearIdleTimer();
     port.onMessage.removeListener(read);
     const selection = selectionTranslationTextSchema.safeParse(value);
     if (!selection.success) {

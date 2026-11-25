@@ -1,31 +1,24 @@
-import type { ConversationRepository } from "../persistence/conversation-repository";
+import type { ConversationRepository } from '../persistence/conversation-repository';
 import {
   TaskRepositoryBusyError,
   TaskRepositoryConflictError,
   type QueuedTask,
   type TaskRepository,
-} from "../persistence/task-repository";
-import type { IdGenerator, MessageId, TaskId } from "../shared/ids";
-import type { Clock } from "../shared/time";
-import type { Checkpoint } from "./checkpoint-types";
-import type { Conversation } from "./conversation-types";
-import type { ContinuationItem, PendingToolCall } from "./continuation-types";
-import type { MessageRecord, TaskMessageDraft } from "./message-types";
-import {
-  createInitialSubmission,
-  createTaskRun,
-  type CreateTaskInput,
-} from "./task-factory";
-import { transitionTask, type TaskTransitionType } from "./task-transition";
-import type { Task, TaskEvent, TaskRun } from "./task-types";
-import type { MaterializedToolResult } from "./tool-result-types";
-import { selectPendingTaskSupplements } from "./task-supplements";
+} from '../persistence/task-repository';
+import type { IdGenerator, MessageId, TaskId } from '../shared/ids';
+import type { Clock } from '../shared/time';
+import type { Checkpoint } from './checkpoint-types';
+import type { Conversation } from './conversation-types';
+import type { ContinuationItem, PendingToolCall } from './continuation-types';
+import type { MessageRecord, TaskMessageDraft } from './message-types';
+import { createInitialSubmission, createTaskRun, type CreateTaskInput } from './task-factory';
+import { transitionTask, type TaskTransitionType } from './task-transition';
+import type { Task, TaskEvent, TaskRun } from './task-types';
+import type { MaterializedToolResult } from './tool-result-types';
+import { selectPendingTaskSupplements } from './task-supplements';
 
 export type TaskCommandErrorCode =
-  | "TASK_NOT_FOUND"
-  | "TASK_STATE_INVALID"
-  | "CHECKPOINT_NOT_FOUND"
-  | "TASK_ALREADY_RUNNING";
+  'TASK_NOT_FOUND' | 'TASK_STATE_INVALID' | 'CHECKPOINT_NOT_FOUND' | 'TASK_ALREADY_RUNNING';
 
 export interface TaskSnapshot {
   readonly task: Task;
@@ -75,7 +68,7 @@ export class TaskCommandError extends Error {
 
   constructor(code: TaskCommandErrorCode, message: string) {
     super(message);
-    this.name = "TaskCommandError";
+    this.name = 'TaskCommandError';
     this.code = code;
   }
 }
@@ -88,54 +81,39 @@ function insertBeforePendingToolCall(
 ): ContinuationItem[] {
   if (pendingToolCall === null) return [...items, ...additions];
   const pendingIndex = items.findIndex(
-    (item) =>
-      item.type === "function_call" && item.callId === pendingToolCall.callId,
+    (item) => item.type === 'function_call' && item.callId === pendingToolCall.callId,
   );
   if (pendingIndex < 0) {
     throw new TaskCommandError(
-      "TASK_STATE_INVALID",
-      "Pending tool call is missing from the task continuation.",
+      'TASK_STATE_INVALID',
+      'Pending tool call is missing from the task continuation.',
     );
   }
   const trailingItems = items.slice(pendingIndex + 1);
-  if (trailingItems.some((item) => item.type !== "message_ref")) {
+  if (trailingItems.some((item) => item.type !== 'message_ref')) {
     throw new TaskCommandError(
-      "TASK_STATE_INVALID",
-      "Pending tool continuation contains an invalid trailing item.",
+      'TASK_STATE_INVALID',
+      'Pending tool continuation contains an invalid trailing item.',
     );
   }
   const pendingItem = items[pendingIndex];
   if (pendingItem === undefined) {
-    throw new TaskCommandError(
-      "TASK_STATE_INVALID",
-      "Pending tool continuation is invalid.",
-    );
+    throw new TaskCommandError('TASK_STATE_INVALID', 'Pending tool continuation is invalid.');
   }
-  return [
-    ...items.slice(0, pendingIndex),
-    ...trailingItems,
-    ...additions,
-    pendingItem,
-  ];
+  return [...items.slice(0, pendingIndex), ...trailingItems, ...additions, pendingItem];
 }
 
 export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   readonly #repository: TaskRepository;
   readonly #clock: Clock;
   readonly #ids: IdGenerator;
-  readonly #conversations: Pick<
-    ConversationRepository,
-    "listMessages" | "updateMessage"
-  >;
+  readonly #conversations: Pick<ConversationRepository, 'listMessages' | 'updateMessage'>;
 
   constructor(
     repository: TaskRepository,
     clock: Clock,
     ids: IdGenerator,
-    conversations: Pick<
-      ConversationRepository,
-      "listMessages" | "updateMessage"
-    >,
+    conversations: Pick<ConversationRepository, 'listMessages' | 'updateMessage'>,
   ) {
     this.#repository = repository;
     this.#clock = clock;
@@ -143,26 +121,20 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     this.#conversations = conversations;
   }
 
-  async createSubmission(
-    input: CreateTaskSubmissionInput,
-  ): Promise<TaskSnapshot> {
+  async createSubmission(input: CreateTaskSubmissionInput): Promise<TaskSnapshot> {
     if (
       input.message.conversationId !== input.conversation.id ||
       input.conversation.id !== input.conversationId
     ) {
       throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Submission conversation records do not match.",
+        'TASK_STATE_INVALID',
+        'Submission conversation records do not match.',
       );
     }
-    const snapshot = createInitialSubmission(
-      input,
-      [this.#readMessageId(input.message.id)],
-      {
-        clock: this.#clock,
-        ids: this.#ids,
-      },
-    );
+    const snapshot = createInitialSubmission(input, [this.#readMessageId(input.message.id)], {
+      clock: this.#clock,
+      ids: this.#ids,
+    });
     const storedTask = await this.#mapBusyError(() =>
       this.#repository.createSubmission({
         conversation: input.conversation,
@@ -177,50 +149,38 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     return { ...snapshot, task: storedTask, toolResults: [] };
   }
 
-  async appendSupplement(
-    message: MessageRecord,
-  ): Promise<QueuedTask | undefined> {
-    if (message.kind !== "supplement") {
-      throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Supplement message is invalid.",
-      );
+  async appendSupplement(message: MessageRecord): Promise<QueuedTask | undefined> {
+    if (message.kind !== 'supplement') {
+      throw new TaskCommandError('TASK_STATE_INVALID', 'Supplement message is invalid.');
     }
     const now = this.#clock.now();
     const appended = await this.#mapBusyError(() =>
       this.#repository.appendTaskMessage({
         message,
-        eventId: this.#createId("event"),
+        eventId: this.#createId('event'),
         at: now,
         followUpFactory: { clock: this.#clock, ids: this.#ids },
       }),
     );
-    return "type" in appended ? undefined : appended;
+    return 'type' in appended ? undefined : appended;
   }
 
   /** Stores a new user message while keeping the same recoverable logical task. */
-  async continueSubmission(
-    input: ContinueTaskSubmissionInput,
-  ): Promise<TaskSnapshot> {
+  async continueSubmission(input: ContinueTaskSubmissionInput): Promise<TaskSnapshot> {
     if (input.message.conversationId !== input.conversation.id) {
       throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Continuation conversation records do not match.",
+        'TASK_STATE_INVALID',
+        'Continuation conversation records do not match.',
       );
     }
-    const snapshot = await this.#createContinuationSnapshot({
+    const { snapshot, source, messages } = await this.#createContinuationSnapshot({
       sourceTaskId: input.sourceTaskId,
       tabId: input.tabId,
       userMessageId: input.message.id,
     });
-    const newEvents = snapshot.events.filter(
-      (event) => event.runId === snapshot.run.id,
-    );
-    if (newEvents.at(-2)?.type !== "message.recorded") {
-      throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Continuation message event is missing.",
-      );
+    const newEvents = snapshot.events.filter((event) => event.runId === snapshot.run.id);
+    if (newEvents.at(-2)?.type !== 'message.recorded') {
+      throw new TaskCommandError('TASK_STATE_INVALID', 'Continuation message event is missing.');
     }
     const storedTask = await this.#mapBusyError(() =>
       this.#repository.createSubmission({
@@ -234,34 +194,34 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
         continuationSourceTaskId: input.sourceTaskId,
       }),
     );
+    await this.#interruptRunReplies(source, messages);
     return { ...snapshot, task: storedTask };
   }
 
-  async #createContinuationSnapshot(
-    input: ContinuationSnapshotInput,
-  ): Promise<TaskSnapshot> {
+  async #createContinuationSnapshot(input: ContinuationSnapshotInput): Promise<{
+    readonly snapshot: TaskSnapshot;
+    readonly source: TaskSnapshot;
+    readonly messages: readonly MessageRecord[];
+  }> {
     const source = await this.getSnapshot(input.sourceTaskId);
     const recoverableStatus =
       source.task.status === source.run.status &&
-      (source.task.status === "cancelled" || source.task.status === "failed");
+      (source.task.status === 'cancelled' || source.task.status === 'failed');
     if (!recoverableStatus) {
       throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Only a failed or cancelled task can start another execution attempt.",
+        'TASK_STATE_INVALID',
+        'Only a failed or cancelled task can start another execution attempt.',
       );
     }
-    if (source.events.some((event) => event.type === "context.cleared")) {
+    if (source.events.some((event) => event.type === 'context.cleared')) {
       throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Cleared task context cannot start another execution attempt.",
+        'TASK_STATE_INVALID',
+        'Cleared task context cannot start another execution attempt.',
       );
     }
     const sourceCheckpoint = this.#requiredCheckpoint(source);
     const userMessageId = this.#readMessageId(input.userMessageId);
-    const messages = await this.#conversations.listMessages(
-      source.task.conversationId,
-    );
-    await this.#interruptRunReplies(source, messages);
+    const messages = await this.#conversations.listMessages(source.task.conversationId);
     let continuationItems = [...sourceCheckpoint.continuationItems];
     const pendingSupplements = selectPendingTaskSupplements(
       messages,
@@ -273,10 +233,10 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
       sourceCheckpoint.pendingToolCall,
       [
         ...pendingSupplements.map((message): ContinuationItem => ({
-          type: "message_ref",
+          type: 'message_ref',
           messageId: message.id,
         })),
-        { type: "message_ref", messageId: userMessageId },
+        { type: 'message_ref', messageId: userMessageId },
       ],
     );
 
@@ -284,15 +244,15 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
       clock: this.#clock,
       ids: this.#ids,
     });
-    const checkpointId = this.#createId("checkpoint");
+    const checkpointId = this.#createId('checkpoint');
     const currentRun: TaskRun = { ...run, checkpointId };
     let sequence = source.task.lastEventSequence;
     const appliedEvents: TaskEvent[] = pendingSupplements.map((message) => ({
-      id: this.#createId("event"),
+      id: this.#createId('event'),
       taskId: source.task.id,
       runId: currentRun.id,
       sequence: (sequence += 1),
-      type: "supplement.applied",
+      type: 'supplement.applied',
       messageId: message.id,
       at: currentRun.startedAt,
     }));
@@ -301,7 +261,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     const task: Task = {
       ...source.task,
       tabId: input.tabId,
-      status: "queued",
+      status: 'queued',
       latestRunId: currentRun.id,
       lastEventSequence: statusSequence,
       updatedAt: currentRun.startedAt,
@@ -319,33 +279,37 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     const newEvents: TaskEvent[] = [
       ...appliedEvents,
       {
-        id: this.#createId("event"),
+        id: this.#createId('event'),
         taskId: task.id,
         runId: currentRun.id,
         sequence: messageSequence,
-        type: "message.recorded",
+        type: 'message.recorded',
         messageId: userMessageId,
         at: currentRun.startedAt,
       },
       {
-        id: this.#createId("event"),
+        id: this.#createId('event'),
         taskId: task.id,
         runId: currentRun.id,
         sequence: statusSequence,
-        type: "status.changed",
-        taskStatus: "queued",
-        runStatus: "queued",
-        reason: "task.queued",
+        type: 'status.changed',
+        taskStatus: 'queued',
+        runStatus: 'queued',
+        reason: 'task.queued',
         error: null,
         at: currentRun.startedAt,
       },
     ];
     return {
-      task,
-      run: currentRun,
-      checkpoint,
-      events: [...source.events, ...newEvents],
-      toolResults: source.toolResults,
+      snapshot: {
+        task,
+        run: currentRun,
+        checkpoint,
+        events: [...source.events, ...newEvents],
+        toolResults: source.toolResults,
+      },
+      source,
+      messages,
     };
   }
 
@@ -354,7 +318,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
       return await operation();
     } catch (error) {
       if (error instanceof TaskRepositoryBusyError) {
-        throw new TaskCommandError("TASK_ALREADY_RUNNING", "已有任务运行中");
+        throw new TaskCommandError('TASK_ALREADY_RUNNING', '已有任务运行中');
       }
       throw error;
     }
@@ -363,16 +327,10 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   async getSnapshot(taskId: TaskId): Promise<TaskSnapshot> {
     const snapshot = await this.#repository.readActiveRuntimeSnapshot(taskId);
     if (snapshot === undefined) {
-      throw new TaskCommandError("TASK_NOT_FOUND", "Task does not exist.");
+      throw new TaskCommandError('TASK_NOT_FOUND', 'Task does not exist.');
     }
-    if (
-      snapshot.run.checkpointId !== null &&
-      snapshot.checkpoint === undefined
-    ) {
-      throw new TaskCommandError(
-        "CHECKPOINT_NOT_FOUND",
-        "Task recovery checkpoint is missing.",
-      );
+    if (snapshot.run.checkpointId !== null && snapshot.checkpoint === undefined) {
+      throw new TaskCommandError('CHECKPOINT_NOT_FOUND', 'Task recovery checkpoint is missing.');
     }
     return {
       task: snapshot.task,
@@ -387,74 +345,54 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const snapshot = await this.getSnapshot(taskId);
       if (
-        snapshot.task.status === "paused" ||
-        snapshot.task.status === "completed" ||
-        snapshot.task.status === "failed" ||
-        snapshot.task.status === "cancelled"
+        snapshot.task.status === 'paused' ||
+        snapshot.task.status === 'completed' ||
+        snapshot.task.status === 'failed' ||
+        snapshot.task.status === 'cancelled'
       ) {
         return snapshot;
       }
       try {
-        return await this.#saveStatusTransition(
-          snapshot,
-          "task.paused",
-          "user_pause",
-        );
+        return await this.#saveStatusTransition(snapshot, 'task.paused', 'user_pause');
       } catch (error) {
-        if (
-          !(error instanceof TaskRepositoryConflictError) ||
-          error.code !== "STALE_BOUNDARY"
-        ) {
+        if (!(error instanceof TaskRepositoryConflictError) || error.code !== 'STALE_BOUNDARY') {
           throw error;
         }
       }
     }
-    throw new TaskCommandError(
-      "TASK_STATE_INVALID",
-      "Task changed while pause was being applied.",
-    );
+    throw new TaskCommandError('TASK_STATE_INVALID', 'Task changed while pause was being applied.');
   }
 
   async resume(taskId: TaskId): Promise<TaskSnapshot> {
     const snapshot = await this.getSnapshot(taskId);
-    if (snapshot.task.status === "queued") return snapshot;
-    if (!["paused", "waiting_for_auth"].includes(snapshot.task.status)) {
-      throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Only a paused task can resume.",
-      );
+    if (snapshot.task.status === 'queued') return snapshot;
+    if (!['paused', 'waiting_for_auth'].includes(snapshot.task.status)) {
+      throw new TaskCommandError('TASK_STATE_INVALID', 'Only a paused task can resume.');
     }
-    return this.#startRun(snapshot, "user_resume");
+    return this.#startRun(snapshot, 'user_resume');
   }
 
   async retry(taskId: TaskId): Promise<TaskSnapshot> {
     const snapshot = await this.getSnapshot(taskId);
-    if (snapshot.task.status === "queued") return snapshot;
-    if (snapshot.task.status !== "failed") {
-      throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Only a failed task can retry.",
-      );
+    if (snapshot.task.status === 'queued') return snapshot;
+    if (snapshot.task.status !== 'failed') {
+      throw new TaskCommandError('TASK_STATE_INVALID', 'Only a failed task can retry.');
     }
-    return this.#startRun(snapshot, "user_retry");
+    return this.#startRun(snapshot, 'user_retry');
   }
 
-  async #startRun(
-    snapshot: TaskSnapshot,
-    reason: string,
-  ): Promise<TaskSnapshot> {
-    await this.#interruptRunReplies(snapshot);
+  async #startRun(snapshot: TaskSnapshot, reason: string): Promise<TaskSnapshot> {
     const previousCheckpoint = this.#requiredCheckpoint(snapshot);
     const run = createTaskRun(snapshot.task, snapshot.run.attempt + 1, {
       clock: this.#clock,
       ids: this.#ids,
     });
-    const checkpointId = this.#createId("checkpoint");
+    const checkpointId = this.#createId('checkpoint');
     const currentRun: TaskRun = { ...run, checkpointId };
     const sequence = snapshot.task.lastEventSequence + 1;
     const task: Task = {
       ...snapshot.task,
-      status: "queued",
+      status: 'queued',
       latestRunId: currentRun.id,
       lastEventSequence: sequence,
       updatedAt: currentRun.startedAt,
@@ -471,20 +409,19 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
       createdAt: currentRun.startedAt,
     };
     const event: TaskEvent = {
-      id: this.#createId("event"),
+      id: this.#createId('event'),
       taskId: task.id,
       runId: currentRun.id,
       sequence,
-      type: "status.changed",
-      taskStatus: "queued",
-      runStatus: "queued",
+      type: 'status.changed',
+      taskStatus: 'queued',
+      runStatus: 'queued',
       reason,
       error: null,
       at: currentRun.startedAt,
     };
-    await this.#mapBusyError(() =>
-      this.#repository.startRun(task, currentRun, event, checkpoint),
-    );
+    await this.#mapBusyError(() => this.#repository.startRun(task, currentRun, event, checkpoint));
+    await this.#interruptRunReplies(snapshot);
     return {
       task,
       run: currentRun,
@@ -495,16 +432,29 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   }
 
   async cancel(taskId: TaskId): Promise<TaskSnapshot> {
-    const snapshot = await this.getSnapshot(taskId);
-    if (["completed", "failed"].includes(snapshot.task.status)) return snapshot;
-    if (snapshot.task.status === "cancelled") return snapshot;
-    const cancelled = await this.#saveStatusTransition(
-      snapshot,
-      "task.cancelled",
-      "user_cancel",
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const snapshot = await this.getSnapshot(taskId);
+      if (['completed', 'failed', 'cancelled'].includes(snapshot.task.status)) {
+        return snapshot;
+      }
+      try {
+        const cancelled = await this.#saveStatusTransition(
+          snapshot,
+          'task.cancelled',
+          'user_cancel',
+        );
+        await this.#interruptRunReplies(cancelled);
+        return cancelled;
+      } catch (error) {
+        if (!(error instanceof TaskRepositoryConflictError) || error.code !== 'STALE_BOUNDARY') {
+          throw error;
+        }
+      }
+    }
+    throw new TaskCommandError(
+      'TASK_STATE_INVALID',
+      'Task changed while cancel was being applied.',
     );
-    await this.#interruptRunReplies(cancelled);
-    return cancelled;
   }
 
   /** Marks only this attempt's unfinished draft as non-historical conversation output. */
@@ -514,27 +464,26 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   ): Promise<void> {
     const runMessageIds = new Set(
       snapshot.events.flatMap((event) =>
-        event.runId === snapshot.run.id && event.type === "message.recorded"
+        event.runId === snapshot.run.id && event.type === 'message.recorded'
           ? [event.messageId]
           : [],
       ),
     );
     const messages =
-      suppliedMessages ??
-      (await this.#conversations.listMessages(snapshot.task.conversationId));
+      suppliedMessages ?? (await this.#conversations.listMessages(snapshot.task.conversationId));
     await Promise.all(
       messages
         .filter(
           (message) =>
             runMessageIds.has(message.id) &&
-            message.kind === "conversation" &&
-            message.role === "assistant" &&
-            (message.status === "streaming" || message.status === "complete"),
+            message.kind === 'conversation' &&
+            message.role === 'assistant' &&
+            (message.status === 'streaming' || message.status === 'complete'),
         )
         .map((message) =>
           this.#conversations.updateMessage({
             ...message,
-            status: "interrupted",
+            status: 'interrupted',
             updatedAt: Math.max(message.updatedAt, snapshot.task.updatedAt),
           }),
         ),
@@ -543,18 +492,17 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
 
   async clearContext(taskId: TaskId): Promise<TaskSnapshot> {
     const snapshot = await this.getSnapshot(taskId);
-    if (snapshot.task.status !== "cancelled") {
+    if (snapshot.task.status !== 'cancelled') {
       throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Only a cancelled task can clear its continuation context.",
+        'TASK_STATE_INVALID',
+        'Only a cancelled task can clear its continuation context.',
       );
     }
-    if (snapshot.events.some((event) => event.type === "context.cleared"))
-      return snapshot;
+    if (snapshot.events.some((event) => event.type === 'context.cleared')) return snapshot;
     return this.#saveStatusTransition(
       snapshot,
-      "task.context-cleared",
-      "user_clear_task_context",
+      'task.context-cleared',
+      'user_clear_task_context',
       [],
       true,
     );
@@ -568,11 +516,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     clearCheckpoint = false,
   ): Promise<TaskSnapshot> {
     const checkpoint = this.#requiredCheckpoint(snapshot);
-    const at = Math.max(
-      this.#clock.now(),
-      snapshot.task.updatedAt,
-      snapshot.run.startedAt,
-    );
+    const at = Math.max(this.#clock.now(), snapshot.task.updatedAt, snapshot.run.startedAt);
     const transitioned = transitionTask(snapshot.task, snapshot.run, {
       type,
       at,
@@ -581,21 +525,21 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
     const sequence = snapshot.task.lastEventSequence + 1;
     const task: Task = { ...transitioned.task, lastEventSequence: sequence };
     const event: TaskEvent =
-      type === "task.context-cleared"
+      type === 'task.context-cleared'
         ? {
-            id: this.#createId("event"),
+            id: this.#createId('event'),
             taskId: task.id,
             runId: transitioned.run.id,
             sequence,
-            type: "context.cleared",
+            type: 'context.cleared',
             at,
           }
         : {
-            id: this.#createId("event"),
+            id: this.#createId('event'),
             taskId: task.id,
             runId: transitioned.run.id,
             sequence,
-            type: "status.changed",
+            type: 'status.changed',
             taskStatus: transitioned.task.status,
             runStatus: transitioned.run.status,
             reason,
@@ -629,10 +573,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
 
   #requiredCheckpoint(snapshot: TaskSnapshot): Checkpoint {
     if (snapshot.checkpoint === null) {
-      throw new TaskCommandError(
-        "CHECKPOINT_NOT_FOUND",
-        "Task recovery checkpoint is missing.",
-      );
+      throw new TaskCommandError('CHECKPOINT_NOT_FOUND', 'Task recovery checkpoint is missing.');
     }
     return snapshot.checkpoint;
   }
@@ -640,10 +581,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   #createId(prefix: string): string {
     const id = this.#ids.create(prefix).trim();
     if (id.length === 0) {
-      throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "Identifier generation failed.",
-      );
+      throw new TaskCommandError('TASK_STATE_INVALID', 'Identifier generation failed.');
     }
     return id;
   }
@@ -651,10 +589,7 @@ export class TaskCommandService implements TaskCommandPort, TaskSubmissionPort {
   #readMessageId(value: MessageId): MessageId {
     const id = value.trim();
     if (id.length === 0) {
-      throw new TaskCommandError(
-        "TASK_STATE_INVALID",
-        "User message identifier is required.",
-      );
+      throw new TaskCommandError('TASK_STATE_INVALID', 'User message identifier is required.');
     }
     return id;
   }
