@@ -1,6 +1,8 @@
 import type { Protocol } from 'devtools-protocol';
 import type { AttachmentSource } from '../../attachments/attachment-types';
-import { isAbortFailure } from '../../shared/net/http-failure';
+import { isAbortFailure, throwIfAborted as assertNotAborted } from '../../shared/abort';
+import { fnv1a32Hex } from '../../shared/hash';
+import { resolveCssContentSize, resolveCssViewport } from '../cdp-layout-metrics';
 import {
   withDebuggerSignal,
   type DebuggerSession,
@@ -486,12 +488,8 @@ interface DocumentViewportCoverage {
 function documentViewportCoverage(
   metrics: Partial<Protocol.Page.GetLayoutMetricsResponse>,
 ): DocumentViewportCoverage | undefined {
-  const viewport =
-    metrics.cssVisualViewport ??
-    metrics.cssLayoutViewport ??
-    metrics.visualViewport ??
-    metrics.layoutViewport;
-  const content = metrics.cssContentSize ?? metrics.contentSize;
+  const viewport = resolveCssViewport(metrics);
+  const content = resolveCssContentSize(metrics);
   if (!viewport || !content) return undefined;
   const values = [
     viewport.pageX,
@@ -648,12 +646,7 @@ function semanticContentKey(elements: readonly CompactSemanticPageEntry[]): stri
   const value = JSON.stringify(
     elements.map((entry) => [entry.r ?? 'generic', entry.n, entry.s ?? [], entry.f ?? 'main']),
   );
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return fnv1a32Hex(value);
 }
 
 function interactiveCoverage(
@@ -710,7 +703,7 @@ function interactiveCoverage(
 }
 
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw new DOMException('Page observation was aborted.', 'AbortError');
+  assertNotAborted(signal, 'Page observation was aborted.');
 }
 
 function screenshotPng(base64: string): Blob {
@@ -816,10 +809,9 @@ export class PageObserver {
       throwIfAborted(signal);
       const blob = screenshotPng(captured.data);
       // Input.dispatchMouseEvent consumes CSS pixels, not the deprecated device-pixel metrics.
-      const viewport =
-        metrics.cssVisualViewport ?? metrics.cssLayoutViewport ?? metrics.visualViewport;
-      const viewportWidth = viewport.clientWidth;
-      const viewportHeight = viewport.clientHeight;
+      const viewport = resolveCssViewport(metrics);
+      const viewportWidth = viewport?.clientWidth ?? Number.NaN;
+      const viewportHeight = viewport?.clientHeight ?? Number.NaN;
       if (![viewportWidth, viewportHeight].every((value) => Number.isFinite(value) && value > 0)) {
         throw new Error('Screenshot viewport dimensions are unavailable.');
       }

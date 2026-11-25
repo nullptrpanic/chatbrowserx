@@ -4,7 +4,7 @@ import {
   selectionTranslationTextSchema,
   type SelectionTranslationPageOptions,
 } from '../../translation/selection-translation';
-import { registerPageOverlayHost } from '../page-overlay-registry';
+import { createPageOverlayHost, rootCssZoom } from '../overlay-host';
 
 const active = new WeakMap<Document, () => void>();
 
@@ -32,17 +32,13 @@ export function openSelectionTranslation(
   if (!range.getBoundingClientRect().width) return false;
   closeSelectionTranslation(doc);
 
-  const host = doc.createElement('div');
-  host.dataset.chatbrowserxOverlay = 'selection';
-  Object.assign(host.style, {
-    all: 'initial',
-    position: 'fixed',
-    inset: '0',
-    zIndex: '2147483647',
+  const overlay = createPageOverlayHost({
+    document: doc,
+    name: 'selection',
+    shadowMode: 'closed',
     pointerEvents: 'none',
-    zoom: String(1 / (doc.documentElement.currentCSSZoom || 1)),
   });
-  const shadow = host.attachShadow({ mode: 'closed' });
+  const { host, shadow } = overlay;
   const style = doc.createElement('style');
   style.textContent = `
     .bubble {
@@ -135,8 +131,6 @@ export function openSelectionTranslation(
   result.textContent = options.loadingText;
   bubble.append(heading, result);
   shadow.append(style, bubble);
-  doc.documentElement.append(host);
-  const unregister = registerPageOverlayHost(host);
   let port: chrome.runtime.Port | undefined;
   let closed = false;
   let frame = 0;
@@ -152,8 +146,8 @@ export function openSelectionTranslation(
         rect.left < view.innerWidth,
     );
     if (!host.isConnected || !anchor) return close();
-    const rootZoom = doc.documentElement.currentCSSZoom || 1;
-    host.style.zoom = String(1 / rootZoom);
+    const rootZoom = rootCssZoom(doc);
+    overlay.syncZoom();
     const { width, height } = bubble.getBoundingClientRect();
     const margin = 8;
     const rawViewportWidth =
@@ -209,8 +203,7 @@ export function openSelectionTranslation(
     view.removeEventListener('blur', close);
     view.removeEventListener('pagehide', close);
     doc.removeEventListener('visibilitychange', visibility);
-    unregister();
-    host.remove();
+    overlay.destroy();
     active.delete(doc);
     releasePort();
   }

@@ -1,4 +1,4 @@
-import { registerPageOverlayHost } from '../page-overlay-registry';
+import { createPageOverlayHost, type PageOverlayHost } from '../overlay-host';
 
 export interface PointerEffect {
   readonly x: number;
@@ -14,10 +14,8 @@ const POINTER_RENDER_DEADLINE_MS = 500;
 export class VirtualPointerOverlay {
   readonly #document: Document;
   readonly #window: Window;
-  readonly #host: HTMLElement;
-  readonly #shadow: ShadowRoot;
+  readonly #overlay: PageOverlayHost;
   readonly #cursor: SVGSVGElement;
-  readonly #unregister: () => void;
   readonly #handleVisibilityChange = (): void => {
     if (this.#document.visibilityState !== 'visible') this.#hideImmediately();
   };
@@ -29,21 +27,14 @@ export class VirtualPointerOverlay {
   constructor(document_: Document, window_: Window) {
     this.#document = document_;
     this.#window = window_;
-    document_
-      .querySelectorAll('[data-chatbrowserx-overlay="virtual-pointer"]')
-      .forEach((node) => node.remove());
-    this.#host = document_.createElement('div');
-    this.#host.dataset.chatbrowserxOverlay = 'virtual-pointer';
-    Object.assign(this.#host.style, {
-      all: 'initial',
-      position: 'fixed',
-      inset: '0',
+    this.#overlay = createPageOverlayHost({
+      document: document_,
+      name: 'virtual-pointer',
+      shadowMode: 'open',
       pointerEvents: 'none',
-      zIndex: '2147483647',
       overflow: 'hidden',
-      zoom: String(1 / (document_.documentElement?.currentCSSZoom || 1)),
+      replaceExisting: true,
     });
-    this.#shadow = this.#host.attachShadow({ mode: 'open' });
     const style = document_.createElement('style');
     style.textContent = `
       :host { all: initial; }
@@ -89,21 +80,19 @@ export class VirtualPointerOverlay {
     );
     cursorFill.setAttribute('fill', '#050505');
     this.#cursor.append(cursorOutline, cursorFill);
-    this.#shadow.append(style, this.#cursor);
-    (document_.documentElement ?? document_.body).append(this.#host);
-    this.#unregister = registerPageOverlayHost(this.#host);
+    this.#overlay.shadow.append(style, this.#cursor);
     document_.addEventListener('visibilitychange', this.#handleVisibilityChange);
   }
 
   get connected(): boolean {
-    return this.#host.isConnected;
+    return this.#overlay.host.isConnected;
   }
 
   ensureExclusive(): void {
     this.#document
       .querySelectorAll('[data-chatbrowserx-overlay="virtual-pointer"]')
       .forEach((node) => {
-        if (node !== this.#host) node.remove();
+        if (node !== this.#overlay.host) node.remove();
       });
   }
 
@@ -112,13 +101,13 @@ export class VirtualPointerOverlay {
     const requestedAt = this.#window.performance.now();
     this.#cancelMotion();
     this.#cancelHide();
-    this.#shadow.querySelectorAll('[data-part="ripple"]').forEach((node) => node.remove());
+    this.#overlay.shadow.querySelectorAll('[data-part="ripple"]').forEach((node) => node.remove());
     if (this.#document.visibilityState !== 'visible') {
       this.#cursor.style.transitionDuration = '0ms';
       this.#cursor.style.opacity = '0';
       return;
     }
-    this.#host.style.zoom = String(1 / (this.#document.documentElement?.currentCSSZoom || 1));
+    this.#overlay.syncZoom();
     this.#cursor.style.transitionDuration = '0ms';
     this.#cursor.style.opacity = '0';
     this.#cursor.style.transform = `translate3d(${effect.fromX}px, ${effect.fromY}px, 0)`;
@@ -152,8 +141,7 @@ export class VirtualPointerOverlay {
     this.#cancelMotion();
     this.#cancelHide();
     this.#document.removeEventListener('visibilitychange', this.#handleVisibilityChange);
-    this.#unregister();
-    this.#host.remove();
+    this.#overlay.destroy();
   }
 
   #cancelMotion(): void {
@@ -171,7 +159,7 @@ export class VirtualPointerOverlay {
     this.#showSequence += 1;
     this.#cancelMotion();
     this.#cancelHide();
-    this.#shadow.querySelectorAll('[data-part="ripple"]').forEach((node) => node.remove());
+    this.#overlay.shadow.querySelectorAll('[data-part="ripple"]').forEach((node) => node.remove());
     this.#cursor.style.transitionDuration = '0ms';
     this.#cursor.style.opacity = '0';
   }
@@ -198,6 +186,6 @@ export class VirtualPointerOverlay {
     ripple.style.left = `${x}px`;
     ripple.style.top = `${y}px`;
     if (delayMs > 0) ripple.style.animationDelay = `${delayMs}ms`;
-    this.#shadow.append(ripple);
+    this.#overlay.shadow.append(ripple);
   }
 }

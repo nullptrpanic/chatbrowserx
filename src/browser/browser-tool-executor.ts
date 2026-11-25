@@ -1,5 +1,6 @@
 import type { ParsedBrowserToolCall } from '../tools/browser/contract';
-import { isAbortFailure } from '../shared/net/http-failure';
+import { isAbortFailure, throwIfAborted as assertNotAborted } from '../shared/abort';
+import { fnv1a32Hex } from '../shared/hash';
 import type {
   BrowserExecutionContext,
   BrowserExecutionPort,
@@ -788,12 +789,7 @@ function semanticObservationContentKey(
       return [record.r ?? 'generic', record.n ?? '', record.s ?? [], record.f ?? 'main'];
     }),
   );
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return fnv1a32Hex(value);
 }
 
 function requiredTaskTabId(resolution: TaskTargetResolution): number {
@@ -802,7 +798,7 @@ function requiredTaskTabId(resolution: TaskTargetResolution): number {
 }
 
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw new DOMException('Browser operation was aborted.', 'AbortError');
+  assertNotAborted(signal, 'Browser operation was aborted.');
 }
 
 /** Dispatches validated browser calls and always returns a bounded, normalized result. */

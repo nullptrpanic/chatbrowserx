@@ -1,5 +1,5 @@
 import { createRoot, type Root } from 'react-dom/client';
-import { registerPageOverlayHost } from '../page-overlay-registry';
+import { createPageOverlayHost } from '../overlay-host';
 import { ScreenshotOverlay } from './ScreenshotOverlay';
 import type { ScreenshotSelection } from './screenshot-types';
 
@@ -19,21 +19,14 @@ export function selectScreenshotRegion(
   if (activeSelection !== null) return activeSelection;
 
   const selection = new Promise<ScreenshotSelection | null>((resolve) => {
-    const host = document.createElement('div');
-    host.dataset.chatbrowserxOverlay = 'screenshot';
-    Object.assign(host.style, {
-      all: 'initial',
-      position: 'fixed',
-      inset: '0',
-      zIndex: '2147483647',
+    const overlay = createPageOverlayHost({
+      document,
+      name: 'screenshot',
+      shadowMode: 'closed',
       visibility: 'visible',
-      zoom: String(1 / (document.documentElement.currentCSSZoom || 1)),
     });
-    const shadow = host.attachShadow({ mode: 'closed' });
     const mount = document.createElement('div');
-    shadow.append(mount);
-    document.documentElement.append(host);
-    const unregister = registerPageOverlayHost(host);
+    overlay.shadow.append(mount);
     let root: Root | null = createRoot(mount);
 
     /** Unmounts the ephemeral overlay before resolving its page command. */
@@ -42,8 +35,7 @@ export function selectScreenshotRegion(
       const currentRoot = root;
       root = null;
       currentRoot?.unmount();
-      unregister();
-      host.remove();
+      overlay.destroy();
       resolve(value);
     }
 

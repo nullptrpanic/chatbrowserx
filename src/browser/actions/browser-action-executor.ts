@@ -3,8 +3,10 @@ import type { ParsedBrowserToolCall } from '../../tools/browser/contract';
 import { IMAGE_POLICY } from '../../attachments/attachment-policy';
 import type { AttachmentRepository } from '../../persistence/attachment-repository';
 import type { PageCommand } from '../../shared/protocol/message-types';
+import { isAbortFailure, throwIfAborted as assertNotAborted } from '../../shared/abort';
 import { bytesToBase64 } from '../../shared/base64';
-import { isAbortFailure } from '../../shared/net/http-failure';
+import { fnv1a32Hex } from '../../shared/hash';
+import { resolveCssContentSize, resolveCssViewport } from '../cdp-layout-metrics';
 import {
   DebuggerTransportError,
   withDebuggerSignal,
@@ -1253,7 +1255,7 @@ interface ViewportState {
 }
 
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw new DOMException('Browser action was aborted.', 'AbortError');
+  assertNotAborted(signal, 'Browser action was aborted.');
 }
 
 function isFatalDebuggerError(error: unknown, signal?: AbortSignal): boolean {
@@ -1484,12 +1486,7 @@ function normalizeInputValue(value: string): string {
 }
 
 function inputValueHash(value: string): string {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
+  return fnv1a32Hex(value);
 }
 
 function inputVerification(actual: string, expected: string) {
@@ -3298,11 +3295,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
       ]);
       const pageBounds = quadRect(model.model.border);
       if (!pageBounds) throw new Error('The element has no visible box.');
-      const viewport =
-        metrics.cssVisualViewport ??
-        metrics.cssLayoutViewport ??
-        metrics.visualViewport ??
-        metrics.layoutViewport;
+      const viewport = resolveCssViewport(metrics);
+      if (!viewport) throw new Error('Frame viewport metrics are unavailable.');
       const left = Math.max(0, pageBounds.x);
       const top = Math.max(0, pageBounds.y);
       const right = Math.min(viewport.clientWidth, pageBounds.x + pageBounds.width);
@@ -4175,12 +4169,9 @@ export class BrowserActionExecutor implements BrowserActionPort {
       session,
       'Page.getLayoutMetrics',
     );
-    const viewport =
-      metrics.cssVisualViewport ??
-      metrics.cssLayoutViewport ??
-      metrics.visualViewport ??
-      metrics.layoutViewport;
-    const content = metrics.cssContentSize ?? metrics.contentSize;
+    const viewport = resolveCssViewport(metrics);
+    if (!viewport) throw new Error('Frame viewport metrics are unavailable.');
+    const content = resolveCssContentSize(metrics);
     const extentKnown =
       content !== undefined &&
       [content.width, content.height].every(

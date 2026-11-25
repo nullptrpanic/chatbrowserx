@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { registerPageOverlayHost } from '../page-overlay-registry';
+import { createPageOverlayHost } from '../overlay-host';
 import { ImagePreviewOverlay } from './ImagePreviewOverlay';
 
 export interface PageImagePreviewInput {
@@ -22,21 +22,14 @@ export function openPageImagePreview(
 ): void {
   activePreviews.get(document)?.();
 
-  const host = document.createElement('div');
-  host.dataset.chatbrowserxOverlay = 'image-preview';
-  Object.assign(host.style, {
-    all: 'initial',
-    position: 'fixed',
-    inset: '0',
-    zIndex: '2147483647',
+  const overlay = createPageOverlayHost({
+    document,
+    name: 'image-preview',
+    shadowMode: 'closed',
     visibility: 'visible',
-    zoom: String(1 / (document.documentElement.currentCSSZoom || 1)),
   });
-  const shadow = host.attachShadow({ mode: 'closed' });
   const mount = document.createElement('div');
-  shadow.append(mount);
-  document.documentElement.append(host);
-  const unregister = registerPageOverlayHost(host);
+  overlay.shadow.append(mount);
   const root = createRoot(mount);
   let closed = false;
 
@@ -49,8 +42,7 @@ export function openPageImagePreview(
     closed = true;
     view.removeEventListener('keydown', handleKeyDown, true);
     root.unmount();
-    unregister();
-    host.remove();
+    overlay.destroy();
     if (activePreviews.get(document) === close) activePreviews.delete(document);
   }
 

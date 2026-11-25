@@ -1,5 +1,5 @@
 import type { TranslationLensOptions } from '../../translation/region-translation';
-import { registerPageOverlayHost } from '../page-overlay-registry';
+import { createPageOverlayHost, type PageOverlayHost } from '../overlay-host';
 
 /** UI only: a clipped observation window. It never captures, translates or invalidates content. */
 export class TranslationLensView {
@@ -7,36 +7,33 @@ export class TranslationLensView {
   readonly sheet: HTMLElement;
   readonly domLayer: HTMLElement;
   readonly action: HTMLButtonElement;
+  private readonly overlay: PageOverlayHost;
   private readonly frame: HTMLElement;
   private readonly notice: HTMLElement;
   private readonly noticeText: Text;
-  private readonly unregister: () => void;
   private point: { x: number; y: number };
   private scale = 1;
   private animation = 0;
   private statusKey = '';
 
   constructor(
-    private readonly doc: Document,
+    doc: Document,
     private readonly view: Window,
     private readonly options: TranslationLensOptions,
     private readonly changed: () => void,
     private readonly exit: () => void,
     private readonly refresh: () => void,
   ) {
-    const host = (this.host = doc.createElement('div'));
-    host.dataset.chatbrowserxOverlay = 'translation';
-    host.setAttribute('aria-label', 'Region translation');
-    Object.assign(host.style, {
-      all: 'initial',
-      position: 'fixed',
-      inset: '0',
-      zIndex: '2147483647',
+    this.overlay = createPageOverlayHost({
+      document: doc,
+      name: 'translation',
+      shadowMode: 'closed',
+      ariaLabel: 'Region translation',
       pointerEvents: 'none',
       overflow: 'hidden',
     });
-    const shadow = host.attachShadow({ mode: 'closed' }),
-      style = doc.createElement('style');
+    this.host = this.overlay.host;
+    const style = doc.createElement('style');
     style.textContent = `
       .frame{position:absolute;box-sizing:border-box;border:1.5px solid #769dea;border-radius:16px;box-shadow:0 4px 24px #21386224}
       :host([data-status="error"]) .frame{border-color:#df5968}
@@ -60,9 +57,7 @@ export class TranslationLensView {
     hint.textContent = options.refreshText ?? 'Alt+R / Option+R: retranslate';
     this.noticeText = doc.createTextNode('');
     this.notice.append(hint, this.noticeText, this.action);
-    shadow.append(style, this.sheet, this.frame, this.notice);
-    doc.documentElement.append(host);
-    this.unregister = registerPageOverlayHost(host);
+    this.overlay.shadow.append(style, this.sheet, this.frame, this.notice);
     this.point = { x: view.innerWidth / 2, y: view.innerHeight / 2 };
     view.addEventListener('pointermove', this.move);
     view.addEventListener('wheel', this.zoom, { passive: false });
@@ -89,7 +84,7 @@ export class TranslationLensView {
       this.scale = Math.min(this.scale, this.maximumScale());
       const r = this.bounds();
       // The lens uses viewport CSS pixels even when the page zooms its <html> element.
-      this.host.style.zoom = String(1 / (this.doc.documentElement.currentCSSZoom || 1));
+      this.overlay.syncZoom();
       Object.assign(this.frame.style, {
         left: `${r.x}px`,
         top: `${r.y}px`,
@@ -168,7 +163,6 @@ export class TranslationLensView {
     this.view.removeEventListener('pointermove', this.move);
     this.view.removeEventListener('wheel', this.zoom);
     this.view.removeEventListener('keydown', this.key, true);
-    this.unregister();
-    this.host.remove();
+    this.overlay.destroy();
   }
 }

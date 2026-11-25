@@ -9,6 +9,7 @@ import {
   providerErrorFromCode,
   type ProviderError,
 } from '../providers/provider-error';
+import { isAbortFailure, throwIfAborted as assertNotAborted } from '../shared/abort';
 import type { IdGenerator, TaskId, TaskRunId } from '../shared/ids';
 import type { Clock } from '../shared/time';
 import type { Checkpoint } from '../tasks/checkpoint-types';
@@ -80,11 +81,11 @@ interface ActiveTaskSnapshot extends TaskSnapshot {
 const runnableStatuses = new Set<TaskRun['status']>(['queued', 'planning']);
 const MAX_STALE_BOUNDARY_RETRIES = 8;
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw new DOMException('Task execution was aborted.', 'AbortError');
+  assertNotAborted(signal, 'Task execution was aborted.');
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
+  return isAbortFailure(error);
 }
 
 function invalidPlannerResultError(): TaskError {

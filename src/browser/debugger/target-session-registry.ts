@@ -1,4 +1,5 @@
 import type { Protocol } from 'devtools-protocol';
+import { throwIfAborted as assertNotAborted } from '../../shared/abort';
 import type { DebuggerSession, DebuggerTransport } from './debugger-transport';
 
 const AUTO_ATTACH_PARAMETERS = {
@@ -59,7 +60,7 @@ function aborted(): DOMException {
 }
 
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw aborted();
+  assertNotAborted(signal, 'Browser session attachment was aborted.');
 }
 
 function snapshot(state: MutableSessionState): BrowserSessionSnapshot {

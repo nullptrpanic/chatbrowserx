@@ -1,6 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
+import { isAbortFailure, throwIfAborted as assertNotAborted } from '../../shared/abort';
 import type { IdGenerator } from '../../shared/ids';
-import { isAbortFailure } from '../../shared/net/http-failure';
 import type { Clock } from '../../shared/time';
 import { compactRef } from '../compact-ref';
 import type { DebuggerSession, DebuggerTransport } from '../debugger/debugger-transport';
@@ -248,7 +248,7 @@ interface NetworkListCursor {
 }
 
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw new DOMException('Network capture was aborted.', 'AbortError');
+  assertNotAborted(signal, 'Network capture was aborted.');
 }
 
 function sessionKey(session: DebuggerSession): string {

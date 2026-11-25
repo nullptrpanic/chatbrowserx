@@ -1,13 +1,10 @@
+import { isAbortFailure } from '../abort';
+
+export { isAbortFailure };
+
 export interface HttpFailure {
   readonly status: number;
   readonly retryAfterMs: number | null;
-}
-
-/** Detects abort-shaped platform failures without retaining upstream messages. */
-export function isAbortFailure(error: unknown): boolean {
-  return error instanceof DOMException
-    ? error.name === 'AbortError'
-    : typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
 }
 
 export function retryAfterMs(value: string | null, now = Date.now()): number | null {
