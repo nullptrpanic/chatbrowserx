@@ -206,4 +206,16 @@ describe('VirtualPointerOverlay', () => {
     });
     pointer.destroy();
   });
+
+  it('destroys a detached pointer instance before mounting a replacement', () => {
+    const first = mountVirtualPointer(document, window);
+    const destroySpy = vi.spyOn(first, 'destroy');
+    document.querySelector('[data-chatbrowserx-overlay="virtual-pointer"]')?.remove();
+
+    const second = mountVirtualPointer(document, window);
+
+    expect(destroySpy).toHaveBeenCalledOnce();
+    expect(second).not.toBe(first);
+    second.destroy();
+  });
 });

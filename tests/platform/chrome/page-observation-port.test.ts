@@ -87,7 +87,11 @@ describe('ChromePageObservationPort', () => {
       version: 1,
       requestId: message.requestId,
       ok: true,
-      data: { hidden: message.type === 'page.overlays.setHidden' && message.payload.hidden },
+      data: {
+        hidden: message.type === 'page.overlays.setHidden' && message.payload.hidden,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+      },
     }));
     const port = new ChromePageObservationPort(ports);
 

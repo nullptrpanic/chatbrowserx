@@ -93,6 +93,12 @@ function errorResponse(
   return { version: PROTOCOL_VERSION, requestId, ok: false, error: { code, message } };
 }
 
+const CONTENT_SCRIPT_ALLOWED_TYPES: ReadonlySet<ExtensionMessage['type']> = new Set([
+  'translation.getState',
+  'translation.read',
+  'translation.cancel',
+]);
+
 /**
  * Delegates one validated task message while keeping state transitions outside the Chrome layer.
  */
@@ -101,6 +107,13 @@ async function routeMessage(
   dependencies: MessageRouterDependencies,
   context: RuntimeMessageContext,
 ): Promise<ExtensionResponse> {
+  if (context.senderTabId !== null && !CONTENT_SCRIPT_ALLOWED_TYPES.has(message.type)) {
+    return errorResponse(
+      message.requestId,
+      'INVALID_CONTEXT',
+      'This command requires the extension UI.',
+    );
+  }
   switch (message.type) {
     case 'translation.getState': {
       const tabId =
@@ -127,12 +140,6 @@ async function routeMessage(
       );
     }
     case 'translation.toggle':
-      if (context.senderTabId !== null)
-        return errorResponse(
-          message.requestId,
-          'INVALID_CONTEXT',
-          'Translation requires the extension UI.',
-        );
       if (!dependencies.translation) throw new Error('Translation unavailable.');
       return successResponse(
         message.requestId,
@@ -186,9 +193,6 @@ async function routeMessage(
         await dependencies.panel.clearConversation(message.payload.conversationId),
       );
     case 'sandbox.getConsole':
-      if (context.senderTabId !== null) {
-        return errorResponse(message.requestId, 'INVALID_CONTEXT', 'Sandbox context is invalid.');
-      }
       if (dependencies.sandboxConsole === undefined) {
         throw new Error('Sandbox console unavailable.');
       }
@@ -196,22 +200,13 @@ async function routeMessage(
         url: await dependencies.sandboxConsole.getConsoleUrl(AbortSignal.timeout(5_000)),
       });
     case 'settings.get':
-      if (context.senderTabId !== null) {
-        return errorResponse(message.requestId, 'INVALID_CONTEXT', 'Settings context is invalid.');
-      }
       return successResponse(message.requestId, await dependencies.panel.getSettings());
     case 'settings.syncProviderToken':
-      if (context.senderTabId !== null) {
-        return errorResponse(message.requestId, 'INVALID_CONTEXT', 'Settings context is invalid.');
-      }
       return successResponse(
         message.requestId,
         await dependencies.panel.syncProviderToken(message.payload),
       );
     case 'settings.save':
-      if (context.senderTabId !== null) {
-        return errorResponse(message.requestId, 'INVALID_CONTEXT', 'Settings context is invalid.');
-      }
       return successResponse(
         message.requestId,
         await dependencies.panel.saveSettings(message.payload),
@@ -254,9 +249,6 @@ async function routeMessage(
           : await dependencies.screenshots.captureRegion(message.payload.tabId),
       );
     case 'image.preview.open':
-      if (context.senderTabId !== null) {
-        return errorResponse(message.requestId, 'INVALID_CONTEXT', 'Preview context is invalid.');
-      }
       return successResponse(
         message.requestId,
         await dependencies.panel.openImagePreview(

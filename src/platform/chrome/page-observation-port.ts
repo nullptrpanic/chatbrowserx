@@ -33,7 +33,13 @@ const pageActionResultSchema = z
     actualDeltaY: z.number().finite(),
   })
   .strict();
-const overlayStateSchema = z.object({ hidden: z.boolean() }).strict();
+const overlayStateSchema = z
+  .object({
+    hidden: z.boolean(),
+    viewportWidth: z.number().finite().nonnegative(),
+    viewportHeight: z.number().finite().nonnegative(),
+  })
+  .strict();
 
 export type PageActionInput = Extract<
   PageCommand,

@@ -716,4 +716,40 @@ describe('createMessageRouter', () => {
       attachmentIds: [],
     });
   });
+
+  it.each([
+    { type: 'system.ping', payload: {} },
+    { type: 'panel.getStateVersion', payload: {} },
+    { type: 'panel.getSnapshot', payload: { tabId: 7 } },
+    { type: 'panel.getTaskDetails', payload: { taskId: 'task_1' } },
+    { type: 'chat.submit', payload: { tabId: 7, text: 'Hi', attachmentIds: [] } },
+    { type: 'chat.supplement', payload: { taskId: 'task_1', text: 'More', attachmentIds: [] } },
+    { type: 'conversation.clear', payload: { conversationId: 'conv_1' } },
+    { type: 'task.getSnapshot', payload: { taskId: 'task_1' } },
+    { type: 'task.pause', payload: { taskId: 'task_1' } },
+    { type: 'task.resume', payload: { taskId: 'task_1' } },
+    { type: 'task.retry', payload: { taskId: 'task_1' } },
+    { type: 'task.cancel', payload: { taskId: 'task_1' } },
+    { type: 'task.clearContext', payload: { taskId: 'task_1' } },
+    { type: 'screenshot.capture', payload: { tabId: 7, mode: 'viewport' } },
+    { type: 'page.features.ensure', payload: { tabId: 7 } },
+  ])('rejects privileged route $type from a content-script sender', async (command) => {
+    const panel = buildPanel();
+    const agent = buildAgent(buildSnapshot());
+    const screenshots = buildScreenshots();
+    const pageFeatures = { ensure: vi.fn(async () => ({ status: 'installed' })) };
+    const router = createMessageRouter({ agent, panel, screenshots, pageFeatures });
+
+    const response = await router(
+      { version: PROTOCOL_VERSION, requestId: 'req_tab_sender', ...command },
+      { senderTabId: 7, senderFrameId: 0 },
+    );
+
+    expect(response).toMatchObject({ ok: false, error: { code: 'INVALID_CONTEXT' } });
+    expect(panel.getSnapshot).not.toHaveBeenCalled();
+    expect(panel.submit).not.toHaveBeenCalled();
+    expect(agent.cancel).not.toHaveBeenCalled();
+    expect(screenshots.captureViewport).not.toHaveBeenCalled();
+    expect(pageFeatures.ensure).not.toHaveBeenCalled();
+  });
 });

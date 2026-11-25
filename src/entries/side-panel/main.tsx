@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { App } from '../../side-panel/App';
+import { PanelErrorBoundary } from '../../side-panel/components/PanelErrorBoundary';
 import '../../side-panel/styles/tokens.css';
 import '../../side-panel/styles/base.css';
 import '../../side-panel/styles/shell.css';
@@ -14,4 +15,8 @@ if (root === null) {
   throw new Error('Side Panel root element is missing.');
 }
 
-createRoot(root).render(<App />);
+createRoot(root).render(
+  <PanelErrorBoundary>
+    <App />
+  </PanelErrorBoundary>,
+);

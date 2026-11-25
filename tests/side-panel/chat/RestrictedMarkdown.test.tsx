@@ -158,4 +158,16 @@ describe('RestrictedMarkdown', () => {
     expect(within(code).getByText('class')).toHaveClass('syntax-keyword');
     expect(within(code).getByText('public')).toHaveClass('syntax-keyword');
   });
+
+  it.each(['constructor', '__proto__', 'toString'])(
+    'renders code fences whose language matches Object.prototype.%s without crashing',
+    (language) => {
+      const { container } = render(
+        <RestrictedMarkdown text={[`\`\`\`${language}`, 'const x = 1;', '```'].join('\n')} />,
+      );
+
+      const code = container.querySelector('pre.markdown-code-block code');
+      expect(code).toHaveTextContent('const x = 1;');
+    },
+  );
 });

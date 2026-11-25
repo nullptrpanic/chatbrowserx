@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createTranslator } from '../../../src/shared/i18n/i18n';
 import { toolDisplayName } from '../../../src/side-panel/tasks/browser-tool-label';
+import { taskEventLabel } from '../../../src/side-panel/tasks/TaskStatusLabel';
 
 describe('browser tool labels', () => {
   it('localizes unified scrolling in every interface language', () => {
@@ -14,5 +15,13 @@ describe('browser tool labels', () => {
     expect(toolDisplayName('sandbox_exec', createTranslator('zh-CN'))).toBe('执行沙箱命令');
     expect(toolDisplayName('sandbox_read', createTranslator('en'))).toBe('Read sandbox file');
     expect(toolDisplayName('sandbox_exec', createTranslator('en'))).toBe('Run sandbox command');
+  });
+
+  it('ignores Object.prototype keys in tool and event label lookups', () => {
+    const t = createTranslator('en');
+    expect(toolDisplayName('constructor', t)).toBe('constructor');
+    expect(toolDisplayName('toString', t)).toBe('toString');
+    expect(taskEventLabel('constructor', t)).toBe(t('taskUnknownEvent'));
+    expect(taskEventLabel('__proto__', t)).toBe(t('taskUnknownEvent'));
   });
 });

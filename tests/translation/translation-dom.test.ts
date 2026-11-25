@@ -920,3 +920,33 @@ it('keeps final text when its preview is cleaned up, but removes a preview if th
   dom.clearPreview(new Set([source.id]));
   expect(layer.textContent).toBe('');
 });
+
+it('assigns distinct keys to multiple runs inside the same inline link so accept does not drop the first run', () => {
+  const { dom, area } = setup();
+  document.body.innerHTML =
+    '<p><a href="https://example.test/doc">First line<br>Second line</a></p>';
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    let text = '';
+    return {
+      selectNodeContents(node: Node) {
+        text = node.textContent ?? '';
+      },
+      getClientRects: () => [new DOMRect(100, text.includes('Second') ? 124 : 100, 120, 20)],
+    } as unknown as Range;
+  });
+  dom.invalidate();
+  dom.update(area);
+
+  const missing = dom.missing();
+  expect(missing.map((item) => item.text)).toEqual(['First line', 'Second line']);
+  expect(new Set(missing.map((item) => item.id)).size).toBe(2);
+
+  const failed = dom.accept({
+    blocks: missing.map((item, index) => ({
+      id: item.id,
+      translation: index === 0 ? '第一行' : '第二行',
+    })),
+  });
+  expect(failed).toEqual([]);
+  expect(dom.missing()).toEqual([]);
+});

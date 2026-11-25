@@ -12,26 +12,26 @@ const statusKeys: Readonly<Record<PanelTaskStatus, MessageKey>> = {
   cancelled: 'taskCancelled',
 };
 
-const eventKeys: Readonly<Record<string, MessageKey>> = {
-  context_compaction_started: 'taskCompacting',
-  'context.compacted': 'taskCompacted',
-  context_compaction_failed: 'taskCompactionFailed',
-  'task.queued': 'taskQueued',
-  'planning.started': 'taskPlanning',
-  'planning.retrying': 'taskPlanning',
-  'reasoning.summary-recorded': 'taskReasoningSummaryRecorded',
-  'tool.call-recorded': 'taskToolCallRecorded',
-  'tool.result-recorded': 'taskToolResultRecorded',
-  'provider.continuation-invalidated': 'taskContinuationRecovered',
-  'task.supplements-applied': 'taskSupplementsApplied',
-  'task.auth-required': 'taskWaitingAuth',
-  'task.paused': 'taskPaused',
-  'task.resumed': 'taskQueued',
-  'task.retried': 'taskRetried',
-  'task.completed': 'taskCompleted',
-  'task.failed': 'taskFailed',
-  'task.cancelled': 'taskCancelled',
-};
+const eventKeys = new Map<string, MessageKey>([
+  ['context_compaction_started', 'taskCompacting'],
+  ['context.compacted', 'taskCompacted'],
+  ['context_compaction_failed', 'taskCompactionFailed'],
+  ['task.queued', 'taskQueued'],
+  ['planning.started', 'taskPlanning'],
+  ['planning.retrying', 'taskPlanning'],
+  ['reasoning.summary-recorded', 'taskReasoningSummaryRecorded'],
+  ['tool.call-recorded', 'taskToolCallRecorded'],
+  ['tool.result-recorded', 'taskToolResultRecorded'],
+  ['provider.continuation-invalidated', 'taskContinuationRecovered'],
+  ['task.supplements-applied', 'taskSupplementsApplied'],
+  ['task.auth-required', 'taskWaitingAuth'],
+  ['task.paused', 'taskPaused'],
+  ['task.resumed', 'taskQueued'],
+  ['task.retried', 'taskRetried'],
+  ['task.completed', 'taskCompleted'],
+  ['task.failed', 'taskFailed'],
+  ['task.cancelled', 'taskCancelled'],
+]);
 
 /** Returns the localized human-readable status for one durable task state. */
 export function taskStatusLabel(status: PanelTaskStatus, t: Translator): string {
@@ -40,7 +40,7 @@ export function taskStatusLabel(status: PanelTaskStatus, t: Translator): string 
 
 /** Returns a localized user-facing label for one internal durable event discriminator. */
 export function taskEventLabel(type: string, t: Translator): string {
-  return t(eventKeys[type] ?? 'taskUnknownEvent');
+  return t(eventKeys.get(type) ?? 'taskUnknownEvent');
 }
 
 /** Renders one semantic task status dot and localized label. */

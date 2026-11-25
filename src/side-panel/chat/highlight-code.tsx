@@ -64,34 +64,36 @@ const json: SyntaxLanguage = {
   blockComments: false,
 };
 
-const languages: Readonly<Record<string, SyntaxLanguage>> = {
-  c,
-  h: c,
-  'c++': cpp,
-  cc: cpp,
-  cpp,
-  cxx: cpp,
-  'h++': cpp,
-  hh: cpp,
-  hpp: cpp,
-  hxx: cpp,
-  go,
-  golang: go,
-  js: javascript,
-  jsx: javascript,
-  javascript,
-  ts: typescript,
-  tsx: typescript,
-  typescript,
-  py: python,
-  python,
-  bash,
-  sh: bash,
-  shell: bash,
-  json,
-  rs: rust,
-  rust,
-};
+const languages = new Map<string, SyntaxLanguage>(
+  Object.entries({
+    c,
+    h: c,
+    'c++': cpp,
+    cc: cpp,
+    cpp,
+    cxx: cpp,
+    'h++': cpp,
+    hh: cpp,
+    hpp: cpp,
+    hxx: cpp,
+    go,
+    golang: go,
+    js: javascript,
+    jsx: javascript,
+    javascript,
+    ts: typescript,
+    tsx: typescript,
+    typescript,
+    py: python,
+    python,
+    bash,
+    sh: bash,
+    shell: bash,
+    json,
+    rs: rust,
+    rust,
+  }),
+);
 
 const literals = new Set(['false', 'nil', 'null', 'true', 'undefined']);
 const tokenPattern =
@@ -116,7 +118,8 @@ function tokenClass(token: string, language: SyntaxLanguage): string | null {
 
 /** Applies a deliberately small, dependency-free syntax palette to supported fenced languages. */
 export function highlightCode(code: string, languageName: string | undefined): ReactNode {
-  const language = languageName === undefined ? undefined : languages[languageName.toLowerCase()];
+  const language =
+    languageName === undefined ? undefined : languages.get(languageName.toLowerCase());
   if (language === undefined) return code;
 
   return code.split(tokenPattern).map((token, index) => {

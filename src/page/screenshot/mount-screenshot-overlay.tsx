@@ -4,6 +4,12 @@ import { ScreenshotOverlay } from './ScreenshotOverlay';
 import type { ScreenshotSelection } from './screenshot-types';
 
 let activeSelection: Promise<ScreenshotSelection | null> | null = null;
+let cancelActiveSelection: (() => void) | null = null;
+
+/** Cancels and unmounts any active screenshot region selector in the current page context. */
+export function closeScreenshotOverlay(): void {
+  cancelActiveSelection?.();
+}
 
 /** Mounts one isolated selector and coalesces duplicate selection requests for the document. */
 export function selectScreenshotRegion(
@@ -31,6 +37,7 @@ export function selectScreenshotRegion(
 
     /** Unmounts the ephemeral overlay before resolving its page command. */
     function finish(value: ScreenshotSelection | null): void {
+      if (cancelActiveSelection === cancel) cancelActiveSelection = null;
       const currentRoot = root;
       root = null;
       currentRoot?.unmount();
@@ -39,9 +46,10 @@ export function selectScreenshotRegion(
       resolve(value);
     }
 
-    root.render(
-      <ScreenshotOverlay view={view} onComplete={finish} onCancel={() => finish(null)} />,
-    );
+    const cancel = () => finish(null);
+    cancelActiveSelection = cancel;
+
+    root.render(<ScreenshotOverlay view={view} onComplete={finish} onCancel={cancel} />);
   }).finally(() => {
     if (activeSelection === selection) activeSelection = null;
   });

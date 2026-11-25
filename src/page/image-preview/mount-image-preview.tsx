@@ -9,6 +9,11 @@ export interface PageImagePreviewInput {
 
 const activePreviews = new WeakMap<Document, () => void>();
 
+/** Closes any mounted full-page image preview in the target document. */
+export function closePageImagePreview(document: Document = globalThis.document): void {
+  activePreviews.get(document)?.();
+}
+
 /** Mounts one replaceable full-page preview inside an isolated closed Shadow Root. */
 export function openPageImagePreview(
   preview: PageImagePreviewInput,

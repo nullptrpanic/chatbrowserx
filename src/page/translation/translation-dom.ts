@@ -294,7 +294,8 @@ function collect(
     // A partially admitted paragraph is not a complete translation target.
     // Other owners fully visited before the limit still remain usable.
     if (node) continue;
-    for (const nodes of runs.filter((run) => normalize(run.map((n) => n.data).join('')))) {
+    const nonEmptyRuns = runs.filter((item) => normalize(item.map((n) => n.data).join('')));
+    const groupedRuns = nonEmptyRuns.map((nodes) => {
       // Independent labels keep their native link bounds. Mixed prose stays a complete paragraph.
       const links = new Map<Element, Text[]>();
       let prose = false;
@@ -306,7 +307,15 @@ function collect(
           links.set(link, label);
         } else if (/[\p{L}\p{N}]/u.test(n.data)) prose = true;
       }
-      const groups = !prose && links.size ? links : [[owner, nodes] as const];
+      return !prose && links.size ? [...links.entries()] : ([[owner, nodes]] as const);
+    });
+    const sourceOwnerCounts = new Map<Element, number>();
+    for (const groups of groupedRuns) {
+      for (const [sourceOwner] of groups) {
+        sourceOwnerCounts.set(sourceOwner, (sourceOwnerCounts.get(sourceOwner) ?? 0) + 1);
+      }
+    }
+    for (const groups of groupedRuns) {
       for (const [sourceOwner, nodes] of groups) {
         const raw = nodes.map((n) => n.data).join('');
         const plain = normalize(raw);
@@ -448,7 +457,11 @@ function collect(
         const revealedLines = nodes.flatMap((node) => revealed.get(node) ?? []);
         if (lines.some((r) => intersectRegions(r, area)) || revealedLines.length)
           blocks.push({
-            key: runs.length > 1 && sourceOwner === owner ? (nodes[0] ?? sourceOwner) : sourceOwner,
+            key:
+              (runs.length > 1 && sourceOwner === owner) ||
+              (sourceOwnerCounts.get(sourceOwner) ?? 0) > 1
+                ? (nodes[0] ?? sourceOwner)
+                : sourceOwner,
             owner: sourceOwner,
             nodes,
             text,
