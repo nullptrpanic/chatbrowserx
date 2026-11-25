@@ -57,12 +57,26 @@ export function extractReadableContent(document_: Document, _window: Window): Re
   const headings: ReadableHeading[] = [];
   const links: ReadableLink[] = [];
   const seenLinks = new Set<string>();
+  let textCharacters = 0;
+  let textTruncated = false;
   let structureTruncated = false;
 
+  const isExhausted = (): boolean =>
+    textTruncated && headings.length >= MAX_HEADINGS && links.length >= MAX_LINKS;
+
   const visit = (node: Node): void => {
+    if (isExhausted()) return;
     if (node.nodeType === Node.TEXT_NODE) {
+      if (textTruncated) return;
       const text = normalizedText(node.textContent);
-      if (text.length > 0) textParts.push(text);
+      if (text.length > 0) {
+        const nextLength = textCharacters + (textParts.length > 0 ? 1 : 0) + text.length;
+        textParts.push(text);
+        textCharacters = nextLength;
+        if (textCharacters > MAX_TEXT_CHARACTERS) {
+          textTruncated = true;
+        }
+      }
       return;
     }
     if (node.nodeType !== 1) return;
@@ -93,9 +107,17 @@ export function extractReadableContent(document_: Document, _window: Window): Re
       }
     }
 
-    for (const child of element.childNodes) visit(child);
-    if (element.shadowRoot) for (const child of element.shadowRoot.childNodes) visit(child);
-    if (element.tagName === 'IFRAME') {
+    for (const child of element.childNodes) {
+      if (isExhausted()) return;
+      visit(child);
+    }
+    if (element.shadowRoot) {
+      for (const child of element.shadowRoot.childNodes) {
+        if (isExhausted()) return;
+        visit(child);
+      }
+    }
+    if (element.tagName === 'IFRAME' && !isExhausted()) {
       try {
         const frame = element as HTMLIFrameElement;
         if (frame.contentDocument) visitDocumentRoots(frame.contentDocument, visit);
@@ -112,6 +134,6 @@ export function extractReadableContent(document_: Document, _window: Window): Re
     text: fullText.slice(0, MAX_TEXT_CHARACTERS),
     headings,
     links,
-    truncated: structureTruncated || fullText.length > MAX_TEXT_CHARACTERS,
+    truncated: structureTruncated || textTruncated || fullText.length > MAX_TEXT_CHARACTERS,
   };
 }

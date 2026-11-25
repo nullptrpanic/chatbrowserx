@@ -50,21 +50,9 @@ const verticalInsets = (s: CSSStyleDeclaration) =>
   number(s.paddingBottom) +
   number(s.borderTopWidth) +
   number(s.borderBottomWidth);
-const declared = (el: Element, property: string) =>
-  typeof el.computedStyleMap === 'function'
-    ? (
-        el as Element & {
-          computedStyleMap(): {
-            get(name: string): { toString(): string } | undefined;
-          };
-        }
-      )
-        .computedStyleMap()
-        .get(property)
-        ?.toString()
-    : el instanceof HTMLElement
-      ? el.style.getPropertyValue(property)
-      : undefined;
+type ComputedStyleMapLike = {
+  get(name: string): { toString(): string } | undefined;
+};
 
 /** Read source layout contracts only for nodes admitted by the bounded safe copier. */
 export function readTranslationTextConstraints(
@@ -77,6 +65,22 @@ export function readTranslationTextConstraints(
 ): TranslationTextConstraints {
   const view = root.ownerDocument.defaultView;
   if (!view) throw new Error('Translation layout requires an attached document.');
+  const styleMaps = new Map<Element, ComputedStyleMapLike | null>();
+  const declared = (el: Element, property: string): string | undefined => {
+    let map = styleMaps.get(el);
+    if (map === undefined) {
+      map =
+        typeof el.computedStyleMap === 'function'
+          ? (el as Element & { computedStyleMap(): ComputedStyleMapLike }).computedStyleMap()
+          : null;
+      styleMaps.set(el, map);
+    }
+    return map !== null
+      ? map.get(property)?.toString()
+      : el instanceof HTMLElement
+        ? el.style.getPropertyValue(property)
+        : undefined;
+  };
   const labels: TranslationLabelBudget[] = [],
     rows: TranslationRowBudget[] = [];
   const columns: { source: Element; inlineSize: number }[] = [];
@@ -653,6 +657,12 @@ export function applyTranslationTextConstraints(
       copy.style.width = `${inlineSize}px`;
     }
   }
+  // Phase 1 (Read): measure all candidate rows together before writing row styles to avoid layout thrashing.
+  const rowsToConstrain: {
+    readonly row: TranslationRowBudget;
+    readonly copy: HTMLElement;
+    readonly cells: readonly (RowCell & { copy: HTMLElement })[];
+  }[] = [];
   for (const row of plan.rows) {
     const copy = copies.get(row.source);
     // Only changed text needs an adaptive budget. Static graphic-only subrows
@@ -665,22 +675,26 @@ export function applyTranslationTextConstraints(
     // A copied row owns its shared inline space. Its children's original Chinese
     // widths are not independent slots, even when a fixed height keeps one line.
     for (const cell of cells) allocated.add(cell.copy);
+    const cellRects = cells.map((cell) => cell.copy.getBoundingClientRect());
     const needsBudget =
       copy.scrollWidth > copy.clientWidth + 1 ||
       cells.some((cell, index) => {
-        const b = cell.copy.getBoundingClientRect(),
-          previous = cells[index - 1];
-        const prev = previous?.copy.getBoundingClientRect();
+        const b = cellRects[index];
+        const prev = index > 0 ? cellRects[index - 1] : undefined;
         return (
           cell.copy.scrollWidth > cell.copy.clientWidth + 1 ||
           cell.copy.scrollHeight > cell.copy.clientHeight + 1 ||
-          (prev &&
+          (b !== undefined &&
+            prev !== undefined &&
             ((row.convert && Math.abs(b.top - prev.top) > 0.5) ||
               (row.direction === 'row' ? b.left - prev.right : prev.left - b.right) <
                 row.gap - 0.5))
         );
       });
-    if (!needsBudget) continue;
+    if (needsBudget) rowsToConstrain.push({ row, copy, cells });
+  }
+  // Phase 2 (Write): apply all row style mutations without interleaved geometry reads.
+  for (const { row, copy, cells } of rowsToConstrain) {
     for (const hidden of row.hidden) {
       const el = copies.get(hidden);
       if (el instanceof HTMLElement) {

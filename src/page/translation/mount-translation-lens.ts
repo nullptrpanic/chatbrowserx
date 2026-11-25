@@ -359,7 +359,11 @@ export function toggleTranslationLens(
     'animationcancel',
   ] as const;
   const mutations = new MutationObserver((records) => {
-    const source = records.filter((r) => r.target !== host && !host.contains(r.target));
+    const source = records.filter((r) => {
+      if (r.target === host || host.contains(r.target)) return false;
+      const el = r.target instanceof Element ? r.target : r.target.parentElement;
+      return !el?.closest('[data-chatbrowserx-overlay]');
+    });
     if (source.length && dom.mutate(source)) redraw();
   });
   mutations.observe(doc.documentElement, {
@@ -369,7 +373,22 @@ export function toggleTranslationLens(
     attributes: true,
     attributeOldValue: true,
   });
-  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => changed());
+  let lastDocWidth = doc.documentElement.clientWidth;
+  let lastDocHeight = doc.documentElement.clientHeight;
+  const resize =
+    typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          const width = entry?.contentRect.width ?? doc.documentElement.clientWidth;
+          const height = entry?.contentRect.height ?? doc.documentElement.clientHeight;
+          if (Math.abs(width - lastDocWidth) < 0.5 && Math.abs(height - lastDocHeight) < 0.5) {
+            return;
+          }
+          lastDocWidth = width;
+          lastDocHeight = height;
+          changed();
+        });
   resize?.observe(doc.documentElement);
   function close() {
     if (closed) return;

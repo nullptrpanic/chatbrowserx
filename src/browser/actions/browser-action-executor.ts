@@ -883,17 +883,37 @@ export function readImagePasteState(this: unknown): ImagePasteState {
   const elements = Array.from(observationRoot.querySelectorAll('*'));
   const previews: Element[] = [];
   const previewParts: string[] = [];
+  let mediaCount = 0;
   let pendingUpload = false;
   for (const candidate of elements) {
-    const attributes: string[] = [];
-    for (const name of candidate.getAttributeNames()) {
-      attributes.push(name, candidate.getAttribute(name) || '');
+    const isMedia = candidate.matches(mediaSelector);
+    if (isMedia) mediaCount += 1;
+    let preview = isMedia;
+    if (!preview && previewHintPattern.test(candidate.tagName)) {
+      preview = true;
     }
-    const backgroundImage = window_.getComputedStyle(candidate).backgroundImage;
-    const preview =
-      candidate.matches(mediaSelector) ||
-      previewHintPattern.test([candidate.tagName, ...attributes].join(' ')) ||
-      (backgroundImage !== 'none' && /url\s*\(/i.test(backgroundImage));
+    if (!preview) {
+      for (const name of candidate.getAttributeNames()) {
+        if (
+          previewHintPattern.test(name) ||
+          previewHintPattern.test(candidate.getAttribute(name) || '')
+        ) {
+          preview = true;
+          break;
+        }
+      }
+    }
+    if (!preview) {
+      const inlineStyle = candidate.getAttribute('style') || '';
+      if (/url\s*\(/i.test(inlineStyle)) {
+        preview = true;
+      } else if (candidate.hasAttribute('class') || inlineStyle.length > 0) {
+        const backgroundImage = window_.getComputedStyle(candidate).backgroundImage;
+        if (backgroundImage !== 'none' && /url\s*\(/i.test(backgroundImage)) {
+          preview = true;
+        }
+      }
+    }
     if (preview) {
       previews.push(candidate);
       if (
@@ -938,7 +958,7 @@ export function readImagePasteState(this: unknown): ImagePasteState {
     connected: true,
     pendingUpload,
     elementCount: elements.length,
-    mediaCount: observationRoot.querySelectorAll(mediaSelector).length,
+    mediaCount,
     previewCount: previews.length,
     targetMarkupHash: hashes[0] ?? '',
     targetTextHash: hashes[1] ?? '',
@@ -2921,10 +2941,11 @@ export class BrowserActionExecutor implements BrowserActionPort {
     target: PreparedElementTarget,
     tabId: number,
     ref: string,
+    getStateObjectId?: () => Promise<string | undefined>,
   ): Promise<RefStateObservation> {
     let targetedError: unknown;
     try {
-      const targeted = await this.#readTargetRefState(target, tabId, ref);
+      const targeted = await this.#readTargetRefState(target, tabId, ref, getStateObjectId);
       if (targeted !== undefined) return targeted;
     } catch (error) {
       if (isFatalDebuggerError(error)) throw error;
@@ -2958,6 +2979,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
     target: PreparedElementTarget,
     tabId: number,
     ref: string,
+    getStateObjectId?: () => Promise<string | undefined>,
   ): Promise<RefStateObservation | undefined> {
     const reference = this.#dependencies.refs.resolve(ref, tabId);
     const stateBackendNodeId = reference.stateBackendNodeId ?? reference.backendNodeId;
@@ -2974,26 +2996,25 @@ export class BrowserActionExecutor implements BrowserActionPort {
 
     let selected = partialAxSelectionState(partial, stateBackendNodeId, reference.role);
     if (selected === undefined) {
-      selected = await this.#withElementObject(
-        target.session,
-        stateBackendNodeId,
-        async (objectId) => {
-          if (!objectId) return undefined;
-          const runtime =
-            await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
-              target.session,
-              'Runtime.callFunctionOn',
-              {
-                objectId,
-                functionDeclaration: READ_SELECTION_STATE_FUNCTION,
-                arguments: [{ value: reference.role }],
-                returnByValue: true,
-                silent: true,
-              },
-            );
-          return runtimeSelectionState(runtime);
-        },
-      );
+      const readSelection = async (objectId: string | undefined): Promise<boolean | undefined> => {
+        if (!objectId) return undefined;
+        const runtime =
+          await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
+            target.session,
+            'Runtime.callFunctionOn',
+            {
+              objectId,
+              functionDeclaration: READ_SELECTION_STATE_FUNCTION,
+              arguments: [{ value: reference.role }],
+              returnByValue: true,
+              silent: true,
+            },
+          );
+        return runtimeSelectionState(runtime);
+      };
+      selected = getStateObjectId
+        ? await readSelection(await getStateObjectId())
+        : await this.#withElementObject(target.session, stateBackendNodeId, readSelection);
     }
     if (selected === undefined) return undefined;
 
@@ -3087,26 +3108,52 @@ export class BrowserActionExecutor implements BrowserActionPort {
     expected: boolean,
     signal: AbortSignal,
   ): Promise<RefStateObservation> {
-    let observed = await this.#readRefStates(target, tabId, ref);
-    const settleDeadline = Date.now() + SELECTION_SETTLE_TIMEOUT_MS;
-    while (
-      readSelectionState(observed.target?.state ?? []) !== expected &&
-      Date.now() < settleDeadline
-    ) {
-      await this.#delay(Math.min(SELECTION_POLL_INTERVAL_MS, settleDeadline - Date.now()), signal);
-      observed = await this.#readRefStates(target, tabId, ref);
-    }
-    if (readSelectionState(observed.target?.state ?? []) !== expected) {
-      throwIfAborted(signal);
-      try {
-        const refreshed = await this.#refreshRefStates(target, tabId, ref);
-        if (refreshed.target !== undefined) observed = refreshed;
-      } catch (error) {
-        if (isFatalDebuggerError(error, signal)) throw error;
-        // The targeted observation is still useful when an optional full refresh is unavailable.
+    const stateBackendNodeId =
+      target.reference.stateBackendNodeId ?? target.reference.backendNodeId;
+    let cachedObjectId: string | undefined;
+    let resolvedOnce = false;
+    const getStateObjectId = async (): Promise<string | undefined> => {
+      if (resolvedOnce) return cachedObjectId;
+      resolvedOnce = true;
+      const resolved = await this.#dependencies.transport.send<Protocol.DOM.ResolveNodeResponse>(
+        target.session,
+        'DOM.resolveNode',
+        { backendNodeId: stateBackendNodeId },
+      );
+      cachedObjectId = resolved.object.objectId;
+      return cachedObjectId;
+    };
+    try {
+      let observed = await this.#readRefStates(target, tabId, ref, getStateObjectId);
+      const settleDeadline = Date.now() + SELECTION_SETTLE_TIMEOUT_MS;
+      while (
+        readSelectionState(observed.target?.state ?? []) !== expected &&
+        Date.now() < settleDeadline
+      ) {
+        await this.#delay(
+          Math.min(SELECTION_POLL_INTERVAL_MS, settleDeadline - Date.now()),
+          signal,
+        );
+        observed = await this.#readRefStates(target, tabId, ref, getStateObjectId);
+      }
+      if (readSelectionState(observed.target?.state ?? []) !== expected) {
+        throwIfAborted(signal);
+        try {
+          const refreshed = await this.#refreshRefStates(target, tabId, ref);
+          if (refreshed.target !== undefined) observed = refreshed;
+        } catch (error) {
+          if (isFatalDebuggerError(error, signal)) throw error;
+          // The targeted observation is still useful when an optional full refresh is unavailable.
+        }
+      }
+      return observed;
+    } finally {
+      if (cachedObjectId) {
+        await this.#dependencies.transport
+          .send(target.session, 'Runtime.releaseObject', { objectId: cachedObjectId })
+          .catch(() => undefined);
       }
     }
-    return observed;
   }
 
   async #clickElementByRef(
@@ -3366,41 +3413,52 @@ export class BrowserActionExecutor implements BrowserActionPort {
     return undefined;
   }
 
-  async #editorTargetInfo(target: PreparedElementTarget): Promise<EditorTargetInfo> {
+  async #editorTargetInfoForObject(
+    session: DebuggerSession,
+    objectId: string | undefined,
+  ): Promise<EditorTargetInfo> {
+    if (!objectId) return { editor: false, custom: false, value: '' };
+    const response =
+      await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
+        session,
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration: EDITOR_TARGET_INFO_FUNCTION,
+          awaitPromise: false,
+          returnByValue: true,
+        },
+      );
+    const value = response.result.value as
+      | {
+          readonly editor?: unknown;
+          readonly custom?: unknown;
+          readonly connected?: unknown;
+          readonly value?: unknown;
+        }
+      | undefined;
+    return {
+      editor: response.exceptionDetails === undefined && value?.editor === true,
+      custom: response.exceptionDetails === undefined && value?.custom === true,
+      ...(response.exceptionDetails === undefined && typeof value?.connected === 'boolean'
+        ? { connected: value.connected }
+        : {}),
+      value: typeof value?.value === 'string' ? clipEditorValue(value.value) : '',
+    };
+  }
+
+  async #editorTargetInfo(
+    target: PreparedElementTarget,
+    resolvedObjectId?: string,
+  ): Promise<EditorTargetInfo> {
     try {
+      if (resolvedObjectId !== undefined) {
+        return await this.#editorTargetInfoForObject(target.session, resolvedObjectId);
+      }
       return await this.#withElementObject(
         target.session,
         target.reference.backendNodeId,
-        async (objectId) => {
-          if (!objectId) return { editor: false, custom: false, value: '' };
-          const response =
-            await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
-              target.session,
-              'Runtime.callFunctionOn',
-              {
-                objectId,
-                functionDeclaration: EDITOR_TARGET_INFO_FUNCTION,
-                awaitPromise: false,
-                returnByValue: true,
-              },
-            );
-          const value = response.result.value as
-            | {
-                readonly editor?: unknown;
-                readonly custom?: unknown;
-                readonly connected?: unknown;
-                readonly value?: unknown;
-              }
-            | undefined;
-          return {
-            editor: response.exceptionDetails === undefined && value?.editor === true,
-            custom: response.exceptionDetails === undefined && value?.custom === true,
-            ...(response.exceptionDetails === undefined && typeof value?.connected === 'boolean'
-              ? { connected: value.connected }
-              : {}),
-            value: typeof value?.value === 'string' ? clipEditorValue(value.value) : '',
-          };
-        },
+        async (objectId) => this.#editorTargetInfoForObject(target.session, objectId),
       );
     } catch (error) {
       if (isFatalDebuggerError(error)) throw error;
@@ -3487,58 +3545,67 @@ export class BrowserActionExecutor implements BrowserActionPort {
     }
   }
 
+  async #readElementScrollStateForObject(
+    session: DebuggerSession,
+    objectId: string | undefined,
+  ): Promise<ElementScrollState | undefined> {
+    if (!objectId) return undefined;
+    const response =
+      await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
+        session,
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration: READ_SCROLL_STATE_FUNCTION,
+          awaitPromise: false,
+          returnByValue: true,
+          silent: true,
+        },
+      );
+    const result = response.result.value as
+      | {
+          readonly found?: unknown;
+          readonly x?: unknown;
+          readonly y?: unknown;
+          readonly maxX?: unknown;
+          readonly maxY?: unknown;
+          readonly clientWidth?: unknown;
+          readonly clientHeight?: unknown;
+          readonly contentKey?: unknown;
+        }
+      | undefined;
+    if (response.exceptionDetails !== undefined || result?.found !== true) return undefined;
+    const values = [result.x, result.y, result.maxX, result.maxY];
+    if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) {
+      return undefined;
+    }
+    return {
+      x: result.x as number,
+      y: result.y as number,
+      maxX: result.maxX as number,
+      maxY: result.maxY as number,
+      ...(typeof result.clientWidth === 'number' && Number.isFinite(result.clientWidth)
+        ? { clientWidth: result.clientWidth }
+        : {}),
+      ...(typeof result.clientHeight === 'number' && Number.isFinite(result.clientHeight)
+        ? { clientHeight: result.clientHeight }
+        : {}),
+      ...(typeof result.contentKey === 'string' ? { contentKey: result.contentKey } : {}),
+    };
+  }
+
   async #readElementScrollState(
     target: Pick<PreparedElementTarget, 'reference' | 'session'>,
+    resolvedObjectId?: string,
   ): Promise<ElementScrollState | undefined> {
     try {
+      if (resolvedObjectId !== undefined) {
+        return await this.#readElementScrollStateForObject(target.session, resolvedObjectId);
+      }
       return await this.#withElementObject(
         target.session,
         target.reference.backendNodeId,
-        async (objectId) => {
-          if (!objectId) return undefined;
-          const response =
-            await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
-              target.session,
-              'Runtime.callFunctionOn',
-              {
-                objectId,
-                functionDeclaration: READ_SCROLL_STATE_FUNCTION,
-                awaitPromise: false,
-                returnByValue: true,
-                silent: true,
-              },
-            );
-          const result = response.result.value as
-            | {
-                readonly found?: unknown;
-                readonly x?: unknown;
-                readonly y?: unknown;
-                readonly maxX?: unknown;
-                readonly maxY?: unknown;
-                readonly clientWidth?: unknown;
-                readonly clientHeight?: unknown;
-                readonly contentKey?: unknown;
-              }
-            | undefined;
-          if (response.exceptionDetails !== undefined || result?.found !== true) return undefined;
-          const values = [result.x, result.y, result.maxX, result.maxY];
-          if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) {
-            return undefined;
-          }
-          return {
-            x: result.x as number,
-            y: result.y as number,
-            maxX: result.maxX as number,
-            maxY: result.maxY as number,
-            ...(typeof result.clientWidth === 'number' && Number.isFinite(result.clientWidth)
-              ? { clientWidth: result.clientWidth }
-              : {}),
-            ...(typeof result.clientHeight === 'number' && Number.isFinite(result.clientHeight)
-              ? { clientHeight: result.clientHeight }
-              : {}),
-            ...(typeof result.contentKey === 'string' ? { contentKey: result.contentKey } : {}),
-          };
-        },
+        async (objectId) => this.#readElementScrollStateForObject(target.session, objectId),
       );
     } catch (error) {
       if (isFatalDebuggerError(error)) throw error;
@@ -3560,16 +3627,32 @@ export class BrowserActionExecutor implements BrowserActionPort {
       (before.contentKey !== undefined &&
         current.contentKey !== undefined &&
         current.contentKey !== before.contentKey);
-    let current = await this.#readElementScrollState(target);
-    const deadline = Date.now() + SCROLL_SETTLE_TIMEOUT_MS;
-    while (true) {
-      const parentChanged = await parentProgress();
-      if (current === undefined || changed(current) || parentChanged || Date.now() >= deadline)
-        break;
-      await this.#delay(Math.min(SCROLL_POLL_INTERVAL_MS, deadline - Date.now()), signal);
-      current = await this.#readElementScrollState(target);
+    try {
+      return await this.#withElementObject(
+        target.session,
+        target.reference.backendNodeId,
+        async (objectId) => {
+          let current = await this.#readElementScrollState(target, objectId);
+          const deadline = Date.now() + SCROLL_SETTLE_TIMEOUT_MS;
+          while (true) {
+            const parentChanged = await parentProgress();
+            if (
+              current === undefined ||
+              changed(current) ||
+              parentChanged ||
+              Date.now() >= deadline
+            )
+              break;
+            await this.#delay(Math.min(SCROLL_POLL_INTERVAL_MS, deadline - Date.now()), signal);
+            current = await this.#readElementScrollState(target, objectId);
+          }
+          return current;
+        },
+      );
+    } catch (error) {
+      if (isFatalDebuggerError(error, signal)) throw error;
+      return undefined;
     }
-    return current;
   }
 
   #atRequestedScrollBoundary(state: ElementScrollState, deltaX: number, deltaY: number): boolean {
@@ -3747,46 +3830,56 @@ export class BrowserActionExecutor implements BrowserActionPort {
       });
     }
     const expected = normalizeInputValue(text);
-    let verified: boolean;
+    let verified = false;
     let verifiedValue: string | null = null;
     const settleDeadline = Date.now() + INPUT_SETTLE_TIMEOUT_MS;
-    do {
-      const exact = await this.#editorTargetInfo(target);
-      const candidate = normalizeInputValue(exact.value);
-      verified = verifiesInput(candidate, expected, replace, before);
-      if (verified) verifiedValue = candidate;
-      try {
+    const poll = async (resolvedObjectId?: string): Promise<void> => {
+      do {
+        const exact = await this.#editorTargetInfo(target, resolvedObjectId);
+        const candidate = normalizeInputValue(exact.value);
+        verified = verifiesInput(candidate, expected, replace, before);
+        if (verified) verifiedValue = candidate;
+        try {
+          if (!verified) {
+            const response =
+              await this.#dependencies.transport.send<Protocol.Runtime.EvaluateResponse>(
+                session,
+                'Runtime.evaluate',
+                {
+                  expression: FOCUSED_EDITABLE_VALUE_EXPRESSION,
+                  returnByValue: true,
+                },
+              );
+            const candidate = evaluatedEditableValue(response);
+            verified = verifiesInput(candidate, expected, replace, before);
+            if (verified) verifiedValue = candidate ?? before;
+          }
+        } catch (error) {
+          if (isFatalDebuggerError(error, signal)) throw error;
+          // Some targets do not expose a usable main execution context; AX remains the fallback.
+        }
         if (!verified) {
-          const response =
-            await this.#dependencies.transport.send<Protocol.Runtime.EvaluateResponse>(
+          const tree =
+            await this.#dependencies.transport.send<Protocol.Accessibility.GetFullAXTreeResponse>(
               session,
-              'Runtime.evaluate',
-              {
-                expression: FOCUSED_EDITABLE_VALUE_EXPRESSION,
-                returnByValue: true,
-              },
+              'Accessibility.getFullAXTree',
             );
-          const candidate = evaluatedEditableValue(response);
+          const candidate = focusedEditableValue(tree.nodes);
           verified = verifiesInput(candidate, expected, replace, before);
           if (verified) verifiedValue = candidate ?? before;
         }
-      } catch (error) {
-        if (isFatalDebuggerError(error, signal)) throw error;
-        // Some targets do not expose a usable main execution context; AX remains the fallback.
-      }
-      if (!verified) {
-        const tree =
-          await this.#dependencies.transport.send<Protocol.Accessibility.GetFullAXTreeResponse>(
-            session,
-            'Accessibility.getFullAXTree',
-          );
-        const candidate = focusedEditableValue(tree.nodes);
-        verified = verifiesInput(candidate, expected, replace, before);
-        if (verified) verifiedValue = candidate ?? before;
-      }
-      if (verified || Date.now() >= settleDeadline) break;
-      await this.#delay(Math.min(INPUT_POLL_INTERVAL_MS, settleDeadline - Date.now()), signal);
-    } while (!verified);
+        if (verified || Date.now() >= settleDeadline) break;
+        await this.#delay(Math.min(INPUT_POLL_INTERVAL_MS, settleDeadline - Date.now()), signal);
+      } while (!verified);
+    };
+    try {
+      await this.#withElementObject(target.session, target.reference.backendNodeId, (objectId) =>
+        poll(objectId),
+      );
+    } catch (error) {
+      if (isFatalDebuggerError(error, signal)) throw error;
+      await poll(undefined);
+    }
     if (!verified) {
       throwIfAborted(signal);
     }
@@ -3812,30 +3905,48 @@ export class BrowserActionExecutor implements BrowserActionPort {
     const settleDeadline = Date.now() + INPUT_SETTLE_TIMEOUT_MS;
     let previous: string | null = null;
     let stableReads = 0;
-    for (;;) {
-      throwIfAborted(signal);
-      const exact = await this.#editorTargetInfo(target);
-      const candidate = normalizeInputValue(exact.value);
-      if (
-        exact.connected !== false &&
-        exact.editor &&
-        verifiesInput(candidate, expected, replace, before)
-      ) {
-        stableReads = candidate === previous ? stableReads + 1 : 1;
-        previous = candidate;
-        if (stableReads >= 2) {
-          await this.#dependencies.transport.send(target.session, 'DOM.focus', {
-            backendNodeId: target.reference.backendNodeId,
-          });
-          return;
-        }
-      } else {
-        previous = null;
-        stableReads = 0;
+    const settled = await (async (): Promise<boolean> => {
+      try {
+        return await this.#withElementObject(
+          target.session,
+          target.reference.backendNodeId,
+          async (objectId) => {
+            for (;;) {
+              throwIfAborted(signal);
+              const exact = await this.#editorTargetInfo(target, objectId);
+              const candidate = normalizeInputValue(exact.value);
+              if (
+                exact.connected !== false &&
+                exact.editor &&
+                verifiesInput(candidate, expected, replace, before)
+              ) {
+                stableReads = candidate === previous ? stableReads + 1 : 1;
+                previous = candidate;
+                if (stableReads >= 2) {
+                  await this.#dependencies.transport.send(target.session, 'DOM.focus', {
+                    backendNodeId: target.reference.backendNodeId,
+                  });
+                  return true;
+                }
+              } else {
+                previous = null;
+                stableReads = 0;
+              }
+              if (Date.now() >= settleDeadline) break;
+              await this.#delay(
+                Math.min(INPUT_POLL_INTERVAL_MS, settleDeadline - Date.now()),
+                signal,
+              );
+            }
+            return false;
+          },
+        );
+      } catch (error) {
+        if (isFatalDebuggerError(error, signal)) throw error;
+        return false;
       }
-      if (Date.now() >= settleDeadline) break;
-      await this.#delay(Math.min(INPUT_POLL_INTERVAL_MS, settleDeadline - Date.now()), signal);
-    }
+    })();
+    if (settled) return;
     throw new BrowserActionError(
       'TYPE_VERIFICATION_FAILED',
       'The submitted editable did not stabilize with the requested text.',
@@ -3856,30 +3967,48 @@ export class BrowserActionExecutor implements BrowserActionPort {
     if (text.length === 0) return;
     const expected = normalizeInputValue(text);
     const settleDeadline = Date.now() + INPUT_SETTLE_TIMEOUT_MS;
-    let polling = true;
-    do {
-      throwIfAborted(signal);
-      let observed: string;
+    const submitted = await (async (): Promise<boolean> => {
       try {
-        const exact = await this.#editorTargetInfo(target);
-        if (exact.connected === false) return;
-        if (exact.connected === true && !exact.editor) return;
-        observed = normalizeInputValue(exact.value);
+        return await this.#withElementObject(
+          target.session,
+          target.reference.backendNodeId,
+          async (objectId) => {
+            let polling = true;
+            do {
+              throwIfAborted(signal);
+              let observed: string;
+              try {
+                const exact = await this.#editorTargetInfo(target, objectId);
+                if (exact.connected === false) return true;
+                if (exact.connected === true && !exact.editor) return true;
+                observed = normalizeInputValue(exact.value);
+              } catch (error) {
+                if (isFatalDebuggerError(error, signal)) throw error;
+                return true;
+              }
+              if (!verifiesInput(observed, expected, replace, before)) return true;
+              if (beforeSubmitUrl !== null) {
+                const currentUrl = await this.#currentUrl(rootSession);
+                if (currentUrl !== null && currentUrl !== beforeSubmitUrl) return true;
+              }
+              if (Date.now() >= settleDeadline) {
+                polling = false;
+              } else {
+                await this.#delay(
+                  Math.min(INPUT_POLL_INTERVAL_MS, settleDeadline - Date.now()),
+                  signal,
+                );
+              }
+            } while (polling);
+            return false;
+          },
+        );
       } catch (error) {
         if (isFatalDebuggerError(error, signal)) throw error;
-        return;
+        return true;
       }
-      if (!verifiesInput(observed, expected, replace, before)) return;
-      if (beforeSubmitUrl !== null) {
-        const currentUrl = await this.#currentUrl(rootSession);
-        if (currentUrl !== null && currentUrl !== beforeSubmitUrl) return;
-      }
-      if (Date.now() >= settleDeadline) {
-        polling = false;
-      } else {
-        await this.#delay(Math.min(INPUT_POLL_INTERVAL_MS, settleDeadline - Date.now()), signal);
-      }
-    } while (polling);
+    })();
+    if (submitted) return;
     throw new BrowserActionError(
       'ACTION_STATE_MISMATCH',
       'The submitted editable still contains the requested text.',

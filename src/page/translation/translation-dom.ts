@@ -493,10 +493,12 @@ function collect(
 /** A small source-anchored cache. No screenshot, source DOM replacement, or durable state. */
 export class TranslationDom {
   readonly entries = new Map<Node, TextEntry>();
+  private readonly entriesById = new Map<string, TextEntry>();
   readonly layoutErrors = new Set<string>();
   readonly layoutUnsupported = new Map<string, TranslationLayoutRejection>();
   private readonly layout: TranslationStructureLayout;
   private readonly deferred = new Set<Element>();
+  private styleScratch: HTMLElement | null = null;
   visible: TextEntry[] = [];
   unsupported: TranslationRect[] = [];
   private native: TranslationNativeSurface[] = [];
@@ -534,16 +536,25 @@ export class TranslationDom {
     }
     // Transfer a replaced branch's manual-refresh boundary to its replacements,
     // never to their shared parent. Removing a popup must not defer the whole app.
-    for (const record of records)
-      if (
-        record.type === 'childList' &&
-        record.target instanceof Element &&
-        [...this.deferred].some((el) =>
-          [...record.removedNodes].some((node) => node === el || node.contains(el)),
-        )
-      )
-        deferredChanged =
-          this.deferReplacements(replacements.get(record.target) ?? []) || deferredChanged;
+    if (this.deferred.size > 0) {
+      for (const record of records) {
+        if (record.type !== 'childList' || !(record.target instanceof Element)) continue;
+        let touchesDeferred = false;
+        for (const el of this.deferred) {
+          for (const node of record.removedNodes) {
+            if (node === el || node.contains(el)) {
+              touchesDeferred = true;
+              break;
+            }
+          }
+          if (touchesDeferred) break;
+        }
+        if (touchesDeferred) {
+          deferredChanged =
+            this.deferReplacements(replacements.get(record.target) ?? []) || deferredChanged;
+        }
+      }
+    }
     const changes = this.layout.mutate(records.filter((record) => !this.isDeferred(record.target)));
     if (!changes.length) return deferredChanged;
     for (const record of changes) {
@@ -554,14 +565,16 @@ export class TranslationDom {
             normalize(entry.owner.textContent ?? '') !== entry.ownerText
           )
             this.defer(entry.owner);
-          else if (
-            record.type === 'childList' &&
-            record.target instanceof Element &&
-            [...record.removedNodes].some(
-              (node) => node === entry.owner || node.contains(entry.owner),
-            )
-          )
-            this.deferReplacements(replacements.get(record.target) ?? []);
+          else if (record.type === 'childList' && record.target instanceof Element) {
+            let removedOwner = false;
+            for (const node of record.removedNodes) {
+              if (node === entry.owner || node.contains(entry.owner)) {
+                removedOwner = true;
+                break;
+              }
+            }
+            if (removedOwner) this.deferReplacements(replacements.get(record.target) ?? []);
+          }
         }
       } else if (
         !this.scrolling &&
@@ -569,12 +582,17 @@ export class TranslationDom {
         record.target instanceof HTMLElement
       ) {
         const node = record.target;
-        const before = this.doc.createElement('div').style;
+        this.styleScratch ??= this.doc.createElement('div');
+        const before = this.styleScratch.style;
         before.cssText = record.oldValue ?? '';
-        if (
-          classifyTranslationStyleChange(before, node.style) === 'motion' &&
-          [...this.entries.values()].some((entry) => node.contains(entry.owner))
-        )
+        let containsEntry = false;
+        for (const entry of this.entries.values()) {
+          if (node.contains(entry.owner)) {
+            containsEntry = true;
+            break;
+          }
+        }
+        if (containsEntry && classifyTranslationStyleChange(before, node.style) === 'motion')
           this.defer(translationMotionRoot(node, this.view));
       }
     }
@@ -583,7 +601,10 @@ export class TranslationDom {
   }
 
   private isDeferred(node: Node) {
-    return [...this.deferred].some((el) => el === node || el.contains(node));
+    for (const el of this.deferred) {
+      if (el === node || el.contains(node)) return true;
+    }
+    return false;
   }
 
   private deferReplacements(elements: readonly Element[]) {
@@ -603,7 +624,10 @@ export class TranslationDom {
       if (!el.isConnected || element.contains(el)) this.deferred.delete(el);
     this.deferred.add(element);
     for (const [key, entry] of this.entries)
-      if (element.contains(entry.owner)) this.entries.delete(key);
+      if (element.contains(entry.owner)) {
+        this.entries.delete(key);
+        this.entriesById.delete(entry.id);
+      }
     for (const key of this.cache.keys()) if (element.contains(key)) this.cache.delete(key);
     this.invalidate([element]);
     return true;
@@ -646,7 +670,9 @@ export class TranslationDom {
     for (const entry of this.entries.values()) {
       if (retryIds && !retryIds.has(entry.id)) continue;
       if (!entry.lines.some((line) => intersectRegions(line, region))) continue;
+      this.entriesById.delete(entry.id);
       entry.id = `text-${++this.sequence}`;
+      this.entriesById.set(entry.id, entry);
       entry.refreshing = true;
       delete entry.preview;
       this.cache.delete(entry.key);
@@ -693,6 +719,7 @@ export class TranslationDom {
       let entry = this.entries.get(block.key);
       if (entry?.text !== block.text) {
         if (entry) {
+          this.entriesById.delete(entry.id);
           this.layoutErrors.delete(entry.id);
           this.layoutUnsupported.delete(entry.id);
         }
@@ -710,6 +737,7 @@ export class TranslationDom {
       } else Object.assign(entry, block);
       this.entries.delete(block.key);
       this.entries.set(block.key, entry);
+      this.entriesById.set(entry.id, entry);
       return entry;
     });
     return result;
@@ -726,6 +754,7 @@ export class TranslationDom {
         if (store === this.entries) {
           const entry = this.entries.get(key);
           if (entry) {
+            this.entriesById.delete(entry.id);
             this.layoutErrors.delete(entry.id);
             this.layoutUnsupported.delete(entry.id);
           }
@@ -805,7 +834,7 @@ export class TranslationDom {
       previousPreview: string | undefined;
     }[] = [];
     for (const block of result.blocks) {
-      const entry = [...this.entries.values()].find((e) => e.id === block.id);
+      const entry = this.entriesById.get(block.id);
       if (
         !entry ||
         this.isDeferred(entry.owner) ||
@@ -869,6 +898,7 @@ export class TranslationDom {
   dispose() {
     for (const key of this.cache.keys()) if (!key.isConnected) this.cache.delete(key);
     this.entries.clear();
+    this.entriesById.clear();
     this.deferred.clear();
     this.visible = [];
     this.layout.invalidate();

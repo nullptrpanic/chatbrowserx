@@ -158,6 +158,10 @@ export class TranslationStructureLayout {
   private positionRejection: TranslationLayoutRejection = 'layout-budget';
   private errors = new Set<string>();
   private geometry: TranslationGeometry;
+  private styleMaps = new WeakMap<
+    Element,
+    { get(name: string): { toString(): string } | undefined } | null
+  >();
 
   constructor(
     private readonly doc: Document,
@@ -166,6 +170,26 @@ export class TranslationStructureLayout {
     private readonly deferred: ReadonlySet<Element> = new Set(),
   ) {
     this.geometry = createTranslationGeometry(view);
+  }
+
+  private resetFrameCaches() {
+    this.geometry = createTranslationGeometry(this.view);
+    this.styleMaps = new WeakMap();
+  }
+
+  private styleMap(el: Element) {
+    const cached = this.styleMaps.get(el);
+    if (cached !== undefined) return cached;
+    const map =
+      'computedStyleMap' in el && typeof el.computedStyleMap === 'function'
+        ? (
+            el as Element & {
+              computedStyleMap(): { get(name: string): { toString(): string } | undefined };
+            }
+          ).computedStyleMap()
+        : null;
+    this.styleMaps.set(el, map);
+    return map;
   }
 
   invalidate(targets?: readonly Node[]) {
@@ -185,7 +209,7 @@ export class TranslationStructureLayout {
 
   /** Hidden widgets and positional animation must not recreate otherwise unchanged prose. */
   mutate(records: readonly MutationRecord[]) {
-    this.geometry = createTranslationGeometry(this.view);
+    this.resetFrameCaches();
     const changes: MutationRecord[] = [];
     for (const record of records) {
       const node = record.target;
@@ -206,7 +230,7 @@ export class TranslationStructureLayout {
 
   /** Scroll only moves existing islands; it never walks, copies or measures their text. */
   reposition() {
-    this.geometry = createTranslationGeometry(this.view);
+    this.resetFrameCaches();
     for (const group of this.groups.values()) {
       if (!group.root.isConnected) {
         group.layer.remove();
@@ -250,7 +274,7 @@ export class TranslationStructureLayout {
     nativeSources: readonly TranslationNativeSurface[] = [],
     pinned: readonly Element[] = [],
   ) {
-    this.geometry = createTranslationGeometry(this.view);
+    this.resetFrameCaches();
     this.rejections = new Map();
     this.errors = new Set();
     // Model responses arrive after collection. A native toolbar may have finished
@@ -1763,17 +1787,20 @@ export class TranslationStructureLayout {
     if (!moving) {
       const firstSource = group.flow?.children[0];
       const first = firstSource && group.copies.get(firstSource);
-      const offset =
-        (first instanceof Element ? first : mirror).getBoundingClientRect().top -
-        group.layer.getBoundingClientRect().top;
-      if (Math.abs(offset) > 0.01)
-        mirror.style.marginTop = `${(parseFloat(mirror.style.marginTop) || 0) - offset / (mirror.currentCSSZoom || 1)}px`;
       const lastSource = group.flow?.children.at(-1);
       const last = lastSource && group.copies.get(lastSource);
-      const height =
+      const layerTop = group.layer.getBoundingClientRect().top;
+      const firstTop = (first instanceof Element ? first : mirror).getBoundingClientRect().top;
+      const rawHeight =
         last instanceof Element
-          ? last.getBoundingClientRect().bottom - group.layer.getBoundingClientRect().top
+          ? last.getBoundingClientRect().bottom - layerTop
           : mirror.getBoundingClientRect().height;
+      const offset = firstTop - layerTop;
+      if (Math.abs(offset) > 0.01) {
+        mirror.style.marginTop = `${(parseFloat(mirror.style.marginTop) || 0) - offset / (mirror.currentCSSZoom || 1)}px`;
+      }
+      const height =
+        Math.abs(offset) > 0.01 && last instanceof Element ? rawHeight - offset : rawHeight;
       group.layer.style.height = `${Math.max(box.height, height)}px`;
       // scrollWidth includes isolated out-of-flow decorations. Expanding the entire
       // opaque backdrop to that width covers unrelated gutter controls at other rows.
@@ -1790,13 +1817,14 @@ export class TranslationStructureLayout {
       width: this.view.innerWidth,
       height: this.view.innerHeight,
     };
-    const geometry = createTranslationGeometry(this.view);
-    const localClip = geometry.facts(mirror).clip;
+    let mirrorGeometry: TranslationGeometry | null = null;
+    const getMirrorGeometry = () => (mirrorGeometry ??= createTranslationGeometry(this.view));
     const rootClip = placement
       ? placement.clip && shift(placement.clip)
-      : localClip?.kind === 'visible'
-        ? localClip.rect
-        : undefined;
+      : (() => {
+          const localClip = getMirrorGeometry().facts(mirror).clip;
+          return localClip?.kind === 'visible' ? localClip.rect : undefined;
+        })();
     if (rootClip)
       clip = intersectRegions(clip, rootClip) ?? {
         x: 0,
@@ -1817,17 +1845,11 @@ export class TranslationStructureLayout {
         /^(static|relative)$/.test(s.position) &&
         !/size|paint|strict|content/.test(s.contain) &&
         !(parseInt(s.webkitLineClamp) > 0) &&
-        el.scrollHeight <= el.clientHeight + 1 &&
-        'computedStyleMap' in el
+        el.scrollHeight <= el.clientHeight + 1
       ) {
-        const typed = (
-          el as Element & {
-            computedStyleMap(): {
-              get(name: string): { toString(): string } | undefined;
-            };
-          }
-        ).computedStyleMap();
+        const typed = this.styleMap(el);
         if (
+          typed &&
           typed.get('height')?.toString() === 'auto' &&
           typed.get('max-height')?.toString() === 'none' &&
           typed.get('aspect-ratio')?.toString() === 'auto' &&
@@ -1840,7 +1862,7 @@ export class TranslationStructureLayout {
           unboundedY.add(el);
       }
     }
-    const external = geometry.clip(clip, group.flow?.parent ?? group.root, {
+    const external = this.geometry.clip(clip, group.flow?.parent ?? group.root, {
       unboundedY,
     });
     if (external.kind === 'uncertain') {
@@ -1970,8 +1992,9 @@ export class TranslationStructureLayout {
           continue;
         const boundary =
           element === source ? (group.flow?.parent ?? group.root).parentElement : group.layer;
+        const clipGeometry = element === source ? this.geometry : getMirrorGeometry();
         region = visibleTranslationRect(
-          geometry.clip(region, element, { boundary, includeSelf: true }),
+          clipGeometry.clip(region, element, { boundary, includeSelf: true }),
         );
         if (region) overflowRegions.push({ region, source: sourceBox });
       }
@@ -2017,7 +2040,7 @@ export class TranslationStructureLayout {
       }) ?? { x: 0, y: 0, width: 0, height: 0 };
     const covers = group.occluders.flatMap((el) => {
       if (!el.isConnected) return [];
-      const clipped = geometry.clip(geometry.facts(el).box, el, {
+      const clipped = this.geometry.clip(this.geometry.facts(el).box, el, {
         includeSelf: true,
       });
       const visible = clipped.kind !== 'hidden' && intersectRegions(clipped.rect, clip);

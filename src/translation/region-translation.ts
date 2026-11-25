@@ -92,21 +92,22 @@ export async function translateTexts(
   onProgress?: (result: TranslationTextResult) => void,
   context = '',
 ): Promise<TranslationTextResult> {
+  const textById = new Map(texts.map((item) => [item.id, item] as const));
   const parse = (value: unknown, complete: boolean) => {
     const parsed = translationModelResultSchema.safeParse(value);
     if (!parsed.success) throw new TranslationResponseError();
     const result = parsed.data;
-    if (
-      new Set(result.blocks.map((b) => b.id)).size !== result.blocks.length ||
-      result.blocks.some((b) => !texts.some((t) => t.id === b.id))
-    )
-      throw new TranslationResponseError();
+    const seen = new Set<string>();
+    for (const item of result.blocks) {
+      if (seen.has(item.id) || !textById.has(item.id)) throw new TranslationResponseError();
+      seen.add(item.id);
+    }
     const blocks: TranslationTextResult['blocks'] = [];
     for (const candidate of result.blocks) {
       const block = translationTextResultSchema.shape.blocks.element.safeParse(candidate);
       if (!block.success) continue;
       try {
-        const source = texts.find((t) => t.id === block.data.id);
+        const source = textById.get(block.data.id);
         if (!source) throw new TranslationResponseError();
         validateTranslationMarkup(source.text, block.data.translation);
         blocks.push(block.data);
@@ -118,7 +119,8 @@ export async function translateTexts(
     if (complete && !blocks.length) throw new TranslationResponseError();
     return { ...result, blocks };
   };
-  let delivered = 0;
+  const streamedBlocks: TranslationTextResult['blocks'] = [];
+  const streamedSeenIds = new Set<string>();
   return parse(
     await requestTranslation(
       provider,
@@ -143,47 +145,115 @@ export async function translateTexts(
       },
       signal,
       onProgress &&
-        ((value) => {
-          const result = parse(value, false);
-          if (result.blocks.length <= delivered) return;
-          delivered = result.blocks.length;
-          onProgress(result);
+        ((candidate) => {
+          const parsedCandidate =
+            translationModelResultSchema.shape.blocks.element.safeParse(candidate);
+          if (!parsedCandidate.success) return;
+          if (
+            streamedSeenIds.has(parsedCandidate.data.id) ||
+            !textById.has(parsedCandidate.data.id)
+          ) {
+            throw new TranslationResponseError();
+          }
+          streamedSeenIds.add(parsedCandidate.data.id);
+          const block = translationTextResultSchema.shape.blocks.element.safeParse(
+            parsedCandidate.data,
+          );
+          if (!block.success) return;
+          const source = textById.get(block.data.id);
+          if (!source) throw new TranslationResponseError();
+          try {
+            validateTranslationMarkup(source.text, block.data.translation);
+          } catch {
+            return;
+          }
+          streamedBlocks.push(block.data);
+          onProgress({ blocks: [...streamedBlocks] });
         }),
     ),
     true,
   );
 }
 
+/** Incrementally extracts complete `{...}` elements inside `"blocks": [...]` in O(N) total time. */
+class IncrementalBlocksScanner {
+  private scanIndex = 0;
+  private inBlocksArray = false;
+  private blocksClosed = false;
+  private inString = false;
+  private escaped = false;
+  private braceDepth = 0;
+  private objectStart = -1;
+
+  advance(buffer: string, onBlock: (block: unknown) => void): void {
+    if (this.blocksClosed) return;
+    if (!this.inBlocksArray) {
+      const match = /"blocks"\s*:\s*\[/.exec(buffer);
+      if (!match) return;
+      this.inBlocksArray = true;
+      this.scanIndex = match.index + match[0].length;
+    }
+    while (this.scanIndex < buffer.length) {
+      const ch = buffer[this.scanIndex] ?? '';
+      if (this.inString) {
+        if (this.escaped) {
+          this.escaped = false;
+        } else if (ch === '\\') {
+          this.escaped = true;
+        } else if (ch === '"') {
+          this.inString = false;
+        }
+        this.scanIndex += 1;
+        continue;
+      }
+      if (ch === '"') {
+        this.inString = true;
+      } else if (ch === '{') {
+        if (this.braceDepth === 0) this.objectStart = this.scanIndex;
+        this.braceDepth += 1;
+      } else if (ch === '}') {
+        if (this.braceDepth > 0) {
+          this.braceDepth -= 1;
+          if (this.braceDepth === 0 && this.objectStart >= 0) {
+            const slice = buffer.slice(this.objectStart, this.scanIndex + 1);
+            this.objectStart = -1;
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(slice);
+            } catch {
+              this.scanIndex += 1;
+              continue;
+            }
+            onBlock(parsed);
+          }
+        }
+      } else if (ch === ']' && this.braceDepth === 0) {
+        this.blocksClosed = true;
+        this.scanIndex += 1;
+        return;
+      }
+      this.scanIndex += 1;
+    }
+  }
+}
+
 async function requestTranslation(
   provider: ModelProviderPort,
   request: ModelRequest,
   signal: AbortSignal,
-  onProgress?: (value: unknown) => void,
+  onBlock?: (block: unknown) => void,
 ): Promise<unknown> {
   signal.throwIfAborted();
   let text = '',
     completed = false;
+  const scanner = onBlock ? new IncrementalBlocksScanner() : null;
   for await (const event of provider.stream(request, signal)) {
     signal.throwIfAborted();
     if (event.type === 'text.delta') text += event.delta;
     if (text.length > 120_000 || event.type === 'tool.started')
       throw new TranslationResponseError();
-    if (onProgress && event.type === 'text.delta' && event.delta.includes('}')) {
-      // Parse only a complete JSON prefix. JSON.parse handles escaped quotes/braces; unfinished
-      // blocks are never repaired or displayed. The entire envelope is still checked at the end.
-      const prefix = text.trim().replace(/^```(?:json)?\s*/, '');
-      const end = prefix.lastIndexOf('}');
-      let value: unknown;
-      try {
-        value = JSON.parse(prefix.slice(0, end + 1));
-      } catch {
-        try {
-          value = JSON.parse(prefix.slice(0, end + 1) + ']}');
-        } catch {
-          continue;
-        }
-      }
-      onProgress(value);
+    if (scanner && onBlock && event.type === 'text.delta') {
+      scanner.advance(text, onBlock);
     }
     if (event.type === 'response.completed') completed = true;
   }

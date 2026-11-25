@@ -135,6 +135,7 @@ interface SnapshotDomNode {
   readonly clientRect?: readonly [number, number, number, number];
   parent: SnapshotDomNode | null;
   readonly children: SnapshotDomNode[];
+  sameTagOrdinal: number;
 }
 
 const CLICK_ROLES = new Set([
@@ -612,16 +613,26 @@ function snapshotDomNodes(
         ...(clientRect ? { clientRect } : {}),
         parent: null,
         children: [],
+        sameTagOrdinal: 0,
       };
       documentNodes[nodeIndex] = node;
       nodesByBackendId.set(backendNodeId, node);
     }
+    const siblingTagCounts = new WeakMap<SnapshotDomNode, Map<string, number>>();
     for (let nodeIndex = 0; nodeIndex < documentNodes.length; nodeIndex += 1) {
       const node = documentNodes[nodeIndex];
       const parentIndex = nodeTable.parentIndex?.[nodeIndex] ?? -1;
       const parent = parentIndex >= 0 ? documentNodes[parentIndex] : undefined;
       if (!node || !parent) continue;
       node.parent = parent;
+      let counts = siblingTagCounts.get(parent);
+      if (counts === undefined) {
+        counts = new Map<string, number>();
+        siblingTagCounts.set(parent, counts);
+      }
+      const ordinal = counts.get(node.nodeName) ?? 0;
+      node.sameTagOrdinal = ordinal;
+      counts.set(node.nodeName, ordinal + 1);
       parent.children.push(node);
     }
   }
@@ -764,11 +775,55 @@ function fullyCoveredByHigherLayer(
   );
 }
 
+interface SiblingTokenStats {
+  totalCount: number;
+  inactiveCount: number;
+  activeCount: number;
+  explicitSelectedCount: number;
+}
+
+const structuralTokensCache = new WeakMap<SnapshotDomNode, readonly string[]>();
+const parentSiblingStatsCache = new WeakMap<SnapshotDomNode, Map<string, SiblingTokenStats>>();
+const domSemanticPathCache = new WeakMap<SnapshotDomNode, readonly unknown[]>();
+
 function structuralClassTokens(node: SnapshotDomNode): readonly string[] {
-  return (node.attributes.get('class') ?? '')
+  const cached = structuralTokensCache.get(node);
+  if (cached !== undefined) return cached;
+  const tokens = (node.attributes.get('class') ?? '')
     .split(/\s+/)
     .filter(Boolean)
     .filter((token) => !PURE_CLASS_STATE_PATTERN.test(token));
+  structuralTokensCache.set(node, tokens);
+  return tokens;
+}
+
+function parentSiblingStats(parent: SnapshotDomNode): Map<string, SiblingTokenStats> {
+  const cached = parentSiblingStatsCache.get(parent);
+  if (cached !== undefined) return cached;
+  const stats = new Map<string, SiblingTokenStats>();
+  for (const child of parent.children) {
+    const classTokens = (child.attributes.get('class') ?? '').split(/\s+/).filter(Boolean);
+    const hasActiveClass = classTokens.some((token) => ACTIVE_CLASS_STATE_PATTERN.test(token));
+    const hasExplicitSelection = classTokens.some((token) => {
+      const explicit = EXPLICIT_CLASS_STATE_PATTERN.exec(token)?.[1]?.toLowerCase();
+      return explicit === 'active' || explicit === 'checked' || explicit === 'selected';
+    });
+    const structural = new Set(structuralClassTokens(child));
+    for (const token of structural) {
+      const key = `${child.nodeName}\u001f${token}`;
+      let entry = stats.get(key);
+      if (entry === undefined) {
+        entry = { totalCount: 0, inactiveCount: 0, activeCount: 0, explicitSelectedCount: 0 };
+        stats.set(key, entry);
+      }
+      entry.totalCount += 1;
+      if (hasActiveClass) entry.activeCount += 1;
+      else entry.inactiveCount += 1;
+      if (hasExplicitSelection) entry.explicitSelectedCount += 1;
+    }
+  }
+  parentSiblingStatsCache.set(parent, stats);
+  return stats;
 }
 
 function classState(node: SnapshotDomNode): readonly string[] {
@@ -780,20 +835,12 @@ function classState(node: SnapshotDomNode): readonly string[] {
   }
   if (!tokens.some((token) => ACTIVE_CLASS_STATE_PATTERN.test(token))) return uniqueState(result);
 
-  const structural = new Set(structuralClassTokens(node));
-  if (structural.size === 0 || !node.parent) return uniqueState(result);
-  const hasInactiveSibling = node.parent.children
-    .filter(
-      (sibling) =>
-        sibling !== node &&
-        sibling.nodeName === node.nodeName &&
-        structuralClassTokens(sibling).some((token) => structural.has(token)),
-    )
-    .some((sibling) =>
-      (sibling.attributes.get('class') ?? '')
-        .split(/\s+/)
-        .every((token) => !ACTIVE_CLASS_STATE_PATTERN.test(token)),
-    );
+  const structural = structuralClassTokens(node);
+  if (structural.length === 0 || !node.parent) return uniqueState(result);
+  const stats = parentSiblingStats(node.parent);
+  const hasInactiveSibling = structural.some(
+    (token) => (stats.get(`${node.nodeName}\u001f${token}`)?.inactiveCount ?? 0) > 0,
+  );
   if (hasInactiveSibling) result.push('active');
   return result;
 }
@@ -843,18 +890,13 @@ function hasSiblingSelectionEvidence(
   node: SnapshotDomNode,
   structural: readonly string[],
 ): boolean {
-  if (!node.parent) return false;
-  return node.parent.children
-    .filter(
-      (candidate) =>
-        candidate.nodeName === node.nodeName &&
-        structuralClassTokens(candidate).some((token) => structural.includes(token)),
-    )
-    .some((candidate) =>
-      classState(candidate).some((state) =>
-        ['active', 'checked', 'selected'].includes(state.split('=', 1)[0] ?? ''),
-      ),
-    );
+  if (!node.parent || structural.length === 0) return false;
+  const stats = parentSiblingStats(node.parent);
+  return structural.some((token) => {
+    const entry = stats.get(`${node.nodeName}\u001f${token}`);
+    if (entry === undefined) return false;
+    return entry.explicitSelectedCount > 0 || (entry.activeCount > 0 && entry.inactiveCount > 0);
+  });
 }
 
 function selectableRole(node: SnapshotDomNode): string | undefined {
@@ -870,13 +912,10 @@ function selectableRole(node: SnapshotDomNode): string | undefined {
     if (role) return role;
   }
   const structural = structuralClassTokens(node);
+  const stats = node.parent ? parentSiblingStats(node.parent) : undefined;
   const hasSimilarSibling =
-    node.parent?.children.some(
-      (sibling) =>
-        sibling !== node &&
-        sibling.nodeName === node.nodeName &&
-        structuralClassTokens(sibling).some((token) => structural.includes(token)),
-    ) ?? false;
+    stats !== undefined &&
+    structural.some((token) => (stats.get(`${node.nodeName}\u001f${token}`)?.totalCount ?? 0) > 1);
   if (
     node.parent &&
     hasSimilarSibling &&
@@ -1139,19 +1178,19 @@ function stableDomAttributes(node: SnapshotDomNode): readonly (readonly [string,
 }
 
 function domSemanticPath(node: SnapshotDomNode): readonly unknown[] {
+  const cached = domSemanticPathCache.get(node);
+  if (cached !== undefined) return cached;
   const path: unknown[] = [];
   let current: SnapshotDomNode | null = node;
   while (current && path.length < 10) {
     if (!UNSAFE_CLICK_NODE_NAMES.has(current.nodeName)) {
-      const siblings = current.parent?.children.filter(
-        (candidate) => candidate.nodeName === current?.nodeName,
-      );
-      const ordinal = siblings?.indexOf(current) ?? 0;
-      path.push([current.nodeName, stableDomAttributes(current), Math.max(0, ordinal)]);
+      path.push([current.nodeName, stableDomAttributes(current), current.sameTagOrdinal]);
     }
     current = current.parent;
   }
-  return path.reverse();
+  const result = path.reverse();
+  domSemanticPathCache.set(node, result);
+  return result;
 }
 
 function domDepth(node: SnapshotDomNode): number {
