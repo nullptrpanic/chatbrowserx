@@ -1,8 +1,8 @@
-import {
-  PROTOCOL_VERSION,
-  type ExtensionMessage,
-  type ExtensionResponse,
-} from '../../shared/protocol/message-types';
+import type {
+  ExtensionMessage,
+  ExtensionResponse,
+} from "../../shared/protocol/message-types";
+import { isMatchingExtensionResponse } from "./page-command-client";
 
 export type RuntimeNotificationListener = (value: unknown) => void;
 
@@ -20,25 +20,6 @@ export interface RuntimeNotificationSource {
     addListener(listener: (message: unknown) => void): void;
     removeListener(listener: (message: unknown) => void): void;
   };
-}
-
-/**
- * Checks the minimal trusted response envelope and rejects mismatched or malformed replies.
- */
-function isMatchingResponse(value: unknown, requestId: string): value is ExtensionResponse {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-
-  return (
-    'version' in value &&
-    value.version === PROTOCOL_VERSION &&
-    'requestId' in value &&
-    value.requestId === requestId &&
-    'ok' in value &&
-    typeof value.ok === 'boolean' &&
-    (value.ok ? 'data' in value : 'error' in value)
-  );
 }
 
 export class ChromeRuntimePort implements RuntimePort {
@@ -61,8 +42,8 @@ export class ChromeRuntimePort implements RuntimePort {
    */
   async send(message: ExtensionMessage): Promise<ExtensionResponse> {
     const response = await this.#messenger.sendMessage(message);
-    if (!isMatchingResponse(response, message.requestId)) {
-      throw new Error('Background returned an invalid protocol response.');
+    if (!isMatchingExtensionResponse(response, message.requestId)) {
+      throw new Error("Background returned an invalid protocol response.");
     }
     return response;
   }

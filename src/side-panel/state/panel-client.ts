@@ -617,14 +617,9 @@ export class PanelClient {
       typeof value === "object" &&
       value !== null &&
       "version" in value &&
-      value.version === 1 &&
+      value.version === PROTOCOL_VERSION &&
       "type" in value &&
-      value.type === "translation.cancel" &&
-      "payload" in value &&
-      typeof value.payload === "object" &&
-      value.payload !== null &&
-      "close" in value.payload &&
-      value.payload.close === true
+      value.type === "translation.stateChanged"
     ) {
       // Treat the event as an invalidation only; never trust its payload as UI state.
       this.#translationRevision++;

@@ -19,18 +19,30 @@ describe("parseExtensionMessage", () => {
     },
   );
 
-  it("rejects an empty reasoning effort while allowing backend-defined names", () => {
-    expect(() =>
+  it("trims empty reasoning effort to reset to provider default while rejecting oversized values", () => {
+    expect(
       parseExtensionMessage({
         version: 1,
         requestId: "req_reasoning",
         type: "settings.save",
         payload: { reasoningEffort: " ", systemPrompt: "", language: "en" },
       }),
+    ).toMatchObject({ payload: { reasoningEffort: "" } });
+    expect(() =>
+      parseExtensionMessage({
+        version: 1,
+        requestId: "req_reasoning_long",
+        type: "settings.save",
+        payload: {
+          reasoningEffort: "x".repeat(65),
+          systemPrompt: "",
+          language: "en",
+        },
+      }),
     ).toThrow(/invalid extension message/i);
   });
 
-  it("accepts arbitrary nonempty model IDs without a whitelist", () => {
+  it("accepts arbitrary and cleared model IDs while rejecting oversized values", () => {
     const message = {
       version: 1,
       requestId: "req_model",
@@ -45,10 +57,16 @@ describe("parseExtensionMessage", () => {
     expect(parseExtensionMessage(message)).toMatchObject({
       payload: { model: "custom/model:latest" },
     });
-    expect(() =>
+    expect(
       parseExtensionMessage({
         ...message,
         payload: { ...message.payload, model: "  " },
+      }),
+    ).toMatchObject({ payload: { model: "" } });
+    expect(() =>
+      parseExtensionMessage({
+        ...message,
+        payload: { ...message.payload, model: "x".repeat(257) },
       }),
     ).toThrow();
   });

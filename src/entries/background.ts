@@ -201,6 +201,12 @@ async function createBackgroundServices(
     },
     toggle: (tabId, options) => translationPage.toggle(tabId, options),
     getSession: (tabId) => translationPage.getSession(tabId),
+    closeLens: (tabId) => translationPage.close(tabId),
+    onStateChanged: (tabId) => {
+      void chrome.runtime
+        .sendMessage({ version: 1, type: "translation.stateChanged", tabId })
+        .catch(() => undefined);
+    },
     progress: async (tabId, value) => {
       await chrome.tabs.sendMessage(tabId, value, { frameId: 0 });
     },
@@ -289,6 +295,8 @@ const registration = registerBackground({
   credentialStore,
   onTabInvalidated: async (tabId) =>
     (await services).translation.cancelTab(tabId),
+  onActiveTabChanged: async (activeTabId) =>
+    (await services).translation.deactivateOtherTabs(activeTabId),
 });
 
 void registration.ready.catch(() => undefined);

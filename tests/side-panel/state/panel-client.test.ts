@@ -202,8 +202,8 @@ describe("PanelClient", () => {
       active = false;
       notify({
         version: 1,
-        type: "translation.cancel",
-        payload: { sessionId: "page-session", close: true },
+        type: "translation.stateChanged",
+        tabId: 7,
       });
       await vi.waitFor(() =>
         expect(client.getSnapshot().regionTranslationActive).toBe(false),

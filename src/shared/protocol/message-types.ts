@@ -80,6 +80,12 @@ export interface PanelStateChangedNotification {
   readonly stateVersion: number;
 }
 
+export interface TranslationStateChangedNotification {
+  readonly version: typeof PROTOCOL_VERSION;
+  readonly type: "translation.stateChanged";
+  readonly tabId: number;
+}
+
 export type PageCommand =
   | Message<"page.ping", Record<string, never>>
   | Message<"page.content.read", Record<string, never>>
@@ -102,7 +108,8 @@ export type PageCommand =
   | Message<"page.imagePreview.open", { src: string; alt: string }>
   | Message<"page.translation.toggle", TranslationLensOptions>
   | Message<"page.translation.selection.open", SelectionTranslationPageOptions>
-  | Message<"page.translation.getState", Record<string, never>>;
+  | Message<"page.translation.getState", Record<string, never>>
+  | Message<"page.translation.close", Record<string, never>>;
 
 export interface ExtensionError {
   code: string;

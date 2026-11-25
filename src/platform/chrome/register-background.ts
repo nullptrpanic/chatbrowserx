@@ -1,7 +1,10 @@
-import { PROTOCOL_VERSION, type ExtensionResponse } from '../../shared/protocol/message-types';
-import type { MessageRouter } from './message-router';
+import {
+  PROTOCOL_VERSION,
+  type ExtensionResponse,
+} from "../../shared/protocol/message-types";
+import type { MessageRouter } from "./message-router";
 
-export const RECOVERY_ALARM_NAME = 'task-recovery-scan';
+export const RECOVERY_ALARM_NAME = "task-recovery-scan";
 
 export type BackgroundInstalledListener = () => void;
 export type BackgroundStartupListener = () => void;
@@ -10,13 +13,19 @@ export type BackgroundMessageListener = (
   sender: unknown,
   sendResponse: (response: ExtensionResponse) => void,
 ) => boolean | undefined;
-export type BackgroundAlarmListener = (alarm: { readonly name: string }) => void;
+export type BackgroundAlarmListener = (alarm: {
+  readonly name: string;
+}) => void;
 export type BackgroundTabRemovedListener = (tabId: number) => void;
 export type BackgroundTabUpdatedListener = (
   tabId: number,
   changeInfo: unknown,
   tab: unknown,
 ) => void;
+export type BackgroundTabActivatedListener = (activeInfo: {
+  readonly tabId: number;
+}) => void;
+export type BackgroundWindowFocusChangedListener = (windowId: number) => void;
 
 export interface ChromeListenerRegistry<TListener> {
   addListener(listener: TListener): void;
@@ -30,16 +39,32 @@ export interface BackgroundChromeApi {
     readonly onMessage: ChromeListenerRegistry<BackgroundMessageListener>;
   };
   readonly alarms: {
-    create(name: string, alarmInfo: { readonly periodInMinutes: number }): void | Promise<void>;
-    get(name: string): Promise<{ readonly periodInMinutes?: number } | undefined>;
+    create(
+      name: string,
+      alarmInfo: { readonly periodInMinutes: number },
+    ): void | Promise<void>;
+    get(
+      name: string,
+    ): Promise<{ readonly periodInMinutes?: number } | undefined>;
     readonly onAlarm: ChromeListenerRegistry<BackgroundAlarmListener>;
   };
   readonly tabs: {
     readonly onRemoved: ChromeListenerRegistry<BackgroundTabRemovedListener>;
     readonly onUpdated: ChromeListenerRegistry<BackgroundTabUpdatedListener>;
+    readonly onActivated?: ChromeListenerRegistry<BackgroundTabActivatedListener>;
+    query?(queryInfo: {
+      readonly active: boolean;
+      readonly windowId?: number;
+    }): Promise<readonly { readonly id?: number }[]>;
+  };
+  readonly windows?: {
+    readonly WINDOW_ID_NONE?: number;
+    readonly onFocusChanged?: ChromeListenerRegistry<BackgroundWindowFocusChangedListener>;
   };
   readonly sidePanel: {
-    setPanelBehavior(options: { readonly openPanelOnActionClick: boolean }): Promise<void>;
+    setPanelBehavior(options: {
+      readonly openPanelOnActionClick: boolean;
+    }): Promise<void>;
   };
 }
 
@@ -58,6 +83,7 @@ export interface RegisterBackgroundDependencies {
   readonly recovery: RecoveryTriggerPort;
   readonly credentialStore: CredentialInitializationPort;
   readonly onTabInvalidated?: (tabId: number) => Promise<void>;
+  readonly onActiveTabChanged?: (activeTabId: number | null) => Promise<void>;
   readonly onError?: (error: unknown) => void;
 }
 
@@ -69,13 +95,16 @@ export interface BackgroundRegistration {
  * Reports a background boundary failure without logging unknown values that could contain secrets.
  */
 function reportBackgroundError(): void {
-  console.error('ChatBrowserX background operation failed.');
+  console.error("ChatBrowserX background operation failed.");
 }
 
 /**
  * Observes a background promise so listener callbacks never create unhandled rejections.
  */
-function observeOperation(operation: Promise<unknown>, onError: (error: unknown) => void): void {
+function observeOperation(
+  operation: Promise<unknown>,
+  onError: (error: unknown) => void,
+): void {
   void operation.catch(onError);
 }
 
@@ -85,28 +114,31 @@ function observeOperation(operation: Promise<unknown>, onError: (error: unknown)
 function backgroundUnavailableResponse(): ExtensionResponse {
   return {
     version: PROTOCOL_VERSION,
-    requestId: 'unavailable',
+    requestId: "unavailable",
     ok: false,
     error: {
-      code: 'BACKGROUND_UNAVAILABLE',
-      message: 'Background service is unavailable.',
+      code: "BACKGROUND_UNAVAILABLE",
+      message: "Background service is unavailable.",
     },
   };
 }
 
 /** Extracts the sender tab identifier without trusting arbitrary runtime sender fields. */
 function senderTabId(sender: unknown, extensionId: string): number | null {
-  if (typeof sender !== 'object' || sender === null || !('tab' in sender)) return null;
+  if (typeof sender !== "object" || sender === null || !("tab" in sender))
+    return null;
   // Extension documents can also be opened as tabs; their browser-owned URL identifies the UI.
   if (
-    'url' in sender &&
-    typeof sender.url === 'string' &&
+    "url" in sender &&
+    typeof sender.url === "string" &&
     sender.url.startsWith(`chrome-extension://${extensionId}/`)
   )
     return null;
   const tab = sender.tab;
-  if (typeof tab !== 'object' || tab === null || !('id' in tab)) return null;
-  return typeof tab.id === 'number' && Number.isInteger(tab.id) && tab.id >= 0 ? tab.id : null;
+  if (typeof tab !== "object" || tab === null || !("id" in tab)) return null;
+  return typeof tab.id === "number" && Number.isInteger(tab.id) && tab.id >= 0
+    ? tab.id
+    : null;
 }
 
 /**
@@ -144,10 +176,10 @@ export function registerBackground(
   });
   api.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const frameId =
-      typeof sender === 'object' &&
+      typeof sender === "object" &&
       sender !== null &&
-      'frameId' in sender &&
-      typeof sender.frameId === 'number'
+      "frameId" in sender &&
+      typeof sender.frameId === "number"
         ? sender.frameId
         : null;
     void router(message, {
@@ -169,16 +201,47 @@ export function registerBackground(
   api.tabs.onUpdated.addListener((tabId, change) => {
     if (
       dependencies.onTabInvalidated &&
-      typeof change === 'object' &&
+      typeof change === "object" &&
       change !== null &&
-      (('status' in change && change.status === 'loading') || 'url' in change)
+      (("status" in change && change.status === "loading") || "url" in change)
     ) {
       observeOperation(dependencies.onTabInvalidated(tabId), onError);
     }
     observeOperation(recovery.requestRecoveryScan(), onError);
   });
+  api.tabs.onActivated?.addListener((activeInfo) => {
+    if (dependencies.onActiveTabChanged) {
+      observeOperation(
+        dependencies.onActiveTabChanged(activeInfo.tabId),
+        onError,
+      );
+    }
+  });
+  api.windows?.onFocusChanged?.addListener((windowId) => {
+    const onActiveTabChanged = dependencies.onActiveTabChanged;
+    if (!onActiveTabChanged) return;
+    const noneId = api.windows?.WINDOW_ID_NONE ?? -1;
+    if (windowId === noneId) {
+      observeOperation(onActiveTabChanged(null), onError);
+      return;
+    }
+    const query = api.tabs.query;
+    if (!query) return;
+    observeOperation(
+      query({ active: true, windowId }).then((tabs) => {
+        const activeId = tabs[0]?.id;
+        return onActiveTabChanged(
+          typeof activeId === "number" ? activeId : null,
+        );
+      }),
+      onError,
+    );
+  });
 
-  const ready = Promise.all([credentialStore.initialize(), ensureRecoveryAlarm()])
+  const ready = Promise.all([
+    credentialStore.initialize(),
+    ensureRecoveryAlarm(),
+  ])
     .then(() => undefined)
     .catch((error: unknown) => {
       onError(error);
