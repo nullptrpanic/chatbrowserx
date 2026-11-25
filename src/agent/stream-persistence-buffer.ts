@@ -117,6 +117,7 @@ export class StreamPersistenceBuffer {
     status: Extract<MessageStatus, "complete" | "interrupted" | "error">,
     text = this.#message.text,
   ): Promise<void> {
+    this.#cancelTimer();
     this.#throwWriteFailure();
     if (this.#message.status === status) {
       await this.#writes;
@@ -126,7 +127,6 @@ export class StreamPersistenceBuffer {
     if (this.#message.status !== "streaming") {
       throw new Error("Model stream is already finalized.");
     }
-    this.#cancelTimer();
     this.#dirty = false;
     this.#pendingBytes = 0;
     this.#message = {

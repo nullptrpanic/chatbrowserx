@@ -9,6 +9,7 @@ import {
   type AgentInputItem,
   type AgentOutputItem,
 } from "@openai/agents-core";
+import { ZodError } from "zod";
 import type { ProviderRegistry } from "../providers/registry";
 import type {
   AgentModelTurn,
@@ -25,7 +26,12 @@ import type {
   ModelToolContract,
   ValidatedToolCall,
 } from "../tools/types";
-import { qualifiedToolName, toolNameParts } from "../tools/model-tool";
+import {
+  qualifiedToolName,
+  toolNameParts,
+  type ModelToolDefinition,
+} from "../tools/model-tool";
+import { ToolCallValidationError } from "../tools/tool-call-envelope";
 import type { Clock } from "../shared/time";
 import type { IdGenerator } from "../shared/ids";
 import type { MessageRecord } from "../tasks/message-types";
@@ -115,6 +121,41 @@ function replyFromModelOutput(output: readonly AgentOutputItem[]) {
     finalAnswer: answer.join("\n\n"),
     commentary,
   };
+}
+
+const MAX_CONSECUTIVE_INVALID_TOOL_CALLS = 3;
+
+function serializeContractTools(
+  definitions: readonly ModelToolDefinition[],
+): ModelRequest["tools"] {
+  return definitions.map((definition) => {
+    const { name, namespace } = toolNameParts(definition.name);
+    return {
+      type: "function",
+      name,
+      description: definition.description,
+      parameters: definition.parameters as FunctionTool["parameters"],
+      strict: definition.strict,
+      ...(namespace
+        ? { namespace, namespaceDescription: `${namespace} tools` }
+        : {}),
+    };
+  });
+}
+
+function formatToolArgumentValidationError(
+  error: ZodError | ToolCallValidationError,
+): string {
+  if (error instanceof ZodError) {
+    return error.issues
+      .map((issue) =>
+        issue.path.length > 0
+          ? `${issue.path.join(".")}: ${issue.message}`
+          : issue.message,
+      )
+      .join("; ");
+  }
+  return error.message;
 }
 
 /** Framework iteration with host-owned checkpoints; no second model/tool loop. */
@@ -224,9 +265,24 @@ export class AgentRuntime implements AgentRuntimePort {
         d.tasks.getAgentSession(snapshot.task.conversationId),
       ]),
     );
+    const savedTask = savedSession
+      ? tasks.find((candidate) => candidate.id === savedSession.taskId)
+      : undefined;
     const loadedTasks = new Set(
       savedSession
-        ? [snapshot.task.id, savedSession.taskId]
+        ? [
+            snapshot.task.id,
+            savedSession.taskId,
+            ...(savedTask === undefined
+              ? []
+              : tasks
+                  .filter(
+                    (candidate) =>
+                      candidate.ordinal >= savedTask.ordinal &&
+                      candidate.ordinal <= snapshot.task.ordinal,
+                  )
+                  .map((candidate) => candidate.id)),
+          ]
         : tasks.map((task) => task.id),
     );
     const messages = await prepareModelInput(
@@ -305,6 +361,7 @@ export class AgentRuntime implements AgentRuntimePort {
     let compactRequired = false;
     let compactedAfterLimit = false;
     let retryNeedsPreparation = false;
+    let consecutiveInvalidToolCalls = 0;
 
     const appendToolResult = (
       outcome: Pick<AgentPlanInput, "toolResults" | "checkpoint">,
@@ -408,13 +465,38 @@ export class AgentRuntime implements AgentRuntimePort {
             const callId = details?.toolCall?.callId;
             if (!callId)
               throw new Error("Framework tool call has no identity.");
-            return invokeTool(
-              contract.parse({
+            let parsed: ValidatedToolCall;
+            try {
+              parsed = contract.parse({
                 callId,
                 name: definition.name,
                 argumentsJson: input,
-              }),
-            );
+              });
+            } catch (error) {
+              if (
+                error instanceof ZodError ||
+                error instanceof ToolCallValidationError
+              ) {
+                consecutiveInvalidToolCalls += 1;
+                if (
+                  consecutiveInvalidToolCalls >=
+                  MAX_CONSECUTIVE_INVALID_TOOL_CALLS
+                ) {
+                  throw providerErrorFromCode("INVALID_RESPONSE", {
+                    invalidResponseStage: "tool_call",
+                  });
+                }
+                return JSON.stringify({
+                  ok: false,
+                  code: "INVALID_TOOL_ARGUMENTS",
+                  message: formatToolArgumentValidationError(error),
+                  retryable: true,
+                });
+              }
+              throw error;
+            }
+            consecutiveInvalidToolCalls = 0;
+            return invokeTool(parsed);
           },
         };
         return namespace
@@ -446,7 +528,8 @@ export class AgentRuntime implements AgentRuntimePort {
       const boundary =
         snapshot.events.findLast(
           (event) =>
-            event.type === "supplement.applied" &&
+            (event.type === "supplement.applied" ||
+              event.type === "context.compacted") &&
             event.runId === snapshot.checkpoint.runId,
         )?.sequence ?? 0;
       const reusableIds = new Set(
@@ -507,9 +590,21 @@ export class AgentRuntime implements AgentRuntimePort {
       getStreamedResponse: async function* (
         request: ModelRequest,
       ): AsyncGenerator<ResponseStreamEvent> {
+        let activeRequest = request;
         if (retryNeedsPreparation) {
           await prepare();
           retryNeedsPreparation = false;
+          activeRequest = {
+            ...request,
+            systemInstructions: agent.instructions as string,
+            tools: serializeContractTools(contract.definitions),
+            modelSettings: {
+              ...request.modelSettings,
+              ...(agent.modelSettings.toolChoice === undefined
+                ? {}
+                : { toolChoice: agent.modelSettings.toolChoice }),
+            },
+          };
         }
         if (
           compactRequired ||
@@ -528,7 +623,7 @@ export class AgentRuntime implements AgentRuntimePort {
             const compacted = await provider.compact(
               settings,
               {
-                ...request,
+                ...activeRequest,
                 input: await prepareModelInput(
                   "agent_context",
                   renderSessionItems(session.items, d.attachments),
@@ -667,10 +762,9 @@ export class AgentRuntime implements AgentRuntimePort {
             summarySavedAt = d.clock.now();
           }
         };
+        let inputItemCount = session.items.length;
         const metrics = (): AgentModelTurn => ({
-          inputItemCount: Array.isArray(request.input)
-            ? request.input.length
-            : 1,
+          inputItemCount,
           elapsedMs: Math.max(0, d.clock.now() - started),
           firstEventMs: firstEvent === undefined ? 0 : firstEvent - started,
           ...(firstText === undefined
@@ -683,8 +777,9 @@ export class AgentRuntime implements AgentRuntimePort {
             "agent_context",
             renderSessionItems(session.items, d.attachments),
           );
+          inputItemCount = rendered.length;
           for await (const event of providerModel.getStreamedResponse({
-            ...request,
+            ...activeRequest,
             input: rendered,
           })) {
             firstEvent ??= d.clock.now();
@@ -763,7 +858,7 @@ export class AgentRuntime implements AgentRuntimePort {
                 if (presentation.continues) await reply.buffer.interrupt();
                 else
                   await reply.buffer.complete(
-                    presentation.text ? presentation.finalAnswer : undefined,
+                    presentation.finalAnswer || undefined,
                   );
               }
               pendingTurn = {
@@ -773,6 +868,8 @@ export class AgentRuntime implements AgentRuntimePort {
               };
               reply = null;
               completed = true;
+              compactedAfterLimit = false;
+              if (!presentation.continues) consecutiveInvalidToolCalls = 0;
             }
             // UI persistence consumes deltas above. Only a completed response is committed to
             // Runner, so its retry policy can replace an interrupted draft before tool dispatch.
@@ -792,8 +889,13 @@ export class AgentRuntime implements AgentRuntimePort {
           )
             compactRequired = true;
           if (reply) {
-            await reply.buffer.interrupt();
+            const activeReply = reply;
             reply = null;
+            try {
+              await activeReply.buffer.interrupt();
+            } catch {
+              // Preserve the primary failure instead of masking it with draft teardown errors.
+            }
           }
           if (!signal.aborted) {
             const outcome = await hooks.observe({
@@ -871,13 +973,19 @@ export class AgentRuntime implements AgentRuntimePort {
         appendToolResult(snapshot, call.callId);
         continue;
       }
-      await invokeTool(
-        d.tools.parseRecorded({
+      let parsedRecorded: ValidatedToolCall;
+      try {
+        parsedRecorded = d.tools.parseRecorded({
           callId: call.callId,
           name,
           argumentsJson: call.arguments,
-        }),
-      );
+        });
+      } catch {
+        throw providerErrorFromCode("INVALID_RESPONSE", {
+          invalidResponseStage: "tool_call",
+        });
+      }
+      await invokeTool(parsedRecorded);
     }
     const runner = new Runner({
       tracingDisabled: true,
@@ -947,7 +1055,7 @@ export class AgentRuntime implements AgentRuntimePort {
       if (!outcome.checkpoint) return;
       snapshot = { ...outcome, checkpoint: outcome.checkpoint };
       const review = await d.tools.reviewCompletion?.({ ...snapshot });
-      if (review?.type === "continue")
+      if (review?.type === "continue") {
         session = {
           ...session,
           items: [
@@ -962,6 +1070,15 @@ export class AgentRuntime implements AgentRuntimePort {
             },
           ],
         };
+        const persisted = await hooks.observe({
+          type: "session.updated",
+          session,
+          reason: "completion_review_feedback",
+        });
+        if (persisted.task.status !== "planning" || !persisted.checkpoint)
+          return;
+        snapshot = { ...persisted, checkpoint: persisted.checkpoint };
+      }
       pendingTurn = null;
     }
     signal.throwIfAborted();

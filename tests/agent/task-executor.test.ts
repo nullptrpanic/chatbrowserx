@@ -4464,4 +4464,88 @@ describe("TaskExecutor", () => {
     });
     database.close();
   });
+
+  it("retries bounded STALE_BOUNDARY conflicts during tool result persistence and clamps backward clock timestamps", async () => {
+    const database = await openChatBrowserDatabase(
+      createTestDatabaseName("stale-boundary-retry-and-clock"),
+    );
+    const repository = new IndexedDbTaskRepository(database);
+    const conversations = new IndexedDbConversationRepository(database);
+    const dependencies = sources();
+    let clockNow = 10_000;
+    const variableClock = { now: () => clockNow };
+    const commands = new TaskCommandService(
+      repository,
+      variableClock,
+      dependencies.ids,
+      conversations,
+    );
+    const created = await commands.create({
+      conversationId: "conversation_1",
+      tabId: 7,
+      goal: "Handle concurrent supplement during tool save",
+    });
+    let injectedSupplement = false;
+    const originalSaveTransition = repository.saveTransition.bind(repository);
+    vi.spyOn(repository, "saveTransition").mockImplementation(async (input) => {
+      if (
+        !injectedSupplement &&
+        input.events.some((event) => event.type === "tool.result")
+      ) {
+        injectedSupplement = true;
+        clockNow = 20_000;
+        await commands.appendSupplement({
+          id: dependencies.ids.create("message"),
+          kind: "supplement",
+          conversationId: "conversation_1",
+          taskId: created.task.id,
+          role: "user",
+          status: "complete",
+          text: "Concurrent user clarification",
+          attachmentIds: [],
+          createdAt: clockNow,
+          updatedAt: clockNow,
+        });
+        // Step the clock backward to verify #saveBoundary clamps timestamps monotonically.
+        clockNow = 5_000;
+      }
+      return originalSaveTransition(input);
+    });
+
+    let plannerTurn = 0;
+    const executor = new TaskExecutor({
+      repository,
+      conversations,
+      planner: {
+        plan: () =>
+          (async function* () {
+            plannerTurn += 1;
+            if (plannerTurn === 1) {
+              yield searchCall("call_concurrent_1");
+            } else {
+              yield {
+                type: "task.completed" as const,
+                reason: "model_response_completed",
+                messageId: "assistant_final",
+              };
+            }
+          })(),
+      },
+      fixture: fixturePort(),
+      browser: browserPort(),
+      clock: variableClock,
+      ids: dependencies.ids,
+    });
+
+    const finished = await executor.run(
+      created.task.id,
+      new AbortController().signal,
+    );
+    expect(finished.run.error).toBeNull();
+    expect(finished.task.status).toBe("completed");
+    expect(injectedSupplement).toBe(true);
+    expect(finished.toolResults).toHaveLength(1);
+    expect(finished.task.updatedAt).toBeGreaterThanOrEqual(20_000);
+    database.close();
+  });
 });

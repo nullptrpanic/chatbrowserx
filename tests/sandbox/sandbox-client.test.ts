@@ -52,7 +52,7 @@ describe("SandboxClient Skill catalog", () => {
       "https://sandbox.example.com/root/skills",
       expect.objectContaining({
         method: "GET",
-        signal: SIGNAL,
+        signal: expect.any(AbortSignal),
         cache: "no-store",
         headers: expect.objectContaining({
           Authorization: "Bearer sandbox-token",
@@ -149,7 +149,7 @@ describe("SandboxClient console discovery", () => {
           Accept: "application/json",
         },
         cache: "no-store",
-        signal: SIGNAL,
+        signal: expect.any(AbortSignal),
       },
     );
   });
@@ -229,7 +229,7 @@ describe("SandboxClient execution", () => {
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      signal: SIGNAL,
+      signal: expect.any(AbortSignal),
     });
     expect(JSON.parse(String(init?.body))).toEqual({
       command: "printf done",
@@ -388,7 +388,7 @@ describe("SandboxClient execution", () => {
             Accept: "application/json",
           },
           cache: "no-store",
-          signal: SIGNAL,
+          signal: expect.any(AbortSignal),
         }),
       );
     },
@@ -489,5 +489,43 @@ describe("SandboxClient execution", () => {
       dispatchState: "definitely_not_dispatched",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("cancels the response stream reader when aborted mid-body and maps timeout failures to UNAVAILABLE", async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn(async () => undefined);
+    const body = new ReadableStream<Uint8Array>({
+      pull(streamController) {
+        controller.abort();
+        streamController.enqueue(new TextEncoder().encode('{"status":'));
+      },
+      cancel,
+    });
+    const client = createClient(
+      vi.fn(
+        async () =>
+          new Response(body, {
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+
+    await expect(
+      client.execute({ command: "true" }, controller.signal),
+    ).rejects.toMatchObject({
+      code: "ABORTED",
+      dispatchState: "may_have_dispatched",
+    });
+    expect(cancel).toHaveBeenCalled();
+
+    const timeoutClient = createClient(
+      vi.fn(async () => {
+        throw new DOMException("Timed out", "TimeoutError");
+      }),
+    );
+    await expect(timeoutClient.listSkills(SIGNAL)).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+      dispatchState: "definitely_not_dispatched",
+    });
   });
 });

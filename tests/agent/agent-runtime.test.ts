@@ -1,6 +1,7 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
+import { ZodError } from "zod";
 import type {
   Model,
   ModelRequest,
@@ -1174,16 +1175,14 @@ describe("framework-backed agent runtime", () => {
           throw new DOMException("Lost execution response", "AbortError");
         });
         vi.spyOn(f.tools, "canRecover").mockReturnValue(true);
-        const recover = vi
-          .spyOn(f.tools, "recover")
-          .mockResolvedValue(
-            recoveryStatus === "not_found"
-              ? { status: "not_found" }
-              : {
-                  status: "finished",
-                  result: { output: '{"ok":true,"confirmed":true}' },
-                },
-          );
+        const recover = vi.spyOn(f.tools, "recover").mockResolvedValue(
+          recoveryStatus === "not_found"
+            ? { status: "not_found" }
+            : {
+                status: "finished",
+                result: { output: '{"ok":true,"confirmed":true}' },
+              },
+        );
         await f.executor.run(taskId, controller.signal).catch((error) => {
           expect(error.code === "ABORTED" || error.name === "AbortError").toBe(
             true,
@@ -1938,6 +1937,233 @@ describe("framework-backed agent runtime", () => {
       expect(required(f.requests[1]).input).toContainEqual(hosted);
     } finally {
       f.db.close();
+    }
+  });
+
+  it("preserves commentary-only terminal answers instead of wiping them empty", async () => {
+    const f = await fixture([
+      [text("Only commentary response.", "commentary")],
+    ]);
+    try {
+      const { task } = await f.submit("Summarize quickly.");
+      const result = await f.executor.run(
+        task.id,
+        new AbortController().signal,
+      );
+      expect(result.task.status).toBe("completed");
+      const replies = (await f.conversations.listTaskMessages(task.id)).filter(
+        (m) => m.role === "assistant",
+      );
+      expect(replies).toHaveLength(1);
+      expect(replies[0]?.text).toBe("Only commentary response.");
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("does not mask a ProviderError when interrupting the streaming draft fails", async () => {
+    const f = await fixture(
+      Array.from({ length: 4 }, () => providerErrorFromCode("RATE_LIMIT")),
+      {
+        partialError: "partial",
+      },
+    );
+    try {
+      const { task } = await f.submit("Fail after partial text.");
+      const originalUpdate = f.conversations.updateMessage.bind(
+        f.conversations,
+      );
+      vi.spyOn(f.conversations, "updateMessage").mockImplementation(
+        async (message) => {
+          if (message.status === "interrupted") {
+            throw new Error("IndexedDB write failure");
+          }
+          return originalUpdate(message);
+        },
+      );
+      const result = await f.executor.run(
+        task.id,
+        new AbortController().signal,
+      );
+      expect(result.task.status).toBe("paused");
+      expect(result.run.error?.code).toBe("RateLimitError");
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("records a compaction marker in checkpoint continuationItems and resets compactedAfterLimit after a turn succeeds", async () => {
+    let compactions = 0;
+    const f = await fixture(
+      [
+        providerErrorFromCode("CONTEXT_LIMIT"),
+        [call("call_1")],
+        providerErrorFromCode("CONTEXT_LIMIT"),
+        [text("Finished after second compaction.")],
+      ],
+      {
+        backend: {
+          compact: vi.fn(async () => {
+            compactions += 1;
+            return {
+              items: [
+                {
+                  type: "compaction" as const,
+                  id: `cmp_${compactions}`,
+                  encrypted_content: `enc_${compactions}`,
+                },
+              ],
+              usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+            };
+          }),
+        },
+      },
+    );
+    try {
+      const { task } = await f.submit("Long multi-turn task.");
+      const checkpointsAfterCompaction: unknown[] = [];
+      const originalContract = f.tools.contract.bind(f.tools);
+      vi.spyOn(f.tools, "contract").mockImplementation(async (ctx, sig) => {
+        if (ctx.checkpoint) {
+          checkpointsAfterCompaction.push(ctx.checkpoint.continuationItems);
+        }
+        return originalContract(ctx, sig);
+      });
+      const result = await f.executor.run(
+        task.id,
+        new AbortController().signal,
+      );
+      expect(result.task.status).toBe("completed");
+      expect(compactions).toBe(2);
+      expect(
+        checkpointsAfterCompaction.some(
+          (items) =>
+            Array.isArray(items) &&
+            items.some(
+              (item) =>
+                typeof item === "object" &&
+                item !== null &&
+                "type" in item &&
+                item.type === "compaction",
+            ),
+        ),
+      ).toBe(true);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("refreshes instructions and tools on SDK retry and reports rendered inputItemCount", async () => {
+    let promptVersion = 0;
+    const f = await fixture([
+      providerErrorFromCode("TRANSIENT", { transientStage: "upstream_error" }),
+      [text("Recovered with refreshed contract.")],
+    ]);
+    try {
+      const originalContract = f.tools.contract.bind(f.tools);
+      vi.spyOn(f.tools, "contract").mockImplementation(async (ctx, sig) => {
+        promptVersion += 1;
+        const base = await originalContract(ctx, sig);
+        return {
+          ...base,
+          systemPrompt: `Prompt v${promptVersion}`,
+          toolChoice:
+            promptVersion === 1
+              ? "auto"
+              : { type: "function" as const, name: "inspect_fixture" },
+        };
+      });
+      const { task } = await f.submit("Retry with fresh contract.");
+      const result = await f.executor.run(
+        task.id,
+        new AbortController().signal,
+      );
+      expect(result.task.status).toBe("completed");
+      expect(f.requests).toHaveLength(2);
+      expect(f.requests[0]?.systemInstructions).toContain("Prompt v1");
+      expect(f.requests[1]?.systemInstructions).toContain("Prompt v2");
+      expect(f.requests[1]?.modelSettings.toolChoice).toBe("inspect_fixture");
+      const turnEvents = result.events.filter((e) => e.type === "model.turn");
+      const lastTurn = turnEvents.at(-1);
+      expect(
+        lastTurn?.type === "model.turn" ? lastTurn.metrics.inputItemCount : 0,
+      ).toBe(
+        Array.isArray(f.requests[1]?.input) ? f.requests[1].input.length : 1,
+      );
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("returns recoverable tool errors for invalid model arguments and fails with InvalidProviderResponse after repeated invalid calls", async () => {
+    const f = await fixture([
+      [{ ...call("bad_1"), arguments: '{"bad":true}' }],
+      [text("Self-corrected.")],
+    ]);
+    try {
+      const originalContract = f.tools.contract.bind(f.tools);
+      vi.spyOn(f.tools, "contract").mockImplementation(async (ctx, sig) => {
+        const base = await originalContract(ctx, sig);
+        return {
+          ...base,
+          parse: (source) => {
+            if (source.argumentsJson === '{"bad":true}') {
+              throw new ZodError([
+                {
+                  code: "custom",
+                  path: ["field"],
+                  message: "invalid value",
+                },
+              ]);
+            }
+            return base.parse(source);
+          },
+        };
+      });
+      const { task } = await f.submit("Recover from bad tool args.");
+      const result = await f.executor.run(
+        task.id,
+        new AbortController().signal,
+      );
+      expect(result.run.error).toBeNull();
+      expect(result.task.status).toBe("completed");
+      expect(f.requests).toHaveLength(2);
+      expect(JSON.stringify(f.requests[1]?.input)).toContain(
+        "INVALID_TOOL_ARGUMENTS",
+      );
+    } finally {
+      f.db.close();
+    }
+
+    const failing = await fixture([
+      [{ ...call("bad_a"), arguments: '{"bad":1}' }],
+      [{ ...call("bad_b"), arguments: '{"bad":2}' }],
+      [{ ...call("bad_c"), arguments: '{"bad":3}' }],
+    ]);
+    try {
+      const originalContract = failing.tools.contract.bind(failing.tools);
+      vi.spyOn(failing.tools, "contract").mockImplementation(
+        async (ctx, sig) => {
+          const base = await originalContract(ctx, sig);
+          return {
+            ...base,
+            parse: () => {
+              throw new ZodError([
+                { code: "custom", path: ["field"], message: "still bad" },
+              ]);
+            },
+          };
+        },
+      );
+      const { task } = await failing.submit("Repeatedly bad tool args.");
+      const result = await failing.executor.run(
+        task.id,
+        new AbortController().signal,
+      );
+      expect(result.task.status).toBe("failed");
+      expect(result.run.error?.code).toBe("InvalidProviderResponse");
+    } finally {
+      failing.db.close();
     }
   });
 });

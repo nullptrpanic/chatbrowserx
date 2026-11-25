@@ -126,9 +126,30 @@ function duplicateFailedBrowserTypeOutput(
   call: ReturnType<typeof parseBrowserToolCall>,
 ): string | null {
   if (call.operation !== "type") return null;
-  const previous = snapshot.toolResults.findLast((result) =>
-    isBrowserTool(result.toolName),
+  const resultsByCallId = new Map(
+    snapshot.toolResults.map((result) => [result.callId, result]),
   );
+  let previous: MaterializedToolResult | undefined;
+  for (
+    let index = snapshot.checkpoint.continuationItems.length - 1;
+    index >= 0;
+    index -= 1
+  ) {
+    const item = snapshot.checkpoint.continuationItems[index];
+    if (item === undefined) continue;
+    if (item.type === "message_ref" || item.type === "compaction") break;
+    if (item.type !== "function_call_output_ref") continue;
+    const result = resultsByCallId.get(item.callId);
+    if (
+      result === undefined ||
+      result.runId !== snapshot.checkpoint.runId ||
+      !isBrowserTool(result.toolName)
+    ) {
+      continue;
+    }
+    previous = result;
+    break;
+  }
   if (!previous) return null;
   const previousSource = browserHistoryCall({
     callId: previous.callId,
@@ -535,19 +556,24 @@ function recentBrowserProgress(
 function replayVerifiedSelectionOutput(
   progress: BrowserProgressState,
   pending: PendingToolCall,
+  currentTargetTabId: number | null,
 ): string | null {
   if (pending.name !== "browser_set_checked") return null;
   const evidence = progress.verifiedSelection;
   const arguments_ = jsonRecord(pending.argumentsJson);
+  const requestedTabId =
+    arguments_?.tabId === undefined || arguments_.tabId === 0
+      ? currentTargetTabId
+      : typeof arguments_.tabId === "number"
+        ? arguments_.tabId
+        : null;
   if (
     evidence === undefined ||
     progress.pageEpoch !== evidence.pageEpoch ||
     progress.mutationVersion !== evidence.mutationVersion ||
     arguments_?.ref !== evidence.ref ||
     arguments_?.checked !== evidence.checked ||
-    (typeof arguments_.tabId === "number" &&
-      arguments_.tabId !== 0 &&
-      arguments_.tabId !== evidence.tabId)
+    requestedTabId !== evidence.tabId
   ) {
     return null;
   }
@@ -636,7 +662,11 @@ function noProgressBrowserOutput(
         .map((result) => result.callId),
     ),
   );
-  const replayedSelection = replayVerifiedSelectionOutput(progress, pending);
+  const replayedSelection = replayVerifiedSelectionOutput(
+    progress,
+    pending,
+    currentBrowserTarget(snapshot),
+  );
   if (replayedSelection !== null) return replayedSelection;
   const replayedSubmit = replayVerifiedSubmitOutput(progress, pending);
   if (replayedSubmit !== null) return replayedSubmit;

@@ -1,8 +1,11 @@
 import { z } from "zod";
 import type { CredentialStore } from "../persistence/credential-store";
 import type { SettingsStore } from "../persistence/settings-store";
+import { isAbortFailure } from "../shared/net/http-failure";
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
+const EXEC_REQUEST_TIMEOUT_MS = 600_000;
 
 export type SandboxFetchPort = (
   input: RequestInfo | URL,
@@ -189,17 +192,50 @@ function clientError(
   return new SandboxClientError(code, dispatchState);
 }
 
-function isAbortFailure(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
+function isTimeoutFailure(error: unknown): boolean {
+  return error instanceof DOMException
+    ? error.name === "TimeoutError"
+    : typeof error === "object" &&
+        error !== null &&
+        "name" in error &&
+        error.name === "TimeoutError";
+}
+
+function withRequestTimeout(
+  callerSignal: AbortSignal,
+  timeoutMs: number,
+): { readonly signal: AbortSignal; readonly timedOut: () => boolean } {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return {
+    signal: AbortSignal.any([callerSignal, timeoutSignal]),
+    timedOut: () => !callerSignal.aborted && timeoutSignal.aborted,
+  };
 }
 
 async function discardResponse(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
+async function assertOkResponse(
+  response: Response,
+  unavailableDispatchState: SandboxDispatchState,
+): Promise<void> {
+  if (response.ok) return;
+  await discardResponse(response);
+  if (response.status === 401 || response.status === 403) {
+    throw clientError("AUTH", "definitely_not_dispatched");
+  }
+  if (response.status >= 400 && response.status < 429) {
+    throw clientError("INVALID_RESPONSE", "definitely_not_dispatched");
+  }
+  throw clientError("UNAVAILABLE", unavailableDispatchState);
+}
+
 async function readBoundedJson(
   response: Response,
-  signal: AbortSignal,
+  callerSignal: AbortSignal,
+  requestSignal: AbortSignal,
+  timedOut: () => boolean,
   dispatchState: SandboxDispatchState,
 ): Promise<unknown> {
   const contentType = response.headers.get("Content-Type")?.toLowerCase() ?? "";
@@ -212,11 +248,25 @@ async function readBoundedJson(
   const decoder = new TextDecoder();
   let bytes = 0;
   let text = "";
+  let done = false;
   try {
     while (true) {
-      if (signal.aborted) throw clientError("ABORTED", dispatchState);
+      if (callerSignal.aborted) {
+        await reader.cancel().catch(() => undefined);
+        throw clientError("ABORTED", dispatchState);
+      }
+      if (timedOut() || requestSignal.aborted) {
+        await reader.cancel().catch(() => undefined);
+        throw clientError(
+          timedOut() ? "UNAVAILABLE" : "ABORTED",
+          dispatchState,
+        );
+      }
       const next = await reader.read();
-      if (next.done) break;
+      if (next.done) {
+        done = true;
+        break;
+      }
       bytes += next.value.byteLength;
       if (bytes > MAX_RESPONSE_BYTES) {
         await reader.cancel().catch(() => undefined);
@@ -226,8 +276,12 @@ async function readBoundedJson(
     }
     text += decoder.decode();
   } catch (error) {
+    if (!done) await reader.cancel().catch(() => undefined);
     if (error instanceof SandboxClientError) throw error;
-    if (signal.aborted || isAbortFailure(error)) {
+    if (timedOut() || isTimeoutFailure(error)) {
+      throw clientError("UNAVAILABLE", dispatchState);
+    }
+    if (callerSignal.aborted || isAbortFailure(error)) {
       throw clientError("ABORTED", dispatchState);
     }
     throw clientError("UNAVAILABLE", dispatchState);
@@ -307,6 +361,7 @@ export class SandboxClient
     if (signal.aborted)
       throw clientError("ABORTED", "definitely_not_dispatched");
     const { server, token } = await this.#getConnection();
+    const bounded = withRequestTimeout(signal, CONTROL_REQUEST_TIMEOUT_MS);
 
     let response: Response;
     try {
@@ -317,27 +372,27 @@ export class SandboxClient
           Accept: "application/json",
         },
         cache: "no-store",
-        signal,
+        signal: bounded.signal,
       });
     } catch (error) {
+      if (bounded.timedOut() || isTimeoutFailure(error)) {
+        throw clientError("UNAVAILABLE", "definitely_not_dispatched");
+      }
       if (signal.aborted || isAbortFailure(error)) {
         throw clientError("ABORTED", "definitely_not_dispatched");
       }
       throw clientError("UNAVAILABLE", "definitely_not_dispatched");
     }
 
-    if (!response.ok) {
-      await discardResponse(response);
-      if (response.status === 401 || response.status === 403) {
-        throw clientError("AUTH", "definitely_not_dispatched");
-      }
-      if (response.status >= 400 && response.status < 429) {
-        throw clientError("INVALID_RESPONSE", "definitely_not_dispatched");
-      }
-      throw clientError("UNAVAILABLE", "definitely_not_dispatched");
-    }
+    await assertOkResponse(response, "definitely_not_dispatched");
 
-    return readBoundedJson(response, signal, "definitely_not_dispatched");
+    return readBoundedJson(
+      response,
+      signal,
+      bounded.signal,
+      bounded.timedOut,
+      "definitely_not_dispatched",
+    );
   }
 
   /** Trusted settings/backend path; never exposed through Sandbox tool execution or receipts. */
@@ -346,7 +401,10 @@ export class SandboxClient
     fieldPath: readonly string[],
     signal: AbortSignal,
   ): Promise<string> {
+    if (signal.aborted)
+      throw clientError("ABORTED", "definitely_not_dispatched");
     const { server, token } = await this.#getConnection();
+    const bounded = withRequestTimeout(signal, CONTROL_REQUEST_TIMEOUT_MS);
     try {
       const response = await this.#fetch(
         `${server.replace(/\/+$/, "")}/credentials/read`,
@@ -359,7 +417,7 @@ export class SandboxClient
           },
           body: JSON.stringify({ path, fieldPath }),
           cache: "no-store",
-          signal,
+          signal: bounded.signal,
         },
       );
       if (!response.ok) {
@@ -370,7 +428,13 @@ export class SandboxClient
         .object({ value: z.string().trim().min(1).max(20_000) })
         .strict()
         .safeParse(
-          await readBoundedJson(response, signal, "definitely_not_dispatched"),
+          await readBoundedJson(
+            response,
+            signal,
+            bounded.signal,
+            bounded.timedOut,
+            "definitely_not_dispatched",
+          ),
         );
       if (!parsed.success)
         throw clientError("AUTH", "definitely_not_dispatched");
@@ -390,6 +454,7 @@ export class SandboxClient
     if (signal.aborted)
       throw clientError("ABORTED", "definitely_not_dispatched");
     const { server, token } = await this.#getConnection();
+    const bounded = withRequestTimeout(signal, EXEC_REQUEST_TIMEOUT_MS);
 
     let response: Response;
     try {
@@ -408,32 +473,32 @@ export class SandboxClient
             ? {}
             : { execution_id: request.executionId }),
         }),
-        signal,
+        signal: bounded.signal,
       });
     } catch (error) {
+      if (bounded.timedOut() || isTimeoutFailure(error)) {
+        throw clientError("UNAVAILABLE", "may_have_dispatched");
+      }
       if (signal.aborted || isAbortFailure(error)) {
         throw clientError("ABORTED", "may_have_dispatched");
       }
       throw clientError("UNAVAILABLE", "may_have_dispatched");
     }
 
-    if (!response.ok) {
-      await discardResponse(response);
-      if (response.status === 401 || response.status === 403) {
-        throw clientError("AUTH", "definitely_not_dispatched");
-      }
-      if (response.status >= 400 && response.status < 429) {
-        throw clientError("INVALID_RESPONSE", "definitely_not_dispatched");
-      }
-      throw clientError("UNAVAILABLE", "may_have_dispatched");
-    }
+    await assertOkResponse(response, "may_have_dispatched");
     if (signal.aborted) {
       await discardResponse(response);
       throw clientError("ABORTED", "may_have_dispatched");
     }
 
     const parsed = execResponseSchema.safeParse(
-      await readBoundedJson(response, signal, "may_have_dispatched"),
+      await readBoundedJson(
+        response,
+        signal,
+        bounded.signal,
+        bounded.timedOut,
+        "may_have_dispatched",
+      ),
     );
     if (!parsed.success)
       throw clientError("INVALID_RESPONSE", "may_have_dispatched");
@@ -463,6 +528,7 @@ export class SandboxClient
       throw clientError("INVALID_RESPONSE", "definitely_not_dispatched");
     }
     const { server, token } = await this.#getConnection();
+    const bounded = withRequestTimeout(signal, CONTROL_REQUEST_TIMEOUT_MS);
 
     let response: Response;
     try {
@@ -475,29 +541,29 @@ export class SandboxClient
             Accept: "application/json",
           },
           cache: "no-store",
-          signal,
+          signal: bounded.signal,
         },
       );
     } catch (error) {
+      if (bounded.timedOut() || isTimeoutFailure(error)) {
+        throw clientError("UNAVAILABLE", "definitely_not_dispatched");
+      }
       if (signal.aborted || isAbortFailure(error)) {
         throw clientError("ABORTED", "definitely_not_dispatched");
       }
       throw clientError("UNAVAILABLE", "definitely_not_dispatched");
     }
 
-    if (!response.ok) {
-      await discardResponse(response);
-      if (response.status === 401 || response.status === 403) {
-        throw clientError("AUTH", "definitely_not_dispatched");
-      }
-      if (response.status >= 400 && response.status < 429) {
-        throw clientError("INVALID_RESPONSE", "definitely_not_dispatched");
-      }
-      throw clientError("UNAVAILABLE", "definitely_not_dispatched");
-    }
+    await assertOkResponse(response, "definitely_not_dispatched");
 
     const parsed = executionReceiptSchema.safeParse(
-      await readBoundedJson(response, signal, "definitely_not_dispatched"),
+      await readBoundedJson(
+        response,
+        signal,
+        bounded.signal,
+        bounded.timedOut,
+        "definitely_not_dispatched",
+      ),
     );
     if (!parsed.success || parsed.data.execution_id !== executionId) {
       throw clientError("INVALID_RESPONSE", "definitely_not_dispatched");

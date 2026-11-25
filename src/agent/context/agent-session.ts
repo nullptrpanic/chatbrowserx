@@ -203,19 +203,32 @@ export async function restoreAgentSession(
     const admitted = new Set(existing.admittedMessageIds);
     const items = finishInterruptedCalls(existing.items);
     const assistantTexts = new Set(
-      items.flatMap((item) =>
-        "role" in item &&
-        item.role === "assistant" &&
-        Array.isArray(item.content)
-          ? [
-              item.content
-                .flatMap((part) =>
-                  part.type === "output_text" ? [part.text] : [],
-                )
-                .join(""),
-            ]
-          : [],
-      ),
+      items.flatMap((item) => {
+        if (
+          !("role" in item) ||
+          item.role !== "assistant" ||
+          !Array.isArray(item.content)
+        ) {
+          return [];
+        }
+        const parts = item.content.flatMap((part) =>
+          part.type === "output_text" ? [part.text] : [],
+        );
+        return parts.length === 0 ? [] : [parts.join("\n\n"), parts.join("\n")];
+      }),
+    );
+    const priorTasks = tasks
+      .filter(
+        (candidate) =>
+          candidate.ordinal >= previous.ordinal &&
+          candidate.ordinal < task.ordinal,
+      )
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const priorEvents = await Promise.all(
+      priorTasks.map(async (candidate) => ({
+        task: candidate,
+        events: await repository.listEvents(candidate.id),
+      })),
     );
     const forwarded = new Set(
       messages.flatMap((message) =>
@@ -224,21 +237,33 @@ export async function restoreAgentSession(
           : [],
       ),
     );
+    for (const entry of priorEvents) {
+      for (const event of entry.events) {
+        if (event.type === "supplement.forwarded") {
+          forwarded.add(event.messageId);
+        }
+      }
+    }
     // Tasks can leave durable input outside the last admitted model window.
-    for (const message of messages.filter(
-      (value) => value.taskId === previous.id,
-    )) {
-      if (
-        (message.role === "user" &&
-          !admitted.has(message.id) &&
-          !forwarded.has(message.id)) ||
-        (message.role === "assistant" &&
-          message.status === "interrupted" &&
-          message.text &&
-          !assistantTexts.has(message.text))
-      ) {
-        const item = restoreMessage(message, previous, true);
-        if (item) items.push(item);
+    for (const { task: owner, events } of priorEvents) {
+      if (events.some((event) => event.type === "context.cleared")) continue;
+      for (const message of messages.filter(
+        (value) => value.taskId === owner.id,
+      )) {
+        const alreadyAdmitted =
+          owner.id === previous.id && admitted.has(message.id);
+        if (
+          (message.role === "user" &&
+            !alreadyAdmitted &&
+            !forwarded.has(message.id)) ||
+          (message.role === "assistant" &&
+            message.status === "interrupted" &&
+            message.text &&
+            !assistantTexts.has(message.text))
+        ) {
+          const item = restoreMessage(message, owner, true);
+          if (item) items.push(item);
+        }
       }
     }
     return {
@@ -373,13 +398,20 @@ export async function renderSessionItems(
       )
         continue;
       const id = part.image.slice(ATTACHMENT_PREFIX.length);
+      if (count >= MAX_MODEL_IMAGE_COUNT) {
+        part.type = "input_text";
+        part.text = JSON.stringify({
+          attachmentId: id,
+          code: "IMAGE_BUDGET_EXCEEDED",
+        });
+        delete part.image;
+        delete part.detail;
+        continue;
+      }
       const attachment = await attachments.get(id);
       if (!attachment)
         throw new Error("Referenced session attachment is missing.");
-      if (
-        count >= MAX_MODEL_IMAGE_COUNT ||
-        bytes + attachment.byteSize > MAX_MODEL_IMAGE_TOTAL_BYTES
-      ) {
+      if (bytes + attachment.byteSize > MAX_MODEL_IMAGE_TOTAL_BYTES) {
         part.type = "input_text";
         part.text = JSON.stringify({
           attachmentId: id,

@@ -1,29 +1,42 @@
-import OpenAI from 'openai';
-import { Stream } from 'openai/core/streaming';
+import OpenAI from "openai";
+import { Stream } from "openai/core/streaming";
 import type {
   Response as CodexResponse,
   ResponseCreateParamsStreaming,
   ResponseStreamEvent,
-} from 'openai/resources/responses/responses';
-import { OpenAIResponsesModel, webSearchTool } from '@openai/agents-openai';
+} from "openai/resources/responses/responses";
+import { OpenAIResponsesModel, webSearchTool } from "@openai/agents-openai";
 import type {
   ModelRequest,
   ModelRetryAdviceRequest,
   ModelRetryAdvice,
   ResponseStreamEvent as ModelStreamEvent,
-} from '@openai/agents-core';
-import { z } from 'zod';
-import type { Provider, ProviderCredentialSync, ProviderModel, ModelSelection } from '../provider';
-import type { ModelActivity, ModelUsage } from '../model-events';
-import { isProviderError, providerErrorFromCode } from '../provider-error';
-import { retryAfterMs } from '../../shared/net/http-failure';
-import { compactionItemSchema } from '../../shared/protocol/compaction-item';
-import { extractChatGptAccountId } from './access-token';
-import { CODEX_CATALOG_CLIENT_VERSION, CODEX_RESPONSES_URL } from './codex-constants';
-import { decodeCodexToolCall, encodeCodexToolNames } from './tool-namespace';
-export type FetchPort = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+} from "@openai/agents-core";
+import { z } from "zod";
+import type {
+  Provider,
+  ProviderCredentialSync,
+  ProviderModel,
+  ModelSelection,
+} from "../provider";
+import type { ModelActivity, ModelUsage } from "../model-events";
+import { isProviderError, providerErrorFromCode } from "../provider-error";
+import { isAbortFailure, retryAfterMs } from "../../shared/net/http-failure";
+import { compactionItemSchema } from "../../shared/protocol/compaction-item";
+import { extractChatGptAccountId } from "./access-token";
+import {
+  CODEX_CATALOG_CLIENT_VERSION,
+  CODEX_RESPONSES_URL,
+} from "./codex-constants";
+import { decodeCodexToolCall, encodeCodexToolNames } from "./tool-namespace";
+export type FetchPort = (
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
 
-function reportedUsage(raw: CodexResponse['usage'] | undefined): ModelUsage | null {
+function reportedUsage(
+  raw: CodexResponse["usage"] | undefined,
+): ModelUsage | null {
   if (!raw) return null;
   return {
     inputTokens: raw.input_tokens,
@@ -39,60 +52,74 @@ function reportedUsage(raw: CodexResponse['usage'] | undefined): ModelUsage | nu
 }
 
 function streamActivity(event: ResponseStreamEvent): ModelActivity | undefined {
-  if (event.type === 'response.reasoning_summary_text.delta') {
+  if (event.type === "response.reasoning_summary_text.delta") {
     return {
-      type: 'reasoning_summary_delta',
+      type: "reasoning_summary_delta",
       key: `${event.item_id}:${event.summary_index}`,
       delta: event.delta,
     };
   }
   if (
-    event.type === 'response.reasoning_summary_text.done' ||
-    event.type === 'response.reasoning_summary_part.done'
+    event.type === "response.reasoning_summary_text.done" ||
+    event.type === "response.reasoning_summary_part.done"
   ) {
     return {
-      type: 'reasoning_summary_done',
+      type: "reasoning_summary_done",
       key: `${event.item_id}:${event.summary_index}`,
-      text: event.type === 'response.reasoning_summary_text.done' ? event.text : event.part.text,
+      text:
+        event.type === "response.reasoning_summary_text.done"
+          ? event.text
+          : event.part.text,
     };
   }
   if (
-    (event.type !== 'response.output_item.added' && event.type !== 'response.output_item.done') ||
+    (event.type !== "response.output_item.added" &&
+      event.type !== "response.output_item.done") ||
     !event.item
   )
     return;
   const { item, output_index: index } = event;
   if (
-    item.type === 'message' &&
-    item.role === 'assistant' &&
+    item.type === "message" &&
+    item.role === "assistant" &&
     item.id &&
-    (item.phase === 'commentary' || item.phase === 'final_answer')
+    (item.phase === "commentary" || item.phase === "final_answer")
   ) {
-    if (event.type === 'response.output_item.added')
-      return item.phase === 'final_answer'
-        ? { type: 'assistant_final_answer', itemId: item.id }
+    if (event.type === "response.output_item.added")
+      return item.phase === "final_answer"
+        ? { type: "assistant_final_answer", itemId: item.id }
         : undefined;
     if (!Array.isArray(item.content)) return;
     const text = item.content
       .flatMap((part) =>
-        part.type === 'output_text' ? [part.text] : part.type === 'refusal' ? [part.refusal] : [],
+        part.type === "output_text"
+          ? [part.text]
+          : part.type === "refusal"
+            ? [part.refusal]
+            : [],
       )
-      .join('\n');
+      .join("\n");
     if (text.trim())
-      return item.phase === 'final_answer'
-        ? { type: 'assistant_final_answer', itemId: item.id, text }
-        : { type: 'assistant_commentary', itemId: item.id, index, text };
+      return item.phase === "final_answer"
+        ? { type: "assistant_final_answer", itemId: item.id, text }
+        : { type: "assistant_commentary", itemId: item.id, index, text };
   }
   if (
-    event.type === 'response.output_item.done' &&
-    item.type === 'web_search_call' &&
-    item.status === 'completed'
+    event.type === "response.output_item.done" &&
+    item.type === "web_search_call" &&
+    item.status === "completed"
   ) {
     const { status, ...providerData } = item;
     return {
-      type: 'hosted_tool_done',
+      type: "hosted_tool_done",
       index,
-      item: { type: 'hosted_tool_call', id: item.id, name: item.type, status, providerData },
+      item: {
+        type: "hosted_tool_call",
+        id: item.id,
+        name: item.type,
+        status,
+        providerData,
+      },
     };
   }
 }
@@ -104,34 +131,68 @@ const catalogSchema = z.object({
       display_name: z.string().optional(),
       visibility: z.string().optional(),
       default_reasoning_level: z.string(),
-      supported_reasoning_levels: z.array(z.object({ effort: z.string() })).min(1),
+      supported_reasoning_levels: z
+        .array(z.object({ effort: z.string() }))
+        .min(1),
       context_window: z.number().int().positive(),
     }),
   ),
 });
 
-function normalizeError(error: unknown): never {
+const MAX_RETRY_AFTER_MS = 60_000;
+
+function isTimeoutFailure(error: unknown): boolean {
+  return error instanceof DOMException
+    ? error.name === "TimeoutError"
+    : typeof error === "object" &&
+        error !== null &&
+        "name" in error &&
+        error.name === "TimeoutError";
+}
+
+function normalizeError(error: unknown, signal?: AbortSignal): never {
   if (isProviderError(error)) throw error;
-  if (error instanceof OpenAI.OpenAIError && isProviderError(error.cause)) throw error.cause;
-  if (error instanceof OpenAI.APIUserAbortError) throw providerErrorFromCode('ABORTED');
+  if (error instanceof OpenAI.OpenAIError && isProviderError(error.cause))
+    throw error.cause;
+  if (signal?.aborted) throw providerErrorFromCode("ABORTED");
+  if (error instanceof OpenAI.APIUserAbortError || isAbortFailure(error))
+    throw providerErrorFromCode("ABORTED");
+  if (isTimeoutFailure(error))
+    throw providerErrorFromCode("TRANSIENT", {
+      transientStage: "request_transport",
+    });
   if (error instanceof OpenAI.APIError) {
     const status = error.status ?? null;
+    const rawRetryAfter = retryAfterMs(
+      error.headers?.get("retry-after") ?? null,
+    );
     const options = {
       status,
-      retryAfterMs: retryAfterMs(error.headers?.get('retry-after') ?? null),
+      retryAfterMs:
+        rawRetryAfter === null
+          ? null
+          : Math.min(rawRetryAfter, MAX_RETRY_AFTER_MS),
     };
-    if (status === 401) throw providerErrorFromCode('AUTH', options);
-    if (status === 403) throw providerErrorFromCode('FORBIDDEN', options);
-    if (status === 429) throw providerErrorFromCode('RATE_LIMIT', options);
-    if (error.code === 'context_length_exceeded')
-      throw providerErrorFromCode('CONTEXT_LIMIT', options);
-    if (status === null || status >= 500) throw providerErrorFromCode('TRANSIENT', options);
-    throw providerErrorFromCode('INVALID_RESPONSE', {
+    if (status === 401) throw providerErrorFromCode("AUTH", options);
+    if (status === 403) throw providerErrorFromCode("FORBIDDEN", options);
+    if (status === 429) throw providerErrorFromCode("RATE_LIMIT", options);
+    if (error.code === "context_length_exceeded")
+      throw providerErrorFromCode("CONTEXT_LIMIT", options);
+    if (status === null || status >= 500)
+      throw providerErrorFromCode("TRANSIENT", options);
+    throw providerErrorFromCode("INVALID_RESPONSE", {
       ...options,
-      invalidResponseStage: 'request_contract',
+      invalidResponseStage: "request_contract",
     });
   }
-  throw providerErrorFromCode('INVALID_RESPONSE', { invalidResponseStage: 'response_transport' });
+  if (error instanceof TypeError) {
+    throw providerErrorFromCode("TRANSIENT", {
+      transientStage: "request_transport",
+    });
+  }
+  throw providerErrorFromCode("INVALID_RESPONSE", {
+    invalidResponseStage: "response_transport",
+  });
 }
 
 /** Codex streams completed items separately and may leave the terminal output array empty. */
@@ -148,15 +209,21 @@ class CodexResponsesModel extends OpenAIResponsesModel {
       {
         ...request,
         tools:
-          request.modelSettings.toolChoice === 'none'
+          request.modelSettings.toolChoice === "none"
             ? request.tools
             : [webSearchTool(), ...request.tools],
         modelSettings: {
           ...request.modelSettings,
           providerData: {
             ...request.modelSettings.providerData,
-            include: ['reasoning.encrypted_content', 'web_search_call.action.sources'],
-            reasoning: { effort: this.selection.reasoningEffort, summary: 'auto' },
+            include: [
+              "reasoning.encrypted_content",
+              "web_search_call.action.sources",
+            ],
+            reasoning: {
+              effort: this.selection.reasoningEffort,
+              summary: "auto",
+            },
             store: false,
           },
         },
@@ -168,40 +235,54 @@ class CodexResponsesModel extends OpenAIResponsesModel {
     return body;
   }
 
-  override async *getStreamedResponse(request: ModelRequest): AsyncGenerator<ModelStreamEvent> {
+  override async *getStreamedResponse(
+    request: ModelRequest,
+  ): AsyncGenerator<ModelStreamEvent> {
     try {
       for await (const event of super.getStreamedResponse(request)) {
-        if (event.type === 'response_done') {
+        if (event.type === "response_done") {
           const { rawUsage, ...response } = event.response;
-          const usage = reportedUsage(rawUsage as CodexResponse['usage']);
+          const usage = reportedUsage(rawUsage as CodexResponse["usage"]);
           yield {
             ...event,
-            response: { ...response, ...(usage ? { rawUsage: { ...usage } } : {}) },
+            response: {
+              ...response,
+              ...(usage ? { rawUsage: { ...usage } } : {}),
+            },
           };
-        } else if (event.type === 'model') {
+        } else if (event.type === "model") {
           const activity = streamActivity(event.event as ResponseStreamEvent);
-          yield activity ? { type: 'model', event: activity } : event;
+          yield activity ? { type: "model", event: activity } : event;
         } else yield event;
       }
     } catch (error) {
-      normalizeError(error);
+      normalizeError(error, request.signal);
     }
   }
-  override getRetryAdvice(args: ModelRetryAdviceRequest): ModelRetryAdvice | undefined {
+  override getRetryAdvice(
+    args: ModelRetryAdviceRequest,
+  ): ModelRetryAdvice | undefined {
     if (!isProviderError(args.error)) return super.getRetryAdvice(args);
     return {
       suggested: args.error.retryable,
-      ...(args.error.retryAfterMs === null ? {} : { retryAfterMs: args.error.retryAfterMs }),
+      ...(args.error.retryAfterMs === null
+        ? {}
+        : { retryAfterMs: args.error.retryAfterMs }),
       // HTTP rejection occurs before dispatch; transport interruption may have done hosted work.
-      ...(args.error.status === null ? {} : { replaySafety: 'safe' as const }),
+      ...(args.error.status === null ? {} : { replaySafety: "safe" as const }),
       normalized: {
-        isAbort: args.error.code === 'ABORTED',
-        isNetworkError: args.error.code === 'TRANSIENT',
-        ...(args.error.status === null ? {} : { statusCode: args.error.status }),
+        isAbort: args.error.code === "ABORTED",
+        isNetworkError: args.error.code === "TRANSIENT",
+        ...(args.error.status === null
+          ? {}
+          : { statusCode: args.error.status }),
       },
     };
   }
-  protected override _fetchResponse(request: ModelRequest, stream: false): Promise<CodexResponse>;
+  protected override _fetchResponse(
+    request: ModelRequest,
+    stream: false,
+  ): Promise<CodexResponse>;
   protected override _fetchResponse(
     request: ModelRequest,
     stream: true,
@@ -213,8 +294,10 @@ class CodexResponsesModel extends OpenAIResponsesModel {
     const events = await this.events(this.requestData(request), request.signal);
     if (streaming) return events;
     for await (const event of events)
-      if (event.type === 'response.completed') return event.response;
-    throw providerErrorFromCode('TRANSIENT', { transientStage: 'stream_interrupted' });
+      if (event.type === "response.completed") return event.response;
+    throw providerErrorFromCode("TRANSIENT", {
+      transientStage: "stream_interrupted",
+    });
   }
 
   private async events(
@@ -226,7 +309,7 @@ class CodexResponsesModel extends OpenAIResponsesModel {
         ...(signal === undefined ? {} : { signal }),
       });
       return new Stream<ResponseStreamEvent>(async function* () {
-        const completed = new Map<number, CodexResponse['output'][number]>();
+        const completed = new Map<number, CodexResponse["output"][number]>();
         let timedOut = false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const renew = () => {
@@ -241,92 +324,125 @@ class CodexResponsesModel extends OpenAIResponsesModel {
           for await (const raw of source) {
             renew();
             const event =
-              raw.type === 'response.output_item.added' || raw.type === 'response.output_item.done'
+              raw.type === "response.output_item.added" ||
+              raw.type === "response.output_item.done"
                 ? { ...raw, item: decodeCodexToolCall(raw.item) }
                 : raw;
-            if (event.type === 'response.failed')
+            if (event.type === "response.failed")
               throw providerErrorFromCode(
-                String(event.response.error?.code) === 'context_length_exceeded'
-                  ? 'CONTEXT_LIMIT'
-                  : 'TRANSIENT',
-                { transientStage: 'upstream_error', usage: reportedUsage(event.response.usage) },
+                String(event.response.error?.code) === "context_length_exceeded"
+                  ? "CONTEXT_LIMIT"
+                  : "TRANSIENT",
+                {
+                  transientStage: "upstream_error",
+                  usage: reportedUsage(event.response.usage),
+                },
               );
-            if (event.type === 'response.incomplete')
-              throw providerErrorFromCode('TRANSIENT', {
-                transientStage: 'response_incomplete',
+            if (event.type === "response.incomplete")
+              throw providerErrorFromCode("TRANSIENT", {
+                transientStage: "response_incomplete",
                 usage: reportedUsage(event.response.usage),
               });
-            if (event.type === 'response.output_item.done')
+            if (event.type === "response.output_item.done")
               completed.set(event.output_index, event.item);
-            if (event.type === 'response.completed') {
+            if (event.type === "response.completed") {
               const output = event.response.output.length
                 ? event.response.output.map(decodeCodexToolCall)
-                : [...completed].sort(([a], [b]) => a - b).map(([, item]) => item);
+                : [...completed]
+                    .sort(([a], [b]) => a - b)
+                    .map(([, item]) => item);
               yield { ...event, response: { ...event.response, output } };
               return;
             }
             yield event;
           }
-          throw providerErrorFromCode(signal?.aborted ? 'ABORTED' : 'TRANSIENT', {
-            transientStage: timedOut ? 'stream_idle_timeout' : 'stream_interrupted',
-          });
+          throw providerErrorFromCode(
+            signal?.aborted ? "ABORTED" : "TRANSIENT",
+            {
+              transientStage: timedOut
+                ? "stream_idle_timeout"
+                : "stream_interrupted",
+            },
+          );
         } catch (error) {
           if (timedOut)
-            throw providerErrorFromCode('TRANSIENT', { transientStage: 'stream_idle_timeout' });
-          if (signal?.aborted) throw providerErrorFromCode('ABORTED');
-          normalizeError(error);
+            throw providerErrorFromCode("TRANSIENT", {
+              transientStage: "stream_idle_timeout",
+            });
+          if (signal?.aborted) throw providerErrorFromCode("ABORTED");
+          normalizeError(error, signal);
         } finally {
           clearTimeout(timer);
           source.controller.abort();
         }
       }, source.controller);
     } catch (error) {
-      return normalizeError(error);
+      return normalizeError(error, signal);
     }
   }
 
-  async compact(request: ModelRequest): Promise<Awaited<ReturnType<Provider['compact']>>> {
+  async compact(
+    request: ModelRequest,
+  ): Promise<Awaited<ReturnType<Provider["compact"]>>> {
     const body = this.requestData(request);
     const source = await this.events(
       {
         ...body,
-        tool_choice: 'auto',
-        input: [...(Array.isArray(body.input) ? body.input : []), { type: 'compaction_trigger' }],
+        tool_choice: "auto",
+        input: [
+          ...(Array.isArray(body.input) ? body.input : []),
+          { type: "compaction_trigger" },
+        ],
       } as ResponseCreateParamsStreaming,
       request.signal,
     );
     let compacted: z.infer<typeof compactionItemSchema> | undefined;
     for await (const event of source) {
-      if (event.type === 'response.output_item.done' && event.item.type === 'compaction') {
+      if (
+        event.type === "response.output_item.done" &&
+        event.item.type === "compaction"
+      ) {
         const parsed = compactionItemSchema.safeParse(event.item);
         if (parsed.success) compacted = parsed.data;
       }
-      if (event.type === 'response.completed') {
+      if (event.type === "response.completed") {
         const parsed = compactionItemSchema.safeParse(
-          event.response.output.find((item) => item.type === 'compaction'),
+          event.response.output.find((item) => item.type === "compaction"),
         );
         const item = parsed.success ? parsed.data : compacted;
         const usage = reportedUsage(event.response.usage);
         if (!item)
-          throw providerErrorFromCode('INVALID_RESPONSE', {
-            invalidResponseStage: 'compaction_schema',
+          throw providerErrorFromCode("INVALID_RESPONSE", {
+            invalidResponseStage: "compaction_schema",
             usage,
           });
         return { items: [item], usage };
       }
     }
-    throw providerErrorFromCode('INVALID_RESPONSE', { invalidResponseStage: 'compaction_schema' });
+    throw providerErrorFromCode("INVALID_RESPONSE", {
+      invalidResponseStage: "compaction_schema",
+    });
   }
 }
 
 export class CodexProvider implements Provider {
-  private catalog: { token: string; at: number; models: readonly ProviderModel[] } | null = null;
+  private catalog: {
+    token: string;
+    at: number;
+    models: readonly ProviderModel[];
+  } | null = null;
+  private pendingCatalog: {
+    token: string;
+    promise: Promise<readonly ProviderModel[]>;
+  } | null = null;
   constructor(
     private readonly credentials: {
-      getAccessToken(): Promise<string | undefined>;
+      getAccessToken(signal?: AbortSignal): Promise<string | undefined>;
+      invalidate?(staleToken?: string): void;
       readonly credentialSync?: ProviderCredentialSync;
     },
-    private readonly fetchPort: FetchPort = (input, init) => globalThis.fetch(input, init),
+    private readonly fetchPort: FetchPort = (input, init) =>
+      globalThis.fetch(input, init),
   ) {}
 
   get credentialSync(): ProviderCredentialSync | undefined {
@@ -337,55 +453,102 @@ export class CodexProvider implements Provider {
     return new OpenAI({
       apiKey: async () => {
         const token = accessToken ?? (await this.credentials.getAccessToken());
-        if (!token) throw providerErrorFromCode('AUTH');
+        if (!token) throw providerErrorFromCode("AUTH");
         return token;
       },
-      baseURL: CODEX_RESPONSES_URL.replace(/\/responses$/, ''),
-      defaultHeaders: sessionId ? { 'session-id': sessionId } : {},
+      baseURL: CODEX_RESPONSES_URL.replace(/\/responses$/, ""),
+      defaultHeaders: sessionId ? { "session-id": sessionId } : {},
       dangerouslyAllowBrowser: true,
       maxRetries: 0,
       timeout: 90_000,
-      fetch: (input, init) => {
+      fetch: async (input, init) => {
         const headers = new Headers(init?.headers);
         // Derive the account from this request's resolved token, including concurrent refreshes.
-        const authorization = headers.get('Authorization') ?? '';
-        headers.set(
-          'ChatGPT-Account-ID',
-          extractChatGptAccountId(
-            authorization.startsWith('Bearer ') ? authorization.slice(7) : '',
-          ),
-        );
-        return this.fetchPort(input, { ...init, headers });
+        const authorization = headers.get("Authorization") ?? "";
+        const token = authorization.startsWith("Bearer ")
+          ? authorization.slice(7)
+          : "";
+        headers.set("ChatGPT-Account-ID", extractChatGptAccountId(token));
+        const response = await this.fetchPort(input, { ...init, headers });
+        if (response.status === 401 && token) {
+          this.credentials.invalidate?.(token);
+          if (this.catalog?.token === token) this.catalog = null;
+        }
+        return response;
       },
     });
   }
 
-  async getModel(selection: ModelSelection, sessionId?: string): Promise<CodexResponsesModel> {
-    return new CodexResponsesModel(this.client(undefined, sessionId), selection);
+  async getModel(
+    selection: ModelSelection,
+    sessionId?: string,
+  ): Promise<CodexResponsesModel> {
+    return new CodexResponsesModel(
+      this.client(undefined, sessionId),
+      selection,
+    );
   }
 
   async listModels(signal: AbortSignal): Promise<readonly ProviderModel[]> {
     try {
       signal.throwIfAborted();
-      const token = await this.credentials.getAccessToken();
-      if (token && this.catalog?.token === token && Date.now() - this.catalog.at < 300_000)
+      const token = await this.credentials.getAccessToken(signal);
+      if (
+        token &&
+        this.catalog?.token === token &&
+        Date.now() - this.catalog.at < 300_000
+      )
         return this.catalog.models;
-      const data = await this.client(token).get<unknown>('/models', {
-        query: { client_version: CODEX_CATALOG_CLIENT_VERSION },
-        signal,
-      });
-      const models = catalogSchema.parse(data).models.map((model) => ({
-        id: model.slug,
-        name: model.display_name ?? model.slug,
-        ...(model.visibility === 'hide' ? { hidden: true } : {}),
-        defaultReasoningEffort: model.default_reasoning_level,
-        reasoningEfforts: model.supported_reasoning_levels.map((level) => level.effort),
-        contextWindow: model.context_window,
-      }));
-      if (token) this.catalog = { token, at: Date.now(), models };
-      return models;
+      const pendingCatalog =
+        token && this.pendingCatalog?.token === token
+          ? this.pendingCatalog
+          : null;
+      if (pendingCatalog !== null) {
+        return await new Promise<readonly ProviderModel[]>(
+          (resolve, reject) => {
+            const onAbort = () => reject(providerErrorFromCode("ABORTED"));
+            signal.addEventListener("abort", onAbort, { once: true });
+            pendingCatalog.promise.then(
+              (models) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(models);
+              },
+              (error: unknown) => {
+                signal.removeEventListener("abort", onAbort);
+                reject(error);
+              },
+            );
+          },
+        );
+      }
+      const load = (async () => {
+        const data = await this.client(token).get<unknown>("/models", {
+          query: { client_version: CODEX_CATALOG_CLIENT_VERSION },
+          signal,
+        });
+        const models = catalogSchema.parse(data).models.map((model) => ({
+          id: model.slug,
+          name: model.display_name ?? model.slug,
+          ...(model.visibility === "hide" ? { hidden: true } : {}),
+          defaultReasoningEffort: model.default_reasoning_level,
+          reasoningEfforts: model.supported_reasoning_levels.map(
+            (level) => level.effort,
+          ),
+          contextWindow: model.context_window,
+        }));
+        if (token) this.catalog = { token, at: Date.now(), models };
+        return models;
+      })();
+      if (token) {
+        const entry = { token, promise: load };
+        this.pendingCatalog = entry;
+        void load.finally(() => {
+          if (this.pendingCatalog === entry) this.pendingCatalog = null;
+        });
+      }
+      return await load;
     } catch (error) {
-      return normalizeError(error);
+      return normalizeError(error, signal);
     }
   }
 
@@ -393,11 +556,11 @@ export class CodexProvider implements Provider {
     selection: ModelSelection,
     request: ModelRequest,
     sessionId?: string,
-  ): Promise<Awaited<ReturnType<Provider['compact']>>> {
+  ): Promise<Awaited<ReturnType<Provider["compact"]>>> {
     try {
       return await (await this.getModel(selection, sessionId)).compact(request);
     } catch (error) {
-      return normalizeError(error);
+      return normalizeError(error, request.signal);
     }
   }
 }

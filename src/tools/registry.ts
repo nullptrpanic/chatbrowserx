@@ -104,10 +104,12 @@ export function bindToolRuntime(
       if (declaration.callsUsed !== undefined)
         return declaration.callsUsed(context);
       const results = context.toolResults ?? [];
+      const currentRunId = context.checkpoint?.runId;
       return results.filter(
         (result) =>
+          (currentRunId === undefined || result.runId === currentRunId) &&
           byName.get(result.toolName)?.declaration.policy.budgetGroup ===
-          declaration.policy.budgetGroup,
+            declaration.policy.budgetGroup,
       ).length;
     },
 
@@ -125,25 +127,27 @@ export function bindToolRuntime(
       const toolSystemPrompts: string[] = [];
       let preparedContext = context;
       for (const group of groups) {
-        const preparation = await group.runtime?.prepare?.(
-          preparedContext,
-          services,
-          signal,
-        );
-        if (preparation?.context !== undefined) {
-          preparedContext = { ...preparedContext, ...preparation.context };
-        }
-        for (const declaration of group.declarations) {
-          if ((await declaration.available?.(preparedContext)) === false)
-            continue;
-          const exposure =
-            declaration.model === undefined
-              ? { definition: declaration.definition }
-              : await declaration.model(preparedContext);
-          if (exposure === null) continue;
-          available.set(declaration.name, declaration);
-          definitions.push(exposure.definition);
-          if (exposure.force === true) forced.push(declaration.name);
+        if (forced.length === 0) {
+          const preparation = await group.runtime?.prepare?.(
+            preparedContext,
+            services,
+            signal,
+          );
+          if (preparation?.context !== undefined) {
+            preparedContext = { ...preparedContext, ...preparation.context };
+          }
+          for (const declaration of group.declarations) {
+            if ((await declaration.available?.(preparedContext)) === false)
+              continue;
+            const exposure =
+              declaration.model === undefined
+                ? { definition: declaration.definition }
+                : await declaration.model(preparedContext);
+            if (exposure === null) continue;
+            available.set(declaration.name, declaration);
+            definitions.push(exposure.definition);
+            if (exposure.force === true) forced.push(declaration.name);
+          }
         }
         if (group.runtime?.system_prompt !== undefined) {
           const prompt = (
@@ -151,7 +155,6 @@ export function bindToolRuntime(
           )?.trim();
           if (prompt) toolSystemPrompts.push(prompt);
         }
-        if (forced.length > 0) break;
       }
       if (forced.length > 1)
         throw new Error("Multiple tools requested a forced model choice.");
