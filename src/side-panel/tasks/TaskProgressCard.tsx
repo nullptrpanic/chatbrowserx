@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, CircleStop, Pause, Play, RotateCcw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type {
   PanelToolResult,
@@ -17,6 +17,15 @@ import { toolResultEventLabel } from './browser-tool-label';
 
 const runningStatuses = new Set<PanelTask['status']>(['queued', 'planning']);
 const resumableStatuses = new Set<PanelTask['status']>(['paused', 'waiting_for_auth']);
+const taskUpdatedTimeFormat = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+});
+const toolEventTimeFormat = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
 
 export interface TaskProgressCardProps {
   readonly task: PanelTask;
@@ -33,7 +42,7 @@ export interface TaskProgressCardProps {
 }
 
 /** Renders durable progress with completed tools, user supplements, and recovery controls. */
-export function TaskProgressCard({
+export const TaskProgressCard = memo(function TaskProgressCard({
   task,
   attachments,
   t,
@@ -142,12 +151,7 @@ export function TaskProgressCard({
       {compactionNotice}
       <div className="task-card-header">
         <TaskStatusLabel status={task.status} t={t} />
-        <span className="task-updated">
-          {new Intl.DateTimeFormat(undefined, {
-            hour: '2-digit',
-            minute: '2-digit',
-          }).format(task.updatedAt)}
-        </span>
+        <span className="task-updated">{taskUpdatedTimeFormat.format(task.updatedAt)}</span>
       </div>
       <p className="task-current-step">
         {task.detailLevel === 'full'
@@ -190,7 +194,7 @@ export function TaskProgressCard({
       />
     </section>
   );
-}
+});
 
 function activityLabel(summary: string | undefined): string {
   return (
@@ -308,13 +312,7 @@ function CompletedToolEvent({
       {at === undefined ? (
         <span />
       ) : (
-        <time dateTime={new Date(at).toISOString()}>
-          {new Intl.DateTimeFormat(undefined, {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          }).format(at)}
-        </time>
+        <time dateTime={new Date(at).toISOString()}>{toolEventTimeFormat.format(at)}</time>
       )}
       <div className="task-event-tool-results">
         {commentary.map(({ sequence, text }) => (

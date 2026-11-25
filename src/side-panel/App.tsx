@@ -1,9 +1,9 @@
 import { AlertCircle, KeyRound, RotateCcw } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChromeRuntimePort, type RuntimePort } from '../platform/chrome/runtime-port';
 import { createTranslator, resolveLanguage } from '../shared/i18n/i18n';
-import type { PanelMessage } from '../shared/protocol/panel-types';
-import { ChatComposer } from './chat/ChatComposer';
+import type { PanelMessage, PanelMessageSourcePage } from '../shared/protocol/panel-types';
+import { ChatComposer, type ChatComposerHandle } from './chat/ChatComposer';
 import { ConversationView } from './chat/ConversationView';
 import {
   createSidePanelAttachmentClient,
@@ -47,8 +47,7 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
   );
   const state = usePanelStore(client);
   const [view, setView] = useState<PanelView>('conversation');
-  const [textDraft, setTextDraft] = useState({ text: '' });
-  const setDraftText = (text: string) => setTextDraft({ text });
+  const composerRef = useRef<ChatComposerHandle | null>(null);
   const [replyTarget, setReplyTarget] = useState<PanelMessage | null>(null);
   const snapshot = state.snapshot;
   const language = resolveLanguage(snapshot?.settings.language ?? 'system', navigator.language);
@@ -67,6 +66,31 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
     ) ??
       false);
   const loadSettings = useCallback(() => client.getSettings(), [client]);
+  const handleSuggestion = useCallback((value: string) => {
+    composerRef.current?.setText(value);
+  }, []);
+  const handleOpenImagePreview = useCallback(
+    (attachmentId: string) => client.openImagePreview(attachmentId),
+    [client],
+  );
+  const handleOpenSourcePage = useCallback(
+    (source: PanelMessageSourcePage) => client.openSourcePage(source),
+    [client],
+  );
+  const handleLoadTaskDetails = useCallback(
+    (taskId: string) => client.loadTaskDetails(taskId),
+    [client],
+  );
+  const handlePauseTask = useCallback(() => void client.pauseTask(), [client]);
+  const handleResumeTask = useCallback(() => void client.resumeTask(), [client]);
+  const handleRetryTask = useCallback(() => void client.retryTask(), [client]);
+  const handleCancelTask = useCallback(() => void client.cancelTask(), [client]);
+  const handleClearTaskContext = useCallback(
+    (taskId: string) => client.clearTaskContext(taskId),
+    [client],
+  );
+  const handleCancelReply = useCallback(() => setReplyTarget(null), []);
+  const handleOpenSettings = useCallback(() => setView('settings'), []);
   const sandboxConfigured = (snapshot?.settings.sandboxServer?.trim().length ?? 0) > 0;
   const authenticationConfigured =
     snapshot?.settings.credentialSource === 'sandbox'
@@ -78,7 +102,6 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
   }, [taskLocked]);
 
   useLayoutEffect(() => {
-    setTextDraft({ text: '' });
     setReplyTarget(null);
   }, [state.conversationRevision]);
 
@@ -147,37 +170,35 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
               task={snapshot.task}
               attachments={attachments}
               t={t}
-              onSuggestion={setDraftText}
-              onOpenImagePreview={(attachmentId) => client.openImagePreview(attachmentId)}
-              onOpenSourcePage={(source) => client.openSourcePage(source)}
-              onLoadTaskDetails={(taskId) => client.loadTaskDetails(taskId)}
-              onPause={() => void client.pauseTask()}
-              onResume={() => void client.resumeTask()}
-              onRetry={() => void client.retryTask()}
-              onCancel={() => void client.cancelTask()}
-              onClearTaskContext={(taskId) => client.clearTaskContext(taskId)}
+              onSuggestion={handleSuggestion}
+              onOpenImagePreview={handleOpenImagePreview}
+              onOpenSourcePage={handleOpenSourcePage}
+              onLoadTaskDetails={handleLoadTaskDetails}
+              onPause={handlePauseTask}
+              onResume={handleResumeTask}
+              onRetry={handleRetryTask}
+              onCancel={handleCancelTask}
+              onClearTaskContext={handleClearTaskContext}
               onReply={taskLocked ? undefined : setReplyTarget}
             />
           </div>
           <ChatComposer
             key={state.conversationRevision}
+            composerRef={composerRef}
             client={client}
             attachments={attachments}
-            text={textDraft.text}
             running={running}
             taskLocked={taskLocked}
             hasToken={authenticationConfigured}
             regionTranslationActive={state.regionTranslationActive}
             t={t}
-            onTextChange={setDraftText}
             onDraftSent={() => {
               if (client.getSnapshot().conversationRevision !== state.conversationRevision) return;
-              setTextDraft((current) => (current === textDraft ? { text: '' } : current));
               setReplyTarget((current) => (current?.id === replyTarget?.id ? null : current));
             }}
             replyTarget={replyTarget}
-            onCancelReply={() => setReplyTarget(null)}
-            onOpenSettings={() => setView('settings')}
+            onCancelReply={handleCancelReply}
+            onOpenSettings={handleOpenSettings}
           />
         </div>
       ) : null}

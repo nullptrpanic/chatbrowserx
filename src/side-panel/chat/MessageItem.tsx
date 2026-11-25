@@ -1,5 +1,5 @@
 import { Check, Copy, Eraser, ExternalLink, Globe2, Reply } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type {
   PanelMessage,
@@ -38,7 +38,7 @@ export interface MessageItemProps {
 }
 
 /** Renders one user, assistant, or system message with safe content and image references. */
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   segments,
   attachments,
@@ -338,6 +338,6 @@ export function MessageItem({
       </div>
     </article>
   );
-}
+});
 
 function noop(): void {}

@@ -1,5 +1,13 @@
 import { Camera, ChevronDown, ImagePlus, Languages, Send, Square, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type { ImagePolicyErrorCode } from '../../attachments/attachment-policy';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { MessageKey } from '../../shared/i18n/messages.zh-CN';
@@ -8,16 +16,21 @@ import type { PanelClient } from '../state/panel-client';
 import { ImageAttachmentStrip } from './ImageAttachmentStrip';
 import { useImageDraft, type AttachmentDraftClient } from './use-image-draft';
 
+export interface ChatComposerHandle {
+  setText(value: string): void;
+}
+
 export interface ChatComposerProps {
   readonly client: PanelClient;
   readonly attachments: AttachmentDraftClient;
-  readonly text: string;
+  readonly text?: string;
   readonly running: boolean;
   readonly taskLocked: boolean;
   readonly hasToken: boolean;
   readonly regionTranslationActive?: boolean;
   readonly t: Translator;
-  readonly onTextChange: (value: string) => void;
+  readonly onTextChange?: (value: string) => void;
+  readonly composerRef?: RefObject<ChatComposerHandle | null>;
   readonly replyTarget?: PanelMessage | null;
   readonly onCancelReply?: () => void;
   readonly onDraftSent?: () => void;
@@ -69,21 +82,41 @@ function attachmentErrorMessage(
 export function ChatComposer({
   client,
   attachments,
-  text,
+  text: controlledText,
   running,
   taskLocked,
   hasToken,
   regionTranslationActive = false,
   t,
   onTextChange,
+  composerRef,
   replyTarget = null,
   onCancelReply = noop,
-  onDraftSent = () => {
-    onTextChange('');
-    if (!running) onCancelReply();
-  },
+  onDraftSent,
   onOpenSettings,
 }: ChatComposerProps) {
+  const isControlled = controlledText !== undefined;
+  const [uncontrolledText, setUncontrolledText] = useState('');
+  const text = isControlled ? controlledText : uncontrolledText;
+  const draftRevisionRef = useRef(0);
+  const updateText = useCallback(
+    (value: string): void => {
+      draftRevisionRef.current += 1;
+      if (!isControlled) setUncontrolledText(value);
+      onTextChange?.(value);
+    },
+    [isControlled, onTextChange],
+  );
+  useImperativeHandle(
+    composerRef,
+    () => ({
+      setText(value: string) {
+        updateText(value);
+        textInput.current?.focus();
+      },
+    }),
+    [updateText],
+  );
   const draft = useImageDraft({ client: attachments });
   const fileInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLTextAreaElement>(null);
@@ -129,22 +162,33 @@ export function ChatComposer({
       onOpenSettings();
       return;
     }
+    const sentRevision = draftRevisionRef.current;
+    const sentText = text;
+    const sentAttachmentIds = draft.attachmentIds;
     setBusy(true);
     setError(null);
     try {
       if (running) {
-        await client.supplement(text, draft.attachmentIds);
+        await client.supplement(sentText, sentAttachmentIds);
       } else {
         await client.submit(
-          text,
-          draft.attachmentIds,
+          sentText,
+          sentAttachmentIds,
           replyTarget === null
             ? undefined
             : { messageId: replyTarget.id, taskId: replyTarget.taskId },
         );
       }
-      onDraftSent();
-      draft.consume(...draft.attachmentIds);
+      if (!isControlled && draftRevisionRef.current === sentRevision) {
+        setUncontrolledText('');
+      }
+      if (onDraftSent !== undefined) {
+        onDraftSent();
+      } else {
+        onTextChange?.('');
+        if (!running) onCancelReply();
+      }
+      draft.consume(...sentAttachmentIds);
     } catch (cause) {
       setError(
         !running && cause instanceof Error && cause.message === 'TASK_ALREADY_RUNNING'
@@ -214,7 +258,7 @@ export function ChatComposer({
           placeholder={t('composerPlaceholder')}
           aria-label={t('composerPlaceholder')}
           disabled={inputLocked}
-          onChange={(event) => onTextChange(event.target.value)}
+          onChange={(event) => updateText(event.target.value)}
           onPaste={draft.handlePaste}
           onInput={(event) => resizeComposerInput(event.currentTarget)}
           onKeyDown={(event) => {

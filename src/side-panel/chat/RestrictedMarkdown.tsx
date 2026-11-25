@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react';
+import { createElement, memo, type ReactNode } from 'react';
 import { highlightCode } from './highlight-code';
 
 const inlinePattern =
@@ -386,7 +386,11 @@ function parseFence(block: string): { readonly content: string; readonly languag
 }
 
 /** Renders a deliberately restricted Markdown subset with no raw HTML interpretation. */
-export function RestrictedMarkdown({ text }: { readonly text: string }) {
+export const RestrictedMarkdown = memo(function RestrictedMarkdown({
+  text,
+}: {
+  readonly text: string;
+}) {
   const blocks = text.split(/(```[\s\S]*?```)/g).filter((block) => block.length > 0);
   return (
     <div className="message-markdown">
@@ -408,4 +412,4 @@ export function RestrictedMarkdown({ text }: { readonly text: string }) {
       })}
     </div>
   );
-}
+});

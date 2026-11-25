@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Terminal } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { PanelToolResult } from '../../shared/protocol/panel-types';
 import { toolDisplayName } from './browser-tool-label';
@@ -92,10 +92,16 @@ function terminalOutputClipboardText(output: TerminalOutput): string {
 }
 
 /** Renders persisted command execution as a compact, independently collapsible terminal. */
-export function TerminalToolResult({ result, t }: TerminalToolResultProps) {
+export const TerminalToolResult = memo(function TerminalToolResult({
+  result,
+  t,
+}: TerminalToolResultProps) {
   const [expanded, setExpanded] = useState(false);
-  const invocation = readTerminalInvocation(result.argumentsJson);
-  const output = readTerminalOutput(result);
+  const invocation = useMemo(
+    () => (expanded ? readTerminalInvocation(result.argumentsJson) : null),
+    [expanded, result.argumentsJson],
+  );
+  const output = useMemo(() => (expanded ? readTerminalOutput(result) : null), [expanded, result]);
   const displayName = toolDisplayName(result.toolName, t);
   return (
     <section className="terminal-result" aria-label={`${displayName}: ${t('toolCompleted')}`}>
@@ -126,7 +132,7 @@ export function TerminalToolResult({ result, t }: TerminalToolResultProps) {
           {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
         </button>
       </div>
-      {expanded ? (
+      {expanded && invocation !== null && output !== null ? (
         <div className="terminal-content">
           <section className="terminal-payload">
             <header className="terminal-payload-header">
@@ -188,4 +194,4 @@ export function TerminalToolResult({ result, t }: TerminalToolResultProps) {
       ) : null}
     </section>
   );
-}
+});
