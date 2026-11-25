@@ -1,4 +1,5 @@
 import type { ParsedBrowserToolCall } from '../tools/browser/contract';
+import { isAbortFailure } from '../shared/net/http-failure';
 import type {
   BrowserExecutionContext,
   BrowserExecutionPort,
@@ -8,6 +9,7 @@ import type {
   BrowserToolFailureCode,
 } from './browser-execution-types';
 import { BrowserTabError, type BrowserTabPort, type BrowserTabState } from './tab-service';
+import type { ElementRefStore } from './observation/element-ref-store';
 import type {
   PageInspectionOptions,
   PageObservationResult,
@@ -106,10 +108,12 @@ export interface BrowserToolExecutorDependencies {
     ): Promise<PageObservationResult>;
     capture?(tabId: number, signal: AbortSignal): Promise<PageObservationResult>;
     invalidateInteractiveSnapshots?(): void;
+    invalidateTab?(tabId: number): void;
   };
   readonly actions?: BrowserActionPort;
   readonly network?: NetworkCapturePort;
   readonly sessions?: BrowserSessionLifecyclePort;
+  readonly refs?: Pick<ElementRefStore, 'invalidate'>;
 }
 
 function failure(
@@ -841,11 +845,26 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
   }
 
   async release(sessionOwnerId: string): Promise<void> {
-    this.#clearObservationCaches();
-    this.#reloadRecoveryByTab.clear();
+    const ownedTabs = this.#retainedTabsByRunner.get(sessionOwnerId);
+    this.#retainedTabsByRunner.delete(sessionOwnerId);
+    if (ownedTabs) {
+      for (const ownedTabId of ownedTabs) {
+        let retainedByOther = false;
+        for (const tabs of this.#retainedTabsByRunner.values()) {
+          if (tabs.has(ownedTabId)) {
+            retainedByOther = true;
+            break;
+          }
+        }
+        if (!retainedByOther) {
+          this.#clearObservationCaches(ownedTabId);
+          this.#reloadRecoveryByTab.delete(ownedTabId);
+          this.#dependencies.observer?.invalidateTab?.(ownedTabId);
+        }
+      }
+    }
     const sessions = this.#dependencies.sessions;
     if (!sessions) return;
-    this.#retainedTabsByRunner.delete(sessionOwnerId);
     await sessions.releaseOwner(sessionOwnerId);
   }
 
@@ -896,6 +915,9 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           await this.#dependencies.tabs.close(targetTabId);
           this.#clearObservationCaches(targetTabId);
           this.#reloadRecoveryByTab.delete(targetTabId);
+          this.#dependencies.refs?.invalidate(targetTabId);
+          this.#dependencies.observer?.invalidateTab?.(targetTabId);
+          this.#dependencies.sessions?.forgetTab?.(targetTabId);
           output = {
             ok: true,
             tabId: targetTabId,
@@ -908,8 +930,10 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         case 'navigate': {
           const input = call.arguments as { readonly url: string };
           const targetTabId = requiredTaskTabId(taskTarget);
-          const tab = await this.#dependencies.tabs.navigate(targetTabId, input.url);
+          const tab = await this.#dependencies.tabs.navigate(targetTabId, input.url, signal);
           this.#clearObservationCaches(targetTabId);
+          this.#dependencies.refs?.invalidate(targetTabId);
+          this.#dependencies.observer?.invalidateTab?.(targetTabId);
           output = success(tab, { title: tab.title, active: tab.active });
           break;
         }
@@ -925,8 +949,10 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             );
             break;
           }
-          const tab = await this.#dependencies.tabs.reload(targetTabId);
+          const tab = await this.#dependencies.tabs.reload(targetTabId, signal);
           this.#clearObservationCaches(targetTabId);
+          this.#dependencies.refs?.invalidate(targetTabId);
+          this.#dependencies.observer?.invalidateTab?.(targetTabId);
           if (recovery) {
             this.#reloadRecoveryByTab.set(targetTabId, {
               ...recovery,
@@ -1341,7 +1367,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             }[];
           };
           const targetTabId = requiredTaskTabId(taskTarget);
-          const results = await this.#dependencies.network.get(targetTabId, input.requests);
+          const results = await this.#dependencies.network.get(targetTabId, input.requests, signal);
           if (results.some((entry) => !entry.ok)) {
             output = failure(
               'NETWORK_REQUEST_NOT_FOUND',
@@ -1692,6 +1718,16 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         continuationLimited = 'observation_unavailable';
         break;
       }
+      const nextSegmentBytes =
+        JSON.stringify(observations).length + JSON.stringify(observed).length + 1;
+      if (
+        observations.length > 0 &&
+        nextSegmentBytes >
+          MAX_SCROLL_OBSERVATION_CHARACTERS - RESERVED_SCROLL_OBSERVATION_CHARACTERS
+      ) {
+        continuationLimited = 'evidence_budget';
+        break;
+      }
       observations.push(observed);
     }
 
@@ -1740,8 +1776,8 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         // Let the scroll action surface stale or unavailable targets through its established path.
       }
     }
-    const effectiveDeltaX = adaptiveScrollTraversalDelta(input.deltaX, scrollTargetSize?.width);
-    const effectiveDeltaY = adaptiveScrollTraversalDelta(input.deltaY, scrollTargetSize?.height);
+    let effectiveDeltaX = adaptiveScrollTraversalDelta(input.deltaX, scrollTargetSize?.width);
+    let effectiveDeltaY = adaptiveScrollTraversalDelta(input.deltaY, scrollTargetSize?.height);
     const marker = normalizedVisibleText(input.stopText);
     const observations: Readonly<Record<string, unknown>>[] = [];
     let nextDeltaX = effectiveDeltaX;
@@ -1764,6 +1800,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     let latestPosition: unknown;
     let growthSegments = 0;
     const contentKeys = new Set<string>();
+    let previousContentKey: string | null = null;
 
     while (segments < input.maxSegments) {
       throwIfAborted(signal);
@@ -1779,9 +1816,22 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         const bound = bindScrollDelta(call, tabId_, nextDeltaX, nextDeltaY, currentTarget);
         action = await this.#executeAction(bound, signal);
       } catch (error) {
-        if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+        if (signal.aborted || isAbortFailure(error)) throw error;
         const normalized = failureFor(error);
-        if (segments === 0) return normalized;
+        if (segments === 0) {
+          const fresh = await this.#observeFailureState(normalized, tabId_, signal, runnerId);
+          return fresh === null
+            ? normalized
+            : {
+                ...normalized,
+                message: failureMessageWithFreshObservation(normalized.code),
+                needsInspect: false,
+                tabId: tabId_,
+                url: null,
+                data: { verification: fresh },
+                observation: null,
+              };
+        }
         stopReason = 'action_failure';
         continuationFailure = normalized;
         break;
@@ -1828,6 +1878,18 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       if (advancedToParent) {
         currentTarget = containingTarget;
         boundaryVerified = false;
+        if (actions.measureScrollTarget) {
+          try {
+            const parentSize = await actions.measureScrollTarget(tabId_, currentTarget, signal);
+            if (parentSize) {
+              scrollTargetSize = parentSize;
+              effectiveDeltaX = adaptiveScrollTraversalDelta(input.deltaX, parentSize.width);
+              effectiveDeltaY = adaptiveScrollTraversalDelta(input.deltaY, parentSize.height);
+            }
+          } catch (error) {
+            if (signal.aborted || isAbortFailure(error)) throw error;
+          }
+        }
       } else if (boundaryVerified) {
         boundaryScope =
           followsPageHierarchy && currentTarget === hierarchy.root ? 'page' : 'target';
@@ -1854,8 +1916,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         try {
           await actions.settle(tabId_, signal, POST_ACTION_SETTLE_TIMEOUT_MS);
         } catch (error) {
-          if (signal.aborted || (error instanceof Error && error.name === 'AbortError'))
-            throw error;
+          if (signal.aborted || isAbortFailure(error)) throw error;
           pageSettled = false;
         }
       }
@@ -1870,6 +1931,17 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       if (observed === null) {
         verificationUnavailable = true;
         stopReason = 'observation_unavailable';
+        break;
+      }
+      const maxTraversalObservationBudget =
+        MAX_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS -
+        RESERVED_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS;
+      if (
+        observations.length > 0 &&
+        JSON.stringify(observations).length + JSON.stringify(observed).length + 1 >
+          maxTraversalObservationBudget
+      ) {
+        stopReason = 'evidence_budget';
         break;
       }
       observations.push(observed);
@@ -1892,14 +1964,22 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         stopReason = 'boundary_verified';
         break;
       }
-      if (advancedToParent) contentKeys.clear();
+      if (advancedToParent) {
+        contentKeys.clear();
+        previousContentKey = null;
+      }
       const contentKey = semanticObservationContentKey(observed);
       if (contentKey !== null) {
-        if (contentKeys.has(contentKey) && contentKeys.size >= 2) {
+        if (
+          contentKey !== previousContentKey &&
+          contentKeys.has(contentKey) &&
+          contentKeys.size >= 2
+        ) {
           stopReason = 'cycle_detected';
           break;
         }
         contentKeys.add(contentKey);
+        previousContentKey = contentKey;
       }
       const segmentProgressed =
         advancedToParent ||
@@ -1914,11 +1994,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         stopReason = 'no_progress';
         break;
       }
-      if (
-        JSON.stringify(observations).length >
-        MAX_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS -
-          RESERVED_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS
-      ) {
+      if (JSON.stringify(observations).length > maxTraversalObservationBudget) {
         stopReason = 'evidence_budget';
         break;
       }
@@ -2031,11 +2107,13 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
   }
 
   async #retainRunner(tabId_: number, runnerId: string | undefined): Promise<void> {
-    const sessions = this.#dependencies.sessions;
-    if (!sessions || runnerId === undefined) return;
+    if (runnerId === undefined) return;
     const retainedTabs = this.#retainedTabsByRunner.get(runnerId) ?? new Set<number>();
     if (retainedTabs.has(tabId_)) return;
-    await sessions.retain(tabId_, runnerId);
+    const sessions = this.#dependencies.sessions;
+    if (sessions) {
+      await sessions.retain(tabId_, runnerId);
+    }
     retainedTabs.add(tabId_);
     this.#retainedTabsByRunner.set(runnerId, retainedTabs);
   }

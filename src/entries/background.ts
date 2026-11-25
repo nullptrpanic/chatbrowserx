@@ -1,61 +1,60 @@
-import type { Agent } from "../agent/agent";
-import { createAgent } from "../agent/create-agent";
-import { AttachmentService } from "../attachments/attachment-service";
-import { cropCapturedImage } from "../attachments/crop-captured-image";
-import { BrowserToolExecutor } from "../browser/browser-tool-executor";
-import { BrowserActionExecutor } from "../browser/actions/browser-action-executor";
-import { ChromeDebuggerTransport } from "../browser/debugger/debugger-transport";
-import { TargetSessionRegistry } from "../browser/debugger/target-session-registry";
-import { ElementRefStore } from "../browser/observation/element-ref-store";
-import { PageObserver } from "../browser/observation/page-observer";
-import { NetworkCaptureRegistry } from "../browser/network/network-capture-registry";
-import { TabService } from "../browser/tab-service";
-import { IndexedDbAttachmentRepository } from "../persistence/attachment-repository";
-import { IndexedDbConversationRepository } from "../persistence/conversation-repository";
-import { ChromeCredentialStore } from "../persistence/credential-store";
-import { openChatBrowserDatabase } from "../persistence/open-database";
-import { ChromeSettingsStore } from "../persistence/settings-store";
-import { IndexedDbTaskRepository } from "../persistence/task-repository";
-import { ContentScriptInstaller } from "../platform/chrome/content-script-installer";
-import { ChromePageObservationPort } from "../platform/chrome/page-observation-port";
-import { ChromePointerPagePort } from "../platform/chrome/pointer-page-port";
-import { captureVisibleTab } from "../platform/chrome/capture-visible-tab";
-import {
-  createMessageRouter,
-  type MessageRouter,
-} from "../platform/chrome/message-router";
-import { ChromeScreenshotPagePort } from "../platform/chrome/screenshot-page-port";
-import { ChromeTranslationPagePort } from "../platform/chrome/translation-page-port";
+import type { Agent } from '../agent/agent';
+import { createAgent } from '../agent/create-agent';
+import { AttachmentService } from '../attachments/attachment-service';
+import { cropCapturedImage } from '../attachments/crop-captured-image';
+import { BrowserToolExecutor } from '../browser/browser-tool-executor';
+import { BrowserActionExecutor } from '../browser/actions/browser-action-executor';
+import { ChromeDebuggerTransport } from '../browser/debugger/debugger-transport';
+import { TargetSessionRegistry } from '../browser/debugger/target-session-registry';
+import { ElementRefStore } from '../browser/observation/element-ref-store';
+import { PageObserver } from '../browser/observation/page-observer';
+import { NetworkCaptureRegistry } from '../browser/network/network-capture-registry';
+import { TabService } from '../browser/tab-service';
+import { IndexedDbAttachmentRepository } from '../persistence/attachment-repository';
+import { IndexedDbConversationRepository } from '../persistence/conversation-repository';
+import { ChromeCredentialStore } from '../persistence/credential-store';
+import { openChatBrowserDatabase } from '../persistence/open-database';
+import { ChromeSettingsStore } from '../persistence/settings-store';
+import { IndexedDbTaskRepository } from '../persistence/task-repository';
+import { ContentScriptInstaller } from '../platform/chrome/content-script-installer';
+import { ChromePageObservationPort } from '../platform/chrome/page-observation-port';
+import { ChromePointerPagePort } from '../platform/chrome/pointer-page-port';
+import { captureVisibleTab } from '../platform/chrome/capture-visible-tab';
+import { createMessageRouter, type MessageRouter } from '../platform/chrome/message-router';
+import { ChromeScreenshotPagePort } from '../platform/chrome/screenshot-page-port';
+import { ChromeTranslationPagePort } from '../platform/chrome/translation-page-port';
 import {
   registerSelectionTranslationMenu,
   serveSelectionTranslation,
-} from "../platform/chrome/selection-translation-menu";
+} from '../platform/chrome/selection-translation-menu';
 import {
   registerBackground,
   type BackgroundChromeApi,
   type RecoveryTriggerPort,
-} from "../platform/chrome/register-background";
-import { SandboxClient } from "../sandbox/sandbox-client";
-import { SandboxToolExecutor } from "../sandbox/sandbox-tool-executor";
-import type { IdGenerator } from "../shared/ids";
-import { createTranslator, resolveLanguage } from "../shared/i18n/i18n";
-import type { Clock } from "../shared/time";
-import { PanelService } from "../tasks/panel-service";
-import { PanelChangeNotifier } from "../tasks/panel-change-notifier";
-import { ScreenshotController } from "../tasks/screenshot-controller";
-import { TaskHistoryReader } from "../tasks/task-history-reader";
-import { TranslationController } from "../translation/translation-controller";
-import type { SelectionTranslationOptions } from "../translation/selection-translation";
+} from '../platform/chrome/register-background';
+import { SandboxClient } from '../sandbox/sandbox-client';
+import { SandboxToolExecutor } from '../sandbox/sandbox-tool-executor';
+import type { IdGenerator } from '../shared/ids';
+import { createTranslator, resolveLanguage } from '../shared/i18n/i18n';
+import type { Clock } from '../shared/time';
+import { PanelService } from '../tasks/panel-service';
+import { PanelChangeNotifier } from '../tasks/panel-change-notifier';
+import { ScreenshotController } from '../tasks/screenshot-controller';
+import { TaskHistoryReader } from '../tasks/task-history-reader';
+import { TranslationController } from '../translation/translation-controller';
+import type { SelectionTranslationOptions } from '../translation/selection-translation';
 
 interface BackgroundServices {
   readonly router: MessageRouter;
-  readonly agent: Pick<Agent, "recover" | "handleBrowserStartup">;
+  readonly agent: Pick<Agent, 'recover' | 'handleBrowserStartup'>;
   readonly translation: TranslationController;
   openSelection(
     tabId: number,
     frameId: number,
     options: SelectionTranslationOptions,
   ): Promise<boolean>;
+  invalidateTab(tabId: number): Promise<void>;
+  removeTab(tabId: number): void;
 }
 
 const systemClock: Clock = {
@@ -68,7 +67,7 @@ const cryptoIds: IdGenerator = {
 
 /** Reports a detached task failure without exposing task, provider, page, or credential values. */
 function reportTaskExecutionFailure(): void {
-  console.error("ChatBrowserX task execution failed.");
+  console.error('ChatBrowserX task execution failed.');
 }
 
 /**
@@ -84,12 +83,8 @@ async function createBackgroundServices(
       await chrome.runtime.sendMessage(notification).catch(() => undefined);
     },
   });
-  const repository = new IndexedDbTaskRepository(database, () =>
-    panelChanges.changed(),
-  );
-  const conversations = new IndexedDbConversationRepository(database, () =>
-    panelChanges.changed(),
-  );
+  const repository = new IndexedDbTaskRepository(database, () => panelChanges.changed());
+  const conversations = new IndexedDbConversationRepository(database, () => panelChanges.changed());
   const attachments = new IndexedDbAttachmentRepository(database);
   const history = new TaskHistoryReader({
     tasks: repository,
@@ -141,6 +136,17 @@ async function createBackgroundServices(
       return { id: attachment.id };
     },
   });
+  const browserNetwork = new NetworkCaptureRegistry({
+    sessions: browserSessions,
+    transport: debuggerTransport,
+    ids: cryptoIds,
+    clock: systemClock,
+  });
+  debuggerTransport.onDetach((session) => {
+    if (session.sessionId === undefined) {
+      browserRefs.invalidate(session.tabId);
+    }
+  });
   const browserActions = new BrowserActionExecutor({
     sessions: browserSessions,
     transport: debuggerTransport,
@@ -155,12 +161,7 @@ async function createBackgroundServices(
     },
     page: browserPage,
     attachments,
-  });
-  const browserNetwork = new NetworkCaptureRegistry({
-    sessions: browserSessions,
-    transport: debuggerTransport,
-    ids: cryptoIds,
-    clock: systemClock,
+    network: browserNetwork,
   });
   const browser = new BrowserToolExecutor({
     tabs: new TabService(),
@@ -168,6 +169,7 @@ async function createBackgroundServices(
     actions: browserActions,
     network: browserNetwork,
     sessions: browserSessions,
+    refs: browserRefs,
   });
   const agent = await createAgent({
     tasks: repository,
@@ -204,7 +206,7 @@ async function createBackgroundServices(
     closeLens: (tabId) => translationPage.close(tabId),
     onStateChanged: (tabId) => {
       void chrome.runtime
-        .sendMessage({ version: 1, type: "translation.stateChanged", tabId })
+        .sendMessage({ version: 1, type: 'translation.stateChanged', tabId })
         .catch(() => undefined);
     },
     progress: async (tabId, value) => {
@@ -220,8 +222,7 @@ async function createBackgroundServices(
     agent,
     tabs: chrome.tabs,
     permissions: {
-      contains: (permissions) =>
-        chrome.permissions.contains({ origins: [...permissions.origins] }),
+      contains: (permissions) => chrome.permissions.contains({ origins: [...permissions.origins] }),
     },
     imagePreview: {
       open: (tabId, preview) => screenshotPage.openImagePreview(tabId, preview),
@@ -243,7 +244,7 @@ async function createBackgroundServices(
       /** Installs only the isolated page feature bundle after optional origin access exists. */
       async ensure(tabId) {
         const tab = await chrome.tabs.get(tabId);
-        return installer.ensureInstalled(tabId, tab.url ?? "");
+        return installer.ensureInstalled(tabId, tab.url ?? '');
       },
     },
   });
@@ -251,16 +252,24 @@ async function createBackgroundServices(
     router,
     agent,
     translation,
+    async invalidateTab(tabId: number): Promise<void> {
+      browserRefs.invalidate(tabId);
+      browserObserver.invalidateTab(tabId);
+      await translation.cancelTab(tabId);
+    },
+    removeTab(tabId: number): void {
+      browserSessions.forgetTab(tabId);
+    },
     async openSelection(tabId, frameId, options) {
       const { language } = await settings.get();
       const t = createTranslator(resolveLanguage(language, navigator.language));
       return translationPage.openSelection(tabId, frameId, {
         ...options,
-        title: t("translationSelection"),
-        loadingText: t("translationLoading"),
-        errorText: t("translationSelectionFailed"),
-        closeText: t("close"),
-        tooLongText: t("translationSelectionTooLong"),
+        title: t('translationSelection'),
+        loadingText: t('translationLoading'),
+        errorText: t('translationSelectionFailed'),
+        closeText: t('close'),
+        tooLongText: t('translationSelectionTooLong'),
       });
     },
   };
@@ -272,20 +281,17 @@ registerSelectionTranslationMenu({
   contextMenus: chrome.contextMenus,
   runtime: chrome.runtime,
   language: navigator.language,
-  open: async (tabId, frameId, options) =>
-    (await services).openSelection(tabId, frameId, options),
+  open: async (tabId, frameId, options) => (await services).openSelection(tabId, frameId, options),
 });
 chrome.runtime.onConnect.addListener((port) => {
   serveSelectionTranslation(port, async (text, signal) =>
     (await services).translation.readSelection(text, signal),
   );
 });
-const lazyRouter: MessageRouter = async (value, context) =>
-  (await services).router(value, context);
+const lazyRouter: MessageRouter = async (value, context) => (await services).router(value, context);
 const lazyRecovery: RecoveryTriggerPort = {
   requestRecoveryScan: async () => (await services).agent.recover(),
-  handleBrowserStartup: async () =>
-    (await services).agent.handleBrowserStartup(),
+  handleBrowserStartup: async () => (await services).agent.handleBrowserStartup(),
 };
 
 const registration = registerBackground({
@@ -293,8 +299,8 @@ const registration = registerBackground({
   router: lazyRouter,
   recovery: lazyRecovery,
   credentialStore,
-  onTabInvalidated: async (tabId) =>
-    (await services).translation.cancelTab(tabId),
+  onTabInvalidated: async (tabId) => (await services).invalidateTab(tabId),
+  onTabRemoved: async (tabId) => (await services).removeTab(tabId),
   onActiveTabChanged: async (activeTabId) =>
     (await services).translation.deactivateOtherTabs(activeTabId),
 });

@@ -1,5 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
 import type { IdGenerator } from '../../shared/ids';
+import { isAbortFailure } from '../../shared/net/http-failure';
 import type { Clock } from '../../shared/time';
 import { compactRef } from '../compact-ref';
 import type { DebuggerSession, DebuggerTransport } from '../debugger/debugger-transport';
@@ -7,6 +8,9 @@ import type {
   BrowserSessionSnapshot,
   TargetSessionRegistry,
 } from '../debugger/target-session-registry';
+
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
 
 const MAX_CAPTURED_REQUESTS = 500;
 const MAX_LIST_RESULTS = 100;
@@ -174,8 +178,13 @@ export interface NetworkCapturePort {
     mode: NetworkListMode,
     cursor: string,
   ): Promise<NetworkRequestPage>;
-  get(tabId: number, requests: readonly NetworkGetRequest[]): Promise<readonly NetworkGetResult[]>;
+  get(
+    tabId: number,
+    requests: readonly NetworkGetRequest[],
+    signal?: AbortSignal,
+  ): Promise<readonly NetworkGetResult[]>;
   stop(tabId: number): Promise<NetworkCaptureStopped>;
+  isActive?(tabId: number): boolean;
 }
 
 export interface NetworkCaptureDependencies {
@@ -220,6 +229,7 @@ interface CaptureState {
   readonly activeByCdpId: Map<string, CapturedRequest>;
   readonly inFlightByCdpId: Set<string>;
   readonly sessions: Map<string, DebuggerSession>;
+  readonly parentBySessionId: Map<string, string | null>;
   readonly listCursors: Map<string, NetworkListCursor>;
   readonly listedRequestIds: Set<string>;
   stoppedAt: number | null;
@@ -331,16 +341,27 @@ function mimeTypeFromHeaders(value: unknown): string | null {
   return null;
 }
 
-function redactJson(value: unknown, depth = 0): unknown {
-  if (depth > 20) return '[truncated]';
-  if (Array.isArray(value)) return value.slice(0, 1_000).map((item) => redactJson(item, depth + 1));
+function redactJson(value: unknown, state: { truncated: boolean }, depth = 0): unknown {
+  if (depth > 20) {
+    state.truncated = true;
+    return '[truncated]';
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 1_000) state.truncated = true;
+    return value.slice(0, 1_000).map((item) => redactJson(item, state, depth + 1));
+  }
   const record = plainRecord(value);
   if (!record) return value;
   const redacted: Record<string, unknown> = {};
   let count = 0;
   for (const [key, item] of Object.entries(record)) {
-    if (count >= 1_000) break;
-    redacted[key.slice(0, 200)] = sensitiveName(key) ? '[redacted]' : redactJson(item, depth + 1);
+    if (count >= 1_000) {
+      state.truncated = true;
+      break;
+    }
+    redacted[key.slice(0, 200)] = sensitiveName(key)
+      ? '[redacted]'
+      : redactJson(item, state, depth + 1);
     count += 1;
   }
   return redacted;
@@ -363,10 +384,12 @@ function isTextMimeType(mimeType: string | null): boolean {
 }
 
 function truncateUtf8(value: string, maximumBytes: number): { text: string; truncated: boolean } {
-  const bytes = new TextEncoder().encode(value);
+  const bytes = TEXT_ENCODER.encode(value);
   if (bytes.length <= maximumBytes) return { text: value, truncated: false };
+  let end = maximumBytes;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
   return {
-    text: new TextDecoder().decode(bytes.slice(0, maximumBytes)),
+    text: TEXT_DECODER.decode(bytes.subarray(0, end)),
     truncated: true,
   };
 }
@@ -376,12 +399,13 @@ function sanitizeBodyText(
   mimeType: string | null,
 ): { text: string; truncated: boolean } | { reason: 'invalid_json' | 'too_large' } {
   let sanitized = text;
+  const redaction = { truncated: false };
   if (isJsonMimeType(mimeType) || isFormMimeType(mimeType)) {
     if (text.length > MAX_JSON_SANITIZE_CHARACTERS) return { reason: 'too_large' };
   }
   if (isJsonMimeType(mimeType)) {
     try {
-      sanitized = JSON.stringify(redactJson(JSON.parse(text)));
+      sanitized = JSON.stringify(redactJson(JSON.parse(text), redaction));
     } catch {
       return { reason: 'invalid_json' };
     }
@@ -389,14 +413,21 @@ function sanitizeBodyText(
     const redacted = new URLSearchParams();
     let count = 0;
     for (const [rawName, value] of new URLSearchParams(text)) {
-      if (count >= 1_000) break;
+      if (count >= 1_000) {
+        redaction.truncated = true;
+        break;
+      }
       const name = rawName.slice(0, 200);
       redacted.append(name, sensitiveName(name) ? '[redacted]' : value);
       count += 1;
     }
     sanitized = redacted.toString();
   }
-  return truncateUtf8(sanitized, MAX_BODY_BYTES);
+  const bounded = truncateUtf8(sanitized, MAX_BODY_BYTES);
+  return {
+    text: bounded.text,
+    truncated: redaction.truncated || bounded.truncated,
+  };
 }
 
 function requestBodyPreview(
@@ -406,13 +437,13 @@ function requestBodyPreview(
   if (!isJsonMimeType(mimeType) && !isFormMimeType(mimeType)) return null;
   const postData = request.postData;
   if (typeof postData !== 'string') return null;
-  if (new TextEncoder().encode(postData).length > MAX_LIST_REQUEST_BODY_PREVIEW_BYTES) return null;
+  if (TEXT_ENCODER.encode(postData).length > MAX_LIST_REQUEST_BODY_PREVIEW_BYTES) return null;
   const sanitized = sanitizeBodyText(postData, mimeType);
   if ('reason' in sanitized || sanitized.truncated) return null;
   return {
     encoding: 'utf8',
     text: sanitized.text,
-    byteLength: new TextEncoder().encode(sanitized.text).length,
+    byteLength: TEXT_ENCODER.encode(sanitized.text).length,
   };
 }
 
@@ -529,6 +560,11 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
     });
   }
 
+  isActive(tabId: number): boolean {
+    const capture = this.#captures.get(tabId);
+    return capture !== undefined && capture.stoppedAt === null;
+  }
+
   async start(tabId: number, signal: AbortSignal): Promise<NetworkCaptureStarted> {
     throwIfAborted(signal);
     const existing = this.#captures.get(tabId);
@@ -547,14 +583,30 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
     const state = this.#createState(snapshot);
     this.#captures.set(tabId, state);
     try {
-      for (const session of state.sessions.values()) {
-        throwIfAborted(signal);
-        await this.#dependencies.transport.send(
-          session,
-          'Network.enable',
-          NETWORK_ENABLE_PARAMETERS,
-        );
-      }
+      throwIfAborted(signal);
+      await this.#dependencies.transport.send(
+        snapshot.root,
+        'Network.enable',
+        NETWORK_ENABLE_PARAMETERS,
+        signal,
+      );
+      const childEntries = [...state.sessions.entries()].filter(([key]) => key !== 'root');
+      await Promise.all(
+        childEntries.map(async ([key, session]) => {
+          throwIfAborted(signal);
+          try {
+            await this.#dependencies.transport.send(
+              session,
+              'Network.enable',
+              NETWORK_ENABLE_PARAMETERS,
+              signal,
+            );
+          } catch (error) {
+            if (signal.aborted || isAbortFailure(error)) throw error;
+            this.#removeSession(tabId, key);
+          }
+        }),
+      );
     } catch {
       if (existing !== undefined && existing.stoppedAt !== null) {
         this.#captures.set(tabId, existing);
@@ -631,45 +683,57 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
   async get(
     tabId: number,
     requests: readonly NetworkGetRequest[],
+    signal?: AbortSignal,
   ): Promise<readonly NetworkGetResult[]> {
+    if (signal) throwIfAborted(signal);
     const state = this.#requiredFrozenState(tabId);
     const seen = new Set<string>();
-    const results: NetworkGetResult[] = [];
+    const deduplicated: {
+      readonly input: NetworkGetRequest;
+      readonly record: CapturedRequest | undefined;
+    }[] = [];
     for (const input of requests.slice(0, MAX_GET_REQUESTS)) {
       const record = state.byOpaqueId.get(input.requestId);
       const key = record?.opaqueId ?? input.requestId;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (!record || !state.listedRequestIds.has(compactRef(record.opaqueId, 'n'))) {
-        results.push({
-          ok: false,
-          requestId: input.requestId,
-          code: 'NETWORK_REQUEST_NOT_FOUND',
-          message: 'The captured network request is no longer available.',
-        });
-        continue;
-      }
-      const requestBody = input.includeRequestBody
-        ? await this.#requestBody(state, record)
-        : this.#requestBodyMetadata(state, record);
-      const responseBody = input.includeResponseBody
-        ? await this.#responseBody(state, record)
-        : this.#responseBodyMetadata(state, record);
-      results.push({
-        ok: true,
-        requestId: input.requestId,
-        request: {
-          ...withoutRequestBodyPreview(summary(record)),
-          requestId: input.requestId,
-          requestHeaders: record.requestHeaders,
-          responseHeaders: record.responseHeaders,
-          protocol: record.protocol,
-          statusText: record.statusText,
-          requestBody,
-          responseBody,
-        },
-      });
+      deduplicated.push({ input, record });
     }
+    const results = await Promise.all(
+      deduplicated.map(async ({ input, record }): Promise<NetworkGetResult> => {
+        if (signal) throwIfAborted(signal);
+        if (!record || !state.listedRequestIds.has(compactRef(record.opaqueId, 'n'))) {
+          return {
+            ok: false,
+            requestId: input.requestId,
+            code: 'NETWORK_REQUEST_NOT_FOUND',
+            message: 'The captured network request is no longer available.',
+          };
+        }
+        const [requestBody, responseBody] = await Promise.all([
+          input.includeRequestBody
+            ? this.#requestBody(state, record, signal)
+            : Promise.resolve(this.#requestBodyMetadata(state, record)),
+          input.includeResponseBody
+            ? this.#responseBody(state, record, signal)
+            : Promise.resolve(this.#responseBodyMetadata(state, record)),
+        ]);
+        return {
+          ok: true,
+          requestId: input.requestId,
+          request: {
+            ...withoutRequestBodyPreview(summary(record)),
+            requestId: input.requestId,
+            requestHeaders: record.requestHeaders,
+            responseHeaders: record.responseHeaders,
+            protocol: record.protocol,
+            statusText: record.statusText,
+            requestBody,
+            responseBody,
+          },
+        };
+      }),
+    );
     return boundedGetResults(results);
   }
 
@@ -710,9 +774,12 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
 
   #createState(snapshot: BrowserSessionSnapshot): CaptureState {
     const sessions = new Map<string, DebuggerSession>();
+    const parentBySessionId = new Map<string, string | null>();
     sessions.set('root', snapshot.root);
     for (const child of snapshot.children.values()) {
-      sessions.set(sessionKey(child.session), child.session);
+      const key = sessionKey(child.session);
+      sessions.set(key, child.session);
+      parentBySessionId.set(key, child.parentSessionId);
     }
     return {
       tabId: snapshot.tabId,
@@ -723,6 +790,7 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
       activeByCdpId: new Map(),
       inFlightByCdpId: new Set(),
       sessions,
+      parentBySessionId,
       listCursors: new Map(),
       listedRequestIds: new Set(),
       stoppedAt: null,
@@ -803,22 +871,24 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
     params: Readonly<Record<string, unknown>>,
   ): void {
     const state = this.#captures.get(session.tabId);
-    if (!state || state.stoppedAt !== null) return;
+    if (!state) return;
+    if (method === 'Target.detachedFromTarget') {
+      const sessionId = boundedString(params.sessionId, 512);
+      if (sessionId) this.#removeSession(session.tabId, sessionId);
+      return;
+    }
+    if (state.stoppedAt !== null) return;
     if (method === 'Target.attachedToTarget') {
       const sessionId = boundedString(params.sessionId, 512);
       const targetInfo = plainRecord(params.targetInfo);
       if (sessionId && targetInfo?.type === 'iframe') {
         const child = { tabId: session.tabId, sessionId } as const;
         state.sessions.set(sessionId, child);
+        state.parentBySessionId.set(sessionId, session.sessionId ?? null);
         void this.#dependencies.transport
           .send(child, 'Network.enable', NETWORK_ENABLE_PARAMETERS)
-          .catch(() => state.sessions.delete(sessionId));
+          .catch(() => this.#removeSession(session.tabId, sessionId));
       }
-      return;
-    }
-    if (method === 'Target.detachedFromTarget') {
-      const sessionId = boundedString(params.sessionId, 512);
-      if (sessionId) this.#removeSession(session.tabId, sessionId);
       return;
     }
     if (method === 'Network.requestWillBeSent') {
@@ -999,7 +1069,11 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
     };
   }
 
-  async #requestBody(state: CaptureState, record: CapturedRequest): Promise<NetworkBody> {
+  async #requestBody(
+    state: CaptureState,
+    record: CapturedRequest,
+    signal?: AbortSignal,
+  ): Promise<NetworkBody> {
     if (!record.hasPostData) {
       return {
         included: true,
@@ -1023,12 +1097,18 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
       };
     }
     try {
-      const response =
-        await this.#dependencies.transport.send<Protocol.Network.GetRequestPostDataResponse>(
-          record.session,
-          'Network.getRequestPostData',
-          { requestId: record.cdpRequestId },
-        );
+      const response = await (signal === undefined
+        ? this.#dependencies.transport.send<Protocol.Network.GetRequestPostDataResponse>(
+            record.session,
+            'Network.getRequestPostData',
+            { requestId: record.cdpRequestId },
+          )
+        : this.#dependencies.transport.send<Protocol.Network.GetRequestPostDataResponse>(
+            record.session,
+            'Network.getRequestPostData',
+            { requestId: record.cdpRequestId },
+            signal,
+          ));
       if (response.base64Encoded) {
         return {
           included: true,
@@ -1055,7 +1135,8 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
         text: sanitized.text,
         truncated: sanitized.truncated,
       };
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortFailure(error)) throw error;
       return {
         included: true,
         available: false,
@@ -1066,7 +1147,11 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
     }
   }
 
-  async #responseBody(state: CaptureState, record: CapturedRequest): Promise<NetworkBody> {
+  async #responseBody(
+    state: CaptureState,
+    record: CapturedRequest,
+    signal?: AbortSignal,
+  ): Promise<NetworkBody> {
     if (
       !record.completed ||
       record.failed ||
@@ -1083,12 +1168,18 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
       };
     }
     try {
-      const response =
-        await this.#dependencies.transport.send<Protocol.Network.GetResponseBodyResponse>(
-          record.session,
-          'Network.getResponseBody',
-          { requestId: record.cdpRequestId },
-        );
+      const response = await (signal === undefined
+        ? this.#dependencies.transport.send<Protocol.Network.GetResponseBodyResponse>(
+            record.session,
+            'Network.getResponseBody',
+            { requestId: record.cdpRequestId },
+          )
+        : this.#dependencies.transport.send<Protocol.Network.GetResponseBodyResponse>(
+            record.session,
+            'Network.getResponseBody',
+            { requestId: record.cdpRequestId },
+            signal,
+          ));
       if (response.base64Encoded) {
         return {
           included: true,
@@ -1115,7 +1206,8 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
         text: sanitized.text,
         truncated: sanitized.truncated,
       };
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || isAbortFailure(error)) throw error;
       return {
         included: true,
         available: false,
@@ -1129,7 +1221,32 @@ export class NetworkCaptureRegistry implements NetworkCapturePort {
   #removeSession(tabId: number, sessionId: string): void {
     const state = this.#captures.get(tabId);
     if (!state) return;
-    state.sessions.delete(sessionId);
+    const removed = new Set<string>([sessionId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const [childSessionId, parentSessionId] of state.parentBySessionId) {
+        if (
+          parentSessionId !== null &&
+          removed.has(parentSessionId) &&
+          !removed.has(childSessionId)
+        ) {
+          removed.add(childSessionId);
+          grew = true;
+        }
+      }
+    }
+    for (const removedId of removed) {
+      state.sessions.delete(removedId);
+      state.parentBySessionId.delete(removedId);
+      const prefix = `${removedId}\u001f`;
+      for (const key of [...state.inFlightByCdpId]) {
+        if (key.startsWith(prefix)) state.inFlightByCdpId.delete(key);
+      }
+      for (const key of [...state.activeByCdpId.keys()]) {
+        if (key.startsWith(prefix)) state.activeByCdpId.delete(key);
+      }
+    }
   }
 
   #opaqueId(state: CaptureState): string | null {

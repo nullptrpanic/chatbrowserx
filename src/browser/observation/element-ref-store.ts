@@ -150,10 +150,24 @@ export class ElementRefStore {
   }
 
   reconcileSnapshot(tabId: number, targets: readonly ObservedElementTarget[]): readonly string[] {
+    return this.#reconcile(tabId, targets, false);
+  }
+
+  /** Merges scoped targets into the tab's ref table without dropping unrelated refs. */
+  mergeSnapshot(tabId: number, targets: readonly ObservedElementTarget[]): readonly string[] {
+    return this.#reconcile(tabId, targets, true);
+  }
+
+  #reconcile(
+    tabId: number,
+    targets: readonly ObservedElementTarget[],
+    preserveUnmatched: boolean,
+  ): readonly string[] {
     validateSnapshotTargets(targets);
+    const existingRefs = this.#refsByTab.get(tabId) ?? new Set<string>();
     const existingByTarget = new Map<string, string>();
     const existingBySemanticTarget = new Map<string, string[]>();
-    for (const ref of this.#refsByTab.get(tabId) ?? []) {
+    for (const ref of existingRefs) {
       const stored = this.#refs.get(ref);
       if (!stored) continue;
       existingByTarget.set(targetKey(stored), ref);
@@ -168,18 +182,36 @@ export class ElementRefStore {
       incomingSemanticCounts.set(semanticKey, (incomingSemanticCounts.get(semanticKey) ?? 0) + 1);
     }
 
-    const nextRefs = new Set<string>();
-    const refs = targets.map((target): string => {
-      const semanticKey = semanticTargetKey(target);
-      const semanticRefs = existingBySemanticTarget.get(semanticKey) ?? [];
+    const assigned: (string | undefined)[] = Array.from({
+      length: targets.length,
+    });
+    const claimedRefs = new Set<string>();
+
+    // Phase 1: exact targetKey matches claim their own refs first so semantic fallback cannot steal them.
+    targets.forEach((target, index) => {
       const exactRef = existingByTarget.get(targetKey(target));
-      const semanticRef =
-        incomingSemanticCounts.get(semanticKey) === 1 && semanticRefs.length === 1
-          ? semanticRefs[0]
-          : undefined;
-      const reusableRef = exactRef ?? semanticRef;
-      const ref =
-        reusableRef !== undefined && !nextRefs.has(reusableRef) ? reusableRef : this.#createRef();
+      if (exactRef !== undefined && !claimedRefs.has(exactRef)) {
+        assigned[index] = exactRef;
+        claimedRefs.add(exactRef);
+      }
+    });
+
+    // Phase 2: unique semantic fallback for remaining targets, otherwise allocate fresh refs.
+    const refs = targets.map((target, index): string => {
+      let ref = assigned[index];
+      if (ref === undefined) {
+        const semanticKey = semanticTargetKey(target);
+        const semanticRefs = existingBySemanticTarget.get(semanticKey) ?? [];
+        const semanticRef =
+          incomingSemanticCounts.get(semanticKey) === 1 && semanticRefs.length === 1
+            ? semanticRefs[0]
+            : undefined;
+        ref =
+          semanticRef !== undefined && !claimedRefs.has(semanticRef)
+            ? semanticRef
+            : this.#createRef();
+        claimedRefs.add(ref);
+      }
       this.#refs.set(ref, {
         ref,
         tabId,
@@ -198,14 +230,19 @@ export class ElementRefStore {
         state: [...target.state],
         actions: [...target.actions],
       });
-      nextRefs.add(ref);
       return ref;
     });
 
-    for (const ref of this.#refsByTab.get(tabId) ?? []) {
-      if (!nextRefs.has(ref)) this.#refs.delete(ref);
+    if (preserveUnmatched) {
+      const merged = new Set(existingRefs);
+      for (const ref of claimedRefs) merged.add(ref);
+      this.#refsByTab.set(tabId, merged);
+    } else {
+      for (const ref of existingRefs) {
+        if (!claimedRefs.has(ref)) this.#refs.delete(ref);
+      }
+      this.#refsByTab.set(tabId, claimedRefs);
     }
-    this.#refsByTab.set(tabId, nextRefs);
     return refs;
   }
 

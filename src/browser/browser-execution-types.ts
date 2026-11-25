@@ -22,6 +22,7 @@ export interface BrowserExecutionContext {
 export interface BrowserSessionLifecyclePort {
   retain(tabId: number, ownerId: string): Promise<void>;
   releaseOwner(ownerId: string): Promise<void>;
+  forgetTab?(tabId: number): void;
 }
 
 export interface BrowserExecutionPort {

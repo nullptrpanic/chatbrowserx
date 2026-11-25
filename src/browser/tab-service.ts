@@ -55,6 +55,10 @@ export interface ChromeTabsApi {
     addListener(listener: TabUpdatedListener): void;
     removeListener(listener: TabUpdatedListener): void;
   };
+  readonly onRemoved?: {
+    addListener(listener: (tabId: number) => void): void;
+    removeListener(listener: (tabId: number) => void): void;
+  };
 }
 
 export interface BrowserTabSummary {
@@ -79,8 +83,8 @@ export interface BrowserTabPort {
   open(url: string, activate: boolean): Promise<BrowserTabState>;
   activate(tabId: number): Promise<BrowserTabState>;
   close(tabId: number): Promise<void>;
-  navigate(tabId: number, url: string): Promise<BrowserTabState>;
-  reload(tabId: number): Promise<BrowserTabState>;
+  navigate(tabId: number, url: string, signal?: AbortSignal): Promise<BrowserTabState>;
+  reload(tabId: number, signal?: AbortSignal): Promise<BrowserTabState>;
 }
 
 export interface TabServiceOptions {
@@ -214,22 +218,32 @@ export class TabService implements BrowserTabPort {
     }
   }
 
-  async navigate(tabId: number, url: string): Promise<BrowserTabState> {
+  async navigate(tabId: number, url: string, signal?: AbortSignal): Promise<BrowserTabState> {
     const current = await this.#getControllable(tabId);
     this.#requireUrl(url);
-    await this.#waitForLoad(tabId, () => this.#api.update(tabId, { url }), {
-      from: current.url,
-      to: new URL(url).href,
-    });
+    await this.#waitForLoad(
+      tabId,
+      () => this.#api.update(tabId, { url }),
+      {
+        from: current.url,
+        to: new URL(url).href,
+      },
+      signal,
+    );
     return this.#getControllable(tabId, url);
   }
 
-  async reload(tabId: number): Promise<BrowserTabState> {
+  async reload(tabId: number, signal?: AbortSignal): Promise<BrowserTabState> {
     await this.#getControllable(tabId);
-    await this.#waitForLoad(tabId, async () => {
-      await this.#api.reload(tabId);
-      return undefined;
-    });
+    await this.#waitForLoad(
+      tabId,
+      async () => {
+        await this.#api.reload(tabId);
+        return undefined;
+      },
+      undefined,
+      signal,
+    );
     return this.#getControllable(tabId);
   }
 
@@ -264,24 +278,37 @@ export class TabService implements BrowserTabPort {
     tabId: number,
     action: () => Promise<BrowserTabLike | undefined>,
     navigation?: { from: string | null; to: string },
+    signal?: AbortSignal,
   ): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException('Browser navigation was aborted.', 'AbortError'));
+    }
     return new Promise((resolve, reject) => {
       let settled = false;
       let accepted = false;
       let started = false;
       let loaded = false;
-      const finish = (error?: BrowserTabError) => {
+      const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         this.#api.onUpdated.removeListener(listener);
+        this.#api.onRemoved?.removeListener(onRemoved);
+        signal?.removeEventListener('abort', onAbort);
         if (error) reject(error);
         else resolve();
+      };
+      const onAbort = () => {
+        finish(new DOMException('Browser navigation was aborted.', 'AbortError'));
+      };
+      const onRemoved = (removedTabId: number) => {
+        if (removedTabId !== tabId) return;
+        finish(new BrowserTabError('TAB_NOT_FOUND', 'The browser tab was closed during load.'));
       };
       const listener: TabUpdatedListener = (updatedTabId, changeInfo, tab) => {
         if (updatedTabId !== tabId) return;
         if (changeInfo.status === 'loading') {
-          started =
+          started ||=
             navigation === undefined ||
             tab.pendingUrl === navigation.to ||
             tab.url === navigation.to ||
@@ -303,6 +330,8 @@ export class TabService implements BrowserTabPort {
         this.#loadTimeoutMs,
       );
       this.#api.onUpdated.addListener(listener);
+      this.#api.onRemoved?.addListener(onRemoved);
+      signal?.addEventListener('abort', onAbort, { once: true });
       void action().then(
         (tab) => {
           accepted = true;

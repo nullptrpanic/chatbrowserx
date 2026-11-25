@@ -44,7 +44,7 @@ async function showElementPointer(
 
 function scrollElement(element: Element, deltaX: number, deltaY: number): void {
   if ('scrollBy' in element && typeof element.scrollBy === 'function') {
-    element.scrollBy({ left: deltaX, top: deltaY, behavior: 'auto' });
+    element.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
     return;
   }
   element.scrollLeft += deltaX;

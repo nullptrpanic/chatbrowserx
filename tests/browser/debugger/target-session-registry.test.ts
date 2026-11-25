@@ -60,7 +60,11 @@ describe('TargetSessionRegistry', () => {
     expect(debuggerTransport.attach).toHaveBeenCalledOnce();
     expect(debuggerTransport.attach).toHaveBeenCalledWith(7);
     expect(first).toEqual(second);
-    expect(first).toMatchObject({ tabId: 7, generation: 1, root: { tabId: 7 } });
+    expect(first).toMatchObject({
+      tabId: 7,
+      generation: 1,
+      root: { tabId: 7 },
+    });
     expect(debuggerTransport.send).toHaveBeenCalledWith(
       { tabId: 7 },
       'Target.setAutoAttach',
@@ -83,14 +87,22 @@ describe('TargetSessionRegistry', () => {
 
     debuggerTransport.emitEvent({ tabId: 7 }, 'Target.attachedToTarget', {
       sessionId: 'session_child',
-      targetInfo: { targetId: 'target_child', type: 'iframe', url: 'https://frame.test' },
+      targetInfo: {
+        targetId: 'target_child',
+        type: 'iframe',
+        url: 'https://frame.test',
+      },
     });
     debuggerTransport.emitEvent(
       { tabId: 7, sessionId: 'session_child' },
       'Target.attachedToTarget',
       {
         sessionId: 'session_nested',
-        targetInfo: { targetId: 'target_nested', type: 'iframe', url: 'https://nested.test' },
+        targetInfo: {
+          targetId: 'target_nested',
+          type: 'iframe',
+          url: 'https://nested.test',
+        },
       },
     );
 
@@ -133,7 +145,11 @@ describe('TargetSessionRegistry', () => {
         queueMicrotask(() => {
           debuggerTransport.emitEvent({ tabId: 7 }, 'Target.attachedToTarget', {
             sessionId: 'session_child',
-            targetInfo: { targetId: 'target_child', type: 'iframe', url: 'https://frame.test' },
+            targetInfo: {
+              targetId: 'target_child',
+              type: 'iframe',
+              url: 'https://frame.test',
+            },
           });
         });
       }
@@ -189,7 +205,11 @@ describe('TargetSessionRegistry', () => {
     const other = await registry.ensure(8, new AbortController().signal);
     debuggerTransport.emitEvent({ tabId: 7 }, 'Target.attachedToTarget', {
       sessionId: 'session_child',
-      targetInfo: { targetId: 'target_child', type: 'iframe', url: 'https://frame.test' },
+      targetInfo: {
+        targetId: 'target_child',
+        type: 'iframe',
+        url: 'https://frame.test',
+      },
     });
     await vi.waitFor(() => expect(registry.sessionForTarget(7, 'target_child')).toBeDefined());
     const beforeDetach = await registry.ensure(7, new AbortController().signal);
@@ -289,5 +309,72 @@ describe('TargetSessionRegistry', () => {
       name: 'AbortError',
     });
     expect(debuggerTransport.attach).not.toHaveBeenCalled();
+  });
+
+  it('waits for cold-attach configuration and warm OOPIF event tasks before returning from ensure', async () => {
+    const debuggerTransport = transport();
+    let finishDomainEnable!: () => void;
+    let firstSend = true;
+    vi.mocked(debuggerTransport.send).mockImplementation((session, method) => {
+      if (firstSend && method === 'Page.enable') {
+        firstSend = false;
+        return new Promise((resolve) => {
+          finishDomainEnable = () => resolve({});
+        });
+      }
+      if (session.sessionId === 'child_1' && method === 'Page.enable') {
+        return new Promise((resolve) => setTimeout(() => resolve({}), 10));
+      }
+      return Promise.resolve({});
+    });
+    const registry = new TargetSessionRegistry(debuggerTransport);
+
+    const firstEnsure = registry.ensure(7, new AbortController().signal);
+    await vi.waitFor(() => expect(finishDomainEnable).toBeDefined());
+    let secondResolved = false;
+    const secondEnsure = registry.ensure(7, new AbortController().signal).then((snap) => {
+      secondResolved = true;
+      return snap;
+    });
+    await Promise.resolve();
+    expect(secondResolved).toBe(false);
+
+    finishDomainEnable();
+    const [firstSnap, secondSnap] = await Promise.all([firstEnsure, secondEnsure]);
+    expect(firstSnap.generation).toBe(secondSnap.generation);
+
+    // Trigger an OOPIF attach while warm and verify ensure waits for child configuration.
+    debuggerTransport.emitEvent({ tabId: 7 }, 'Target.attachedToTarget', {
+      sessionId: 'child_1',
+      targetInfo: {
+        targetId: 'frame_1',
+        type: 'iframe',
+        url: 'https://child.test/',
+      },
+    });
+    const warmSnap = await registry.ensure(7, new AbortController().signal);
+    expect(warmSnap.children.has('frame_1')).toBe(true);
+  });
+
+  it('synchronously invalidates before detaching during release so concurrent ensure reattaches cleanly', async () => {
+    const debuggerTransport = transport();
+    let finishDetach!: () => void;
+    vi.mocked(debuggerTransport.detach).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDetach = () => resolve(undefined);
+        }),
+    );
+    const registry = new TargetSessionRegistry(debuggerTransport);
+    const initial = await registry.ensure(7, new AbortController().signal);
+    const releasing = registry.release(7);
+    await vi.waitFor(() => expect(finishDetach).toBeDefined());
+
+    const reattaching = registry.ensure(7, new AbortController().signal);
+    finishDetach();
+    await releasing;
+    const reattached = await reattaching;
+    expect(reattached.generation).toBeGreaterThan(initial.generation);
+    expect(debuggerTransport.attach).toHaveBeenCalledTimes(2);
   });
 });

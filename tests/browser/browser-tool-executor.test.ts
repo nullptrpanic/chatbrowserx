@@ -169,7 +169,11 @@ describe('BrowserToolExecutor', () => {
       since: 'snapshot_previous',
     });
     await executor.execute(
-      call('browser_inspect', { tabId: 7, mode: 'interactive_deep', ref: 'ref_scope' }),
+      call('browser_inspect', {
+        tabId: 7,
+        mode: 'interactive_deep',
+        ref: 'ref_scope',
+      }),
       new AbortController().signal,
       { currentTabId: 7 },
     );
@@ -761,8 +765,17 @@ describe('BrowserToolExecutor', () => {
         url: 'https://example.com/editor',
         data:
           mode === 'screenshot'
-            ? { mode, width: 800, height: 600, viewportWidth: 800, viewportHeight: 600 }
-            : { mode: 'interactive', elements: [{ r: 'button', n: 'Help', ref: 'ref_help' }] },
+            ? {
+                mode,
+                width: 800,
+                height: 600,
+                viewportWidth: 800,
+                viewportHeight: 600,
+              }
+            : {
+                mode: 'interactive',
+                elements: [{ r: 'button', n: 'Help', ref: 'ref_help' }],
+              },
         observation: null,
         attachmentIds: mode === 'screenshot' ? ['attachment_visual'] : [],
         debuggerSession: 'ephemeral' as const,
@@ -777,10 +790,15 @@ describe('BrowserToolExecutor', () => {
       visualReason: 'The unlabeled diagram requires visual inspection.',
     };
     const before = await executor.execute(call('browser_inspect', input), signal, context);
-    expect(JSON.parse(before.output)).toMatchObject({ code: 'INTERACTIVE_INSPECTION_REQUIRED' });
+    expect(JSON.parse(before.output)).toMatchObject({
+      code: 'INTERACTIVE_INSPECTION_REQUIRED',
+    });
     await executor.execute(call('browser_inspect', { mode: 'interactive_deep' }), signal, context);
     const result = await executor.execute(call('browser_inspect', input), signal, context);
-    expect(JSON.parse(result.output)).toMatchObject({ ok: true, data: { mode: 'screenshot' } });
+    expect(JSON.parse(result.output)).toMatchObject({
+      ok: true,
+      data: { mode: 'screenshot' },
+    });
     expect(result.attachmentIds).toEqual(['attachment_visual']);
   });
 
@@ -1158,7 +1176,9 @@ describe('BrowserToolExecutor', () => {
       ]);
       const actions = {
         execute: vi.fn(async (actionCall: ReturnType<typeof call>) => {
-          const { target } = actionCall.arguments as { readonly target: string };
+          const { target } = actionCall.arguments as {
+            readonly target: string;
+          };
           const before = positions.get(target) ?? 0;
           const after = Math.min(100, before + 100);
           positions.set(target, after);
@@ -1183,7 +1203,11 @@ describe('BrowserToolExecutor', () => {
           };
         }),
       };
-      const executor = new BrowserToolExecutor({ tabs: tabPort(), observer, actions });
+      const executor = new BrowserToolExecutor({
+        tabs: tabPort(),
+        observer,
+        actions,
+      });
       const signal = new AbortController().signal;
       const context = { currentTabId: 7 };
 
@@ -1206,7 +1230,9 @@ describe('BrowserToolExecutor', () => {
         ),
       ).toEqual(['ref_child', 'ref_child', 'ref_outer', 'ref_outer']);
       expect(actions.execute).toHaveBeenCalledWith(
-        expect.objectContaining({ arguments: expect.objectContaining({ target: 'ref_child' }) }),
+        expect.objectContaining({
+          arguments: expect.objectContaining({ target: 'ref_child' }),
+        }),
         signal,
         { containingTarget: 'ref_outer', revealTarget: false },
       );
@@ -3636,7 +3662,7 @@ describe('BrowserToolExecutor', () => {
 
     expect(network.start).toHaveBeenCalledWith(7, signal);
     expect(network.list).toHaveBeenCalledWith(7, '/api/', 25, 'endpoint_sample', '');
-    expect(network.get).toHaveBeenCalledWith(7, getRequests);
+    expect(network.get).toHaveBeenCalledWith(7, getRequests, signal);
     expect(network.stop).toHaveBeenCalledWith(7);
     expect(tabs.reload).not.toHaveBeenCalled();
     expect(JSON.parse(started.output)).toMatchObject({
@@ -4174,5 +4200,167 @@ describe('BrowserToolExecutor', () => {
       stage: 'readback',
     });
     expect(output.output).not.toContain('focused editable value');
+  });
+
+  it('scopes release(ownerId) cache invalidation to tabs without another retaining runner', async () => {
+    const invalidateTab = vi.fn();
+    const observer = {
+      inspect: vi.fn(async (tabId_: number) => ({
+        tabId: tabId_,
+        url: `https://example.com/${String(tabId_)}`,
+        data: {
+          mode: 'interactive',
+          snapshot: `snap_${String(tabId_)}`,
+          elements: [],
+        },
+        observation: null,
+        attachmentIds: [],
+        debuggerSession: 'ephemeral' as const,
+        visualFallbackAllowed: true,
+      })),
+      invalidateTab,
+    };
+    const sessions = {
+      retain: vi.fn(async () => undefined),
+      releaseOwner: vi.fn(async () => undefined),
+      forgetTab: vi.fn(),
+    };
+    const executor = new BrowserToolExecutor({
+      tabs: tabPort(),
+      observer,
+      sessions,
+    });
+    const signal = new AbortController().signal;
+
+    await executor.execute(call('browser_inspect', { tabId: 7, mode: 'interactive' }), signal, {
+      currentTabId: 7,
+      sessionOwnerId: 'runner_1',
+    });
+    await executor.execute(call('browser_inspect', { tabId: 8, mode: 'interactive' }), signal, {
+      currentTabId: 8,
+      sessionOwnerId: 'runner_2',
+    });
+
+    await executor.release('runner_1');
+    expect(invalidateTab).toHaveBeenCalledWith(7);
+    expect(invalidateTab).not.toHaveBeenCalledWith(8);
+
+    // Tab 8 keeps its interactive baseline and can still request a screenshot without re-inspecting.
+    const tab8Screenshot = await executor.execute(
+      call('browser_inspect', { tabId: 8, mode: 'screenshot' }),
+      signal,
+      { currentTabId: 8, sessionOwnerId: 'runner_2' },
+    );
+    expect(JSON.parse(tab8Screenshot.output)).toMatchObject({
+      ok: true,
+      tabId: 8,
+    });
+  });
+
+  it('does not falsely report cycle_detected across consecutive screens with the same content key', async () => {
+    const keys = ['section-a', 'section-b', 'section-b', 'section-c'];
+    let callIndex = 0;
+    const observer = {
+      inspect: vi.fn(async () => {
+        const key = keys[Math.min(callIndex, keys.length - 1)] ?? 'section-c';
+        const snapshot = `snap_${String(callIndex++)}`;
+        return {
+          tabId: 7,
+          url: 'https://example.com',
+          data: {
+            mode: 'interactive',
+            snapshot,
+            base: callIndex > 1 ? `snap_${String(callIndex - 2)}` : undefined,
+            elements: [{ ref: 'ref_1', role: 'statictext', name: key }],
+          },
+          observation: null,
+          attachmentIds: [],
+          debuggerSession: 'ephemeral' as const,
+        };
+      }),
+    };
+    const actions = {
+      execute: vi.fn(async () => ({
+        tabId: 7,
+        url: 'https://example.com',
+        data: {
+          action: 'scroll',
+          moved: true,
+          actualDeltaX: 0,
+          actualDeltaY: 400,
+          remainingDeltaX: 0,
+          remainingDeltaY: 0,
+          requestedDeltaApplied: true,
+          boundaryVerified: false,
+          segments: 1,
+        },
+        observation: { targetPresent: true },
+      })),
+    };
+    const executor = new BrowserToolExecutor({
+      tabs: tabPort(),
+      observer,
+      actions,
+    });
+    const signal = new AbortController().signal;
+    await executor.execute(call('browser_inspect', { tabId: 7, mode: 'interactive' }), signal, {
+      currentTabId: 7,
+    });
+
+    const scrolled = await executor.execute(
+      call('browser_scroll', {
+        tabId: 7,
+        target: 'viewport',
+        deltaX: 0,
+        deltaY: 400,
+        maxSegments: 3,
+        stopText: '',
+      }),
+      signal,
+      { currentTabId: 7 },
+    );
+
+    expect(JSON.parse(scrolled.output)).toMatchObject({
+      ok: true,
+      data: {
+        stopReason: 'segment_limit',
+        segments: 3,
+      },
+    });
+  });
+
+  it('invalidates refs, observer snapshots, and session generations on close_tab and navigate', async () => {
+    const refs = { invalidate: vi.fn() };
+    const observer = {
+      inspect: vi.fn(),
+      invalidateTab: vi.fn(),
+    };
+    const sessions = {
+      retain: vi.fn(async () => undefined),
+      releaseOwner: vi.fn(async () => undefined),
+      forgetTab: vi.fn(),
+    };
+    const tabs = tabPort();
+    const executor = new BrowserToolExecutor({
+      tabs,
+      observer,
+      sessions,
+      refs,
+    });
+    const signal = new AbortController().signal;
+
+    await executor.execute(
+      call('browser_navigate', { tabId: 7, url: 'https://example.com/next' }),
+      signal,
+      { currentTabId: 7 },
+    );
+    expect(tabs.navigate).toHaveBeenCalledWith(7, 'https://example.com/next', signal);
+    expect(refs.invalidate).toHaveBeenCalledWith(7);
+    expect(observer.invalidateTab).toHaveBeenCalledWith(7);
+
+    await executor.execute(call('browser_close_tab', { tabId: 7 }), signal);
+    expect(refs.invalidate).toHaveBeenCalledTimes(2);
+    expect(observer.invalidateTab).toHaveBeenCalledTimes(2);
+    expect(sessions.forgetTab).toHaveBeenCalledWith(7);
   });
 });

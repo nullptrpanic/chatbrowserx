@@ -166,6 +166,7 @@ function harness(
     readonly pointerRejects?: boolean;
     readonly page?: BrowserActionExecutorDependencies['page'];
     readonly attachments?: BrowserActionExecutorDependencies['attachments'];
+    readonly network?: BrowserActionExecutorDependencies['network'];
     readonly targets?: readonly ObservedElementTarget[];
     readonly onEvent?: DebuggerTransport['onEvent'];
     readonly responder?: (
@@ -344,6 +345,7 @@ function harness(
     platform: { getOs: vi.fn(async () => options.os ?? 'linux') },
     ...(options.page ? { page: options.page } : {}),
     ...(options.attachments ? { attachments: options.attachments } : {}),
+    ...(options.network ? { network: options.network } : {}),
   });
   return {
     executor,
@@ -1122,7 +1124,9 @@ describe('BrowserActionExecutor', () => {
           }
           if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') {
             queueMicrotask(() =>
-              eventListener?.(SNAPSHOT.root, 'Page.fileChooserOpened', { backendNodeId: 99 }),
+              eventListener?.(SNAPSHOT.root, 'Page.fileChooserOpened', {
+                backendNodeId: 99,
+              }),
             );
             return {};
           }
@@ -1189,7 +1193,9 @@ describe('BrowserActionExecutor', () => {
       if (cancelEnable || cancelPaste) {
         await expect(result).rejects.toMatchObject({ name: 'AbortError' });
       } else if (transportFails) {
-        await expect(result).rejects.toMatchObject({ code: 'ATTACHMENT_VERIFICATION_FAILED' });
+        await expect(result).rejects.toMatchObject({
+          code: 'ATTACHMENT_VERIFICATION_FAILED',
+        });
       } else {
         await expect(result).resolves.toMatchObject({
           data: {
@@ -1315,7 +1321,9 @@ describe('BrowserActionExecutor', () => {
       },
     });
     expect(sessions.ensure).toHaveBeenCalledOnce();
-    expect(send).toHaveBeenCalledWith({ tabId: 7 }, 'DOM.focus', { backendNodeId: 42 });
+    expect(send).toHaveBeenCalledWith({ tabId: 7 }, 'DOM.focus', {
+      backendNodeId: 42,
+    });
     expect(send).toHaveBeenCalledWith(
       { tabId: 7 },
       'Input.dispatchKeyEvent',
@@ -3652,7 +3660,9 @@ describe('BrowserActionExecutor', () => {
         if (child === null) throw new Error('Shadow fixture requires a host child.');
         const root = child.attachShadow({ mode: 'open' });
         root.innerHTML = '<span>Shadow label</span>';
-        Object.defineProperty(root, 'elementFromPoint', { value: () => root.firstElementChild });
+        Object.defineProperty(root, 'elementFromPoint', {
+          value: () => root.firstElementChild,
+        });
       }
       document.body.append(target);
       const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
@@ -3673,12 +3683,19 @@ describe('BrowserActionExecutor', () => {
             points: unknown,
           ) => unknown;
           const args = params.arguments as { value: unknown }[];
-          return { result: { type: 'number', value: fn.call(target, args[0]?.value) } };
+          return {
+            result: { type: 'number', value: fn.call(target, args[0]?.value) },
+          };
         },
       });
       try {
         await executor.execute(
-          call('browser_click', { tabId: 7, ref: 'ref_1', button: 'left', count: 1 }),
+          call('browser_click', {
+            tabId: 7,
+            ref: 'ref_1',
+            button: 'left',
+            count: 1,
+          }),
           new AbortController().signal,
         );
         expect(send).toHaveBeenCalledWith(
@@ -4347,7 +4364,9 @@ describe('BrowserActionExecutor', () => {
       }),
       controller.signal,
     );
-    const outcome = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    const outcome = expect(pending).rejects.toMatchObject({
+      name: 'AbortError',
+    });
     await ready;
     controller.abort();
     await outcome;
@@ -4385,7 +4404,13 @@ describe('BrowserActionExecutor', () => {
     ],
     [
       'browser_type',
-      { tabId: 7, ref: 'ref_1', text: 'new text', replace: true, submit: false },
+      {
+        tabId: 7,
+        ref: 'ref_1',
+        text: 'new text',
+        replace: true,
+        submit: false,
+      },
       'Input.dispatchKeyEvent',
       'rawKeyDown',
       ['rawKeyDown', 'keyUp'],
@@ -4412,7 +4437,9 @@ describe('BrowserActionExecutor', () => {
       });
       const controller = new AbortController();
       const pending = executor.execute(call(name, args), controller.signal);
-      const outcome = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      const outcome = expect(pending).rejects.toMatchObject({
+        name: 'AbortError',
+      });
       await ready;
       controller.abort();
       await outcome;
@@ -4650,7 +4677,10 @@ describe('BrowserActionExecutor', () => {
             stopText: '',
           }),
           new AbortController().signal,
-          { containingTarget: viewportParent ? 'viewport' : 'ref_2', revealTarget: false },
+          {
+            containingTarget: viewportParent ? 'viewport' : 'ref_2',
+            revealTarget: false,
+          },
         )
         .then((result) => {
           completedAt = Date.now() - startedAt;
@@ -4858,7 +4888,11 @@ describe('BrowserActionExecutor', () => {
           if (method === 'DOM.scrollIntoViewIfNeeded') revealed = true;
           if (method === 'DOM.getBoxModel') {
             const top = revealed ? 20 : y;
-            return { model: { border: [10, top, 110, top, 110, top + height, 10, top + height] } };
+            return {
+              model: {
+                border: [10, top, 110, top, 110, top + height, 10, top + height],
+              },
+            };
           }
           if (method === 'Runtime.callFunctionOn') {
             return {
@@ -5493,7 +5527,11 @@ describe('BrowserActionExecutor', () => {
     vi.useFakeTimers();
     const { executor } = harness();
     const waiting = executor.execute(
-      call('browser_wait', { tabId: 7, condition: 'dom_stable', timeoutMs: 500 }),
+      call('browser_wait', {
+        tabId: 7,
+        condition: 'dom_stable',
+        timeoutMs: 500,
+      }),
       new AbortController().signal,
     );
     await vi.advanceTimersByTimeAsync(500);
@@ -5541,6 +5579,211 @@ describe('BrowserActionExecutor', () => {
     await vi.advanceTimersByTimeAsync(500);
     await expect(waiting).resolves.toMatchObject({
       data: { action: 'wait', condition: 'network_idle', completed: true },
+    });
+  });
+
+  it('uses bounded MutationObserver evaluation for dom_stable and settle with distinct quiet windows', async () => {
+    const expressions: string[] = [];
+    const { executor } = harness({
+      responder: (_session, method, params) => {
+        if (
+          method === 'Runtime.evaluate' &&
+          typeof params?.expression === 'string' &&
+          params.expression.includes('__chatbrowserxDomStable')
+        ) {
+          expressions.push(params.expression);
+          return {
+            result: {
+              type: 'object',
+              value: { settled: expressions.length === 1 },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    await executor.settle(7, new AbortController().signal, 1_000);
+    await expect(
+      executor.execute(
+        call('browser_wait', {
+          tabId: 7,
+          condition: 'dom_stable',
+          timeoutMs: 800,
+        }),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'WAIT_TIMEOUT' });
+
+    expect(expressions).toHaveLength(2);
+    expect(expressions[0]).toContain('const quiet = 140;');
+    expect(expressions[1]).toContain('const quiet = 500;');
+  });
+
+  it('supports append-mode submit without clobbering caret and accepts URL navigation as submission', async () => {
+    let editorValue = 'hello ';
+    let currentUrl = 'https://example.test/search';
+    const { executor, send } = harness({
+      editorValue: () => editorValue,
+      responder: (_session, method, params) => {
+        if (method === 'Page.getNavigationHistory') {
+          return {
+            currentIndex: 0,
+            entries: [
+              {
+                id: 1,
+                url: currentUrl,
+                title: 'Search',
+                transitionType: 'link',
+              },
+            ],
+          };
+        }
+        if (
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.functionDeclaration === 'string' &&
+          params.functionDeclaration.includes('__chatbrowserxInsertText')
+        ) {
+          editorValue += 'world';
+          return { result: { type: 'object', value: { dispatched: true } } };
+        }
+        if (
+          method === 'Input.dispatchKeyEvent' &&
+          params?.type === 'keyDown' &&
+          params.key === 'Enter'
+        ) {
+          currentUrl = 'https://example.test/search?q=hello+world';
+          return {};
+        }
+        return undefined;
+      },
+    });
+
+    const result = await executor.execute(
+      call('browser_type', {
+        tabId: 7,
+        ref: 'ref_1',
+        text: 'world',
+        replace: false,
+        submit: true,
+      }),
+      new AbortController().signal,
+    );
+
+    expect(result.data).toMatchObject({
+      action: 'type',
+      replaced: false,
+      submitted: true,
+      submissionVerified: true,
+      verified: true,
+    });
+    expect(
+      send.mock.calls.some(
+        ([, method, params]) =>
+          method === 'Input.dispatchKeyEvent' &&
+          Array.isArray(params?.commands) &&
+          params.commands.includes('selectAll'),
+      ),
+    ).toBe(false);
+  });
+
+  it('targets the visible slice of a tall element instead of failing as STALE_REF', async () => {
+    const { executor, send } = harness({
+      responder: (_session, method) => {
+        if (method === 'DOM.getBoxModel') {
+          return {
+            model: { border: [20, -100, 420, -100, 420, 1_500, 20, 1_500] },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    await executor.execute(
+      call('browser_click', {
+        tabId: 7,
+        ref: 'ref_1',
+        button: 'left',
+        count: 1,
+      }),
+      new AbortController().signal,
+    );
+
+    expect(send).toHaveBeenCalledWith(
+      { tabId: 7 },
+      'Input.dispatchMouseEvent',
+      expect.objectContaining({ type: 'mousePressed', x: 220, y: 300 }),
+    );
+  });
+
+  it('skips Network.enable in wait(network_idle) when capture is already active', async () => {
+    vi.useFakeTimers();
+    const { executor, send } = harness({
+      network: { isActive: vi.fn(() => true) },
+    });
+
+    const waiting = executor.execute(
+      call('browser_wait', {
+        tabId: 7,
+        condition: 'network_idle',
+        timeoutMs: 2_000,
+      }),
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(waiting).resolves.toMatchObject({
+      data: { action: 'wait', condition: 'network_idle', completed: true },
+    });
+    expect(send).not.toHaveBeenCalledWith({ tabId: 7 }, 'Network.enable', undefined);
+  });
+
+  it('does not treat a diagonal scroll as at boundary when one requested axis can still scroll', async () => {
+    const { executor } = harness({
+      responder: (_session, method, params) => {
+        if (
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.functionDeclaration === 'string' &&
+          params.functionDeclaration.includes('__chatbrowserxScrollTarget')
+        ) {
+          return {
+            result: {
+              type: 'object',
+              value: {
+                found: true,
+                beforeX: 100,
+                beforeY: 0,
+                beforeMaxX: 100,
+                beforeMaxY: 1_000,
+                afterX: 100,
+                afterY: 300,
+                maxX: 100,
+                maxY: 1_000,
+                beforeContentKey: 'c1',
+                afterContentKey: 'c1',
+              },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const result = await executor.execute(
+      call('browser_scroll', {
+        tabId: 7,
+        target: 'ref_1',
+        deltaX: 200,
+        deltaY: 300,
+        maxSegments: 1,
+        stopText: '',
+      }),
+      new AbortController().signal,
+    );
+
+    expect(result.data).toMatchObject({
+      boundaryVerified: false,
+      needsBoundaryProbe: false,
+      actualDeltaY: 300,
     });
   });
 });

@@ -44,6 +44,7 @@ export interface BrowserSessionSnapshot {
 interface MutableSessionState {
   readonly tabId: number;
   generation: number;
+  ready: boolean;
   readonly root: DebuggerSession;
   readonly children: Map<string, ChildTargetSession>;
 }
@@ -127,8 +128,20 @@ export class TargetSessionRegistry {
 
   async ensure(tabId: number, signal: AbortSignal): Promise<BrowserSessionSnapshot> {
     throwIfAborted(signal);
+    const pendingLifecycle = this.#lifecycleQueues.get(tabId);
+    if (pendingLifecycle) {
+      await this.#withAbort(
+        pendingLifecycle.catch(() => undefined),
+        signal,
+      );
+      throwIfAborted(signal);
+    }
     const current = this.#states.get(tabId);
-    if (current) return snapshot(current);
+    if (current?.ready) {
+      await this.#waitForEventTasks(tabId, signal);
+      const afterEvents = this.#states.get(tabId);
+      if (afterEvents?.ready) return snapshot(afterEvents);
+    }
 
     let attaching = this.#inFlight.get(tabId);
     if (!attaching) {
@@ -187,6 +200,18 @@ export class TargetSessionRegistry {
     this.#advanceGeneration(tabId);
   }
 
+  /** Removes per-tab bookkeeping once a tab is permanently closed. */
+  forgetTab(tabId: number): void {
+    this.#states.delete(tabId);
+    this.#generations.delete(tabId);
+    for (const ownerId of this.#ownersByTab.get(tabId) ?? []) {
+      const tabs = this.#tabsByOwner.get(ownerId);
+      tabs?.delete(tabId);
+      if (tabs?.size === 0) this.#tabsByOwner.delete(ownerId);
+    }
+    this.#ownersByTab.delete(tabId);
+  }
+
   async release(tabId: number): Promise<void> {
     await this.#serializeLifecycle(tabId, async () => {
       for (const ownerId of this.#ownersByTab.get(tabId) ?? []) {
@@ -202,14 +227,15 @@ export class TargetSessionRegistry {
   async #releaseSession(tabId: number): Promise<void> {
     const attaching = this.#inFlight.get(tabId);
     if (attaching) await attaching.catch(() => undefined);
-    if (this.#states.has(tabId)) {
+    const hadState = this.#states.has(tabId);
+    this.invalidate(tabId);
+    if (hadState) {
       try {
         await this.#transport.detach(tabId);
       } catch {
         // Detach is best-effort; local ownership must still be released.
       }
     }
-    this.invalidate(tabId);
   }
 
   #serializeLifecycle(tabId: number, action: () => void | Promise<void>): Promise<void> {
@@ -251,20 +277,24 @@ export class TargetSessionRegistry {
     const state: MutableSessionState = {
       tabId,
       generation: this.#advanceGeneration(tabId),
+      ready: false,
       root: { tabId },
       children: new Map(),
     };
     this.#states.set(tabId, state);
     await this.#configureSession(state.root);
+    if (this.#states.get(tabId) === state) state.ready = true;
     return state;
   }
 
   async #configureSession(session: DebuggerSession): Promise<void> {
-    await this.#transport.send(session, 'Target.setAutoAttach', AUTO_ATTACH_PARAMETERS);
-    for (const method of ENABLED_DOMAINS) await this.#transport.send(session, method);
-    await this.#transport
-      .send(session, 'Emulation.setFocusEmulationEnabled', { enabled: true })
-      .catch(() => undefined);
+    await Promise.all([
+      this.#transport.send(session, 'Target.setAutoAttach', AUTO_ATTACH_PARAMETERS),
+      ...ENABLED_DOMAINS.map((method) => this.#transport.send(session, method)),
+      this.#transport
+        .send(session, 'Emulation.setFocusEmulationEnabled', { enabled: true })
+        .catch(() => undefined),
+    ]);
   }
 
   async #handleEvent(

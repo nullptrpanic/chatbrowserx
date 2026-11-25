@@ -4,15 +4,19 @@ import { IMAGE_POLICY } from '../../attachments/attachment-policy';
 import type { AttachmentRepository } from '../../persistence/attachment-repository';
 import type { PageCommand } from '../../shared/protocol/message-types';
 import { bytesToBase64 } from '../../shared/base64';
+import { isAbortFailure } from '../../shared/net/http-failure';
 import {
+  DebuggerTransportError,
   withDebuggerSignal,
   type DebuggerSession,
   type DebuggerTransport,
 } from '../debugger/debugger-transport';
 import type {
   BrowserSessionSnapshot,
+  ChildTargetSession,
   TargetSessionRegistry,
 } from '../debugger/target-session-registry';
+import type { NetworkCapturePort } from '../network/network-capture-registry';
 import {
   ElementRefStoreError,
   type ElementRefStore,
@@ -29,6 +33,8 @@ import { readSelectionState } from '../selection-state';
 import { parseKeyChord, type ParsedKeyChord } from './key-chords';
 
 const POINTER_FEEDBACK_DEADLINE_MS = 250;
+const DOM_STABLE_QUIET_MS = 500;
+const POST_ACTION_SETTLE_QUIET_MS = 140;
 const INPUT_SETTLE_TIMEOUT_MS = 1_500;
 const INPUT_POLL_INTERVAL_MS = 75;
 const SELECTION_SETTLE_TIMEOUT_MS = 1_500;
@@ -39,6 +45,8 @@ const SCROLL_POLL_INTERVAL_MS = 75;
 const SCROLL_BOUNDARY_EPSILON_CSS_PX = 1;
 const IMAGE_PASTE_SETTLE_TIMEOUT_MS = 5_000;
 const IMAGE_PASTE_POLL_INTERVAL_MS = 100;
+const MAX_EDITOR_VALUE_CHARS = 20_000;
+const EDITOR_VALUE_EDGE_CHARS = 10_000;
 
 const SELECT_FUNCTION = `function(value) {
   if (!(this instanceof HTMLSelectElement)) return { ok: false };
@@ -88,8 +96,17 @@ const SCROLL_ELEMENT_FUNCTION = `function(deltaX, deltaY) {
   void __chatbrowserxScrollTarget;
   ${SCROLL_TARGET_SETUP}
   const before = state(target);
-  target.scrollLeft = before.x + deltaX;
-  target.scrollTop = before.y + deltaY;
+  if (typeof target.scrollBy === 'function') {
+    try {
+      target.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
+    } catch {
+      target.scrollLeft = before.x + deltaX;
+      target.scrollTop = before.y + deltaY;
+    }
+  } else {
+    target.scrollLeft = before.x + deltaX;
+    target.scrollTop = before.y + deltaY;
+  }
   const after = state(target);
   return {
     found: true,
@@ -199,12 +216,39 @@ const FIND_ACTIONABLE_POINT_FUNCTION = `function(points) {
     }
     return false;
   };
+  let frameOffsetX = 0;
+  let frameOffsetY = 0;
+  let currentWindow = window_;
+  for (let depth = 0; currentWindow && depth < 16; depth += 1) {
+    let frameElement = null;
+    try {
+      frameElement = currentWindow.frameElement;
+    } catch {
+      break;
+    }
+    if (!frameElement) break;
+    const parentWindow = frameElement.ownerDocument?.defaultView;
+    if (!parentWindow || parentWindow === currentWindow) break;
+    const frameRect = frameElement.getBoundingClientRect();
+    const frameStyle = parentWindow.getComputedStyle?.(frameElement);
+    frameOffsetX +=
+      frameRect.left +
+      (Number.parseFloat(frameStyle?.borderLeftWidth || '0') || 0) +
+      (Number.parseFloat(frameStyle?.paddingLeft || '0') || 0);
+    frameOffsetY +=
+      frameRect.top +
+      (Number.parseFloat(frameStyle?.borderTopWidth || '0') || 0) +
+      (Number.parseFloat(frameStyle?.paddingTop || '0') || 0);
+    currentWindow = parentWindow;
+  }
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index];
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
-    let hit = document_.elementFromPoint(point.x, point.y);
+    const localX = point.x - frameOffsetX;
+    const localY = point.y - frameOffsetY;
+    let hit = document_.elementFromPoint(localX, localY);
     for (let depth = 0; hit?.shadowRoot && depth < 8; depth += 1) {
-      const inner = hit.shadowRoot.elementFromPoint?.(point.x, point.y);
+      const inner = hit.shadowRoot.elementFromPoint?.(localX, localY);
       if (!inner || inner === hit) break;
       hit = inner;
     }
@@ -215,10 +259,29 @@ const FIND_ACTIONABLE_POINT_FUNCTION = `function(points) {
 
 const FOCUSED_EDITABLE_VALUE_EXPRESSION = `(() => {
   let element = document.activeElement;
-  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  for (let depth = 0; element && depth < 16; depth += 1) {
+    if (element.shadowRoot?.activeElement) {
+      element = element.shadowRoot.activeElement;
+      continue;
+    }
+    if (element.tagName === 'IFRAME') {
+      let inner = null;
+      try {
+        inner = element.contentDocument?.activeElement ?? null;
+      } catch {
+        break;
+      }
+      if (inner && inner !== element) {
+        element = inner;
+        continue;
+      }
+    }
+    break;
+  }
   if (!element) return null;
   if ('value' in element && typeof element.value === 'string') return element.value;
-  if (element instanceof HTMLElement && element.isContentEditable) {
+  const window_ = element.ownerDocument?.defaultView;
+  if (window_?.HTMLElement && element instanceof window_.HTMLElement && element.isContentEditable) {
     return element.innerText ?? element.textContent ?? '';
   }
   return null;
@@ -277,7 +340,11 @@ const INSERT_FOCUSED_TEXT_FUNCTION = `function(text, replace, customEditor) {
     const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set;
     if (setter) setter.call(element, value);
     else element.value = value;
-    element.setSelectionRange?.(start + text.length, start + text.length);
+    try {
+      element.setSelectionRange?.(start + text.length, start + text.length);
+    } catch {
+      // Input types such as email/number do not support selection ranges.
+    }
     const event = new window_.InputEvent('input', {
       bubbles: true,
       composed: true,
@@ -468,9 +535,36 @@ export function findImageFileInputTrigger(
       },
     ];
   });
+  let frameOffsetX = 0;
+  let frameOffsetY = 0;
+  let currentWindow: Window | null = window_;
+  for (let depth = 0; currentWindow && depth < 16; depth += 1) {
+    let frameElement: Element | null;
+    try {
+      frameElement = currentWindow.frameElement;
+    } catch {
+      break;
+    }
+    if (!frameElement) break;
+    const parentWindow: Window | null = frameElement.ownerDocument?.defaultView ?? null;
+    if (!parentWindow || parentWindow === currentWindow) break;
+    const frameRect = frameElement.getBoundingClientRect();
+    const frameStyle = parentWindow.getComputedStyle?.(frameElement);
+    frameOffsetX +=
+      frameRect.left +
+      (Number.parseFloat(frameStyle?.borderLeftWidth || '0') || 0) +
+      (Number.parseFloat(frameStyle?.paddingLeft || '0') || 0);
+    frameOffsetY +=
+      frameRect.top +
+      (Number.parseFloat(frameStyle?.borderTopWidth || '0') || 0) +
+      (Number.parseFloat(frameStyle?.paddingTop || '0') || 0);
+    currentWindow = parentWindow;
+  }
   candidates.sort((left, right) => left.score - right.score);
   const best = candidates[0];
-  return best ? { found: true, x: best.x, y: best.y } : { found: false };
+  return best
+    ? { found: true, x: best.x + frameOffsetX, y: best.y + frameOffsetY }
+    : { found: false };
 }
 
 const FIND_IMAGE_FILE_INPUT_TRIGGER_FUNCTION = findImageFileInputTrigger.toString();
@@ -1120,6 +1214,7 @@ export interface BrowserActionExecutorDependencies {
   readonly platform: BrowserPlatformPort;
   readonly page?: BrowserPageActionPort;
   readonly attachments?: Pick<AttachmentRepository, 'get'>;
+  readonly network?: Pick<NetworkCapturePort, 'isActive'>;
 }
 
 interface Point {
@@ -1139,6 +1234,60 @@ interface ViewportState {
 
 function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) throw new DOMException('Browser action was aborted.', 'AbortError');
+}
+
+function isFatalDebuggerError(error: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted || isAbortFailure(error)) return true;
+  return error instanceof DebuggerTransportError && error.code === 'COMMAND_TIMEOUT';
+}
+
+function clipEditorValue(value: string): string {
+  if (value.length <= MAX_EDITOR_VALUE_CHARS) return value;
+  return `${value.slice(0, EDITOR_VALUE_EDGE_CHARS)}\n${value.slice(-EDITOR_VALUE_EDGE_CHARS)}`;
+}
+
+function waitForDomStableExpression(quietMs: number, timeoutMs: number): string {
+  const quiet = Math.max(0, Math.trunc(quietMs));
+  const timeout = Math.max(0, Math.trunc(timeoutMs));
+  return `(() => {
+  const __chatbrowserxDomStable = true;
+  void __chatbrowserxDomStable;
+  const quiet = ${String(quiet)};
+  const timeout = ${String(timeout)};
+  const root = document.documentElement || document.body || document;
+  if (typeof MutationObserver !== 'function' || !root) {
+    return Promise.resolve({ unsupported: true });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let quietTimer = null;
+    let timeoutTimer = null;
+    let observer = null;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (quietTimer !== null) clearTimeout(quietTimer);
+      if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+      if (observer) observer.disconnect();
+      resolve({ settled: ok });
+    };
+    const scheduleQuiet = () => {
+      if (quietTimer !== null) clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => done(true), quiet);
+    };
+    observer = new MutationObserver(() => {
+      if (!settled) scheduleQuiet();
+    });
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    scheduleQuiet();
+    timeoutTimer = setTimeout(() => done(false), timeout);
+  });
+})()`;
 }
 
 function quadRect(quad: readonly number[] | undefined): ViewportRect | undefined {
@@ -1445,7 +1594,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
   async #settle(tabId: number, signal: AbortSignal, timeoutMs: number): Promise<void> {
     throwIfAborted(signal);
     const snapshot = await this.#dependencies.sessions.ensure(tabId, signal);
-    await this.#wait(snapshot, 'dom_stable', timeoutMs, signal);
+    await this.#waitForDomStable(snapshot.root, timeoutMs, POST_ACTION_SETTLE_QUIET_MS, signal);
   }
 
   measureScrollTarget(
@@ -1494,8 +1643,14 @@ export class BrowserActionExecutor implements BrowserActionPort {
   ): Promise<BrowserActionResult> {
     throwIfAborted(signal);
     const tabId = (call.arguments as { readonly tabId: number }).tabId;
-    const pageResult =
-      context.revealTarget === false ? null : await this.#performPageAction(call, tabId);
+    let pageResult: Awaited<ReturnType<BrowserPageActionPort['performAction']>> | null = null;
+    if (context.revealTarget !== false) {
+      try {
+        pageResult = await this.#performPageAction(call, tabId);
+      } catch (error) {
+        if (isFatalDebuggerError(error, signal)) throw error;
+      }
+    }
     if (pageResult?.applied) {
       const { url, ...data } = pageResult;
       return {
@@ -1641,6 +1796,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
               const fileChooserPaste =
                 pasted.strategy === 'clipboard_event'
                   ? await this.#pasteImageThroughFileChooser(
+                      snapshot,
                       target,
                       objectId,
                       base64,
@@ -1696,10 +1852,11 @@ export class BrowserActionExecutor implements BrowserActionPort {
           selectableBefore?.target?.state ?? target.reference.state,
         );
         const actionPoint = await this.#actionablePoint(target);
+        const pointerPoint = await this.#pointerPoint(snapshot, target.session, actionPoint);
         await this.#showPointer(
           tabId,
-          actionPoint,
-          actionPoint,
+          pointerPoint,
+          pointerPoint,
           value.count === 2 ? 'double_click' : 'click',
         );
         await this.#click(target.session, actionPoint, value.button, value.count);
@@ -1713,10 +1870,10 @@ export class BrowserActionExecutor implements BrowserActionPort {
         let strategy = 'pointer';
         let observed: RefStateObservation =
           expectedSelection === undefined
-            ? await this.#readRefStates(target, tabId, value.ref).catch(() => ({
-                rebound: false,
-                changes: [],
-              }))
+            ? await this.#readRefStates(target, tabId, value.ref).catch((error: unknown) => {
+                if (isFatalDebuggerError(error, signal)) throw error;
+                return { rebound: false, changes: [] };
+              })
             : await this.#waitForSelectionState(
                 target,
                 tabId,
@@ -1809,7 +1966,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
             targetState = selected.state;
             for (const change of selected.changes) changesByRef.set(change.ref, change.state);
           } catch (error) {
-            if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            if (isFatalDebuggerError(error, signal)) {
               throw error;
             }
             failedIndex = index;
@@ -1862,8 +2019,10 @@ export class BrowserActionExecutor implements BrowserActionPort {
         const targetSession = target.session;
         const editorInfo = await this.#editorTargetInfo(target);
         const trustedInput = editorInfo.editor;
+        const before = normalizeInputValue(editorInfo.value);
         let verifiedValue: string;
-        await this.#showPointer(tabId, target.point, target.point, 'click');
+        const pointerPoint = await this.#pointerPoint(snapshot, targetSession, target.point);
+        await this.#showPointer(tabId, pointerPoint, pointerPoint, 'click');
         await this.#dependencies.transport.send(targetSession, 'DOM.focus', {
           backendNodeId: target.reference.backendNodeId,
         });
@@ -1898,12 +2057,11 @@ export class BrowserActionExecutor implements BrowserActionPort {
             targetSession,
             value.text,
             value.replace,
-            editorInfo.value.replace(/\r\n?/g, '\n'),
+            before,
             signal,
             target,
           );
         } else {
-          const before = editorInfo.value.replace(/\r\n?/g, '\n');
           const observed = await this.#editorTargetInfo(target);
           verifiedValue = normalizeInputValue(observed.value);
           if (!verifiesInput(verifiedValue, value.text, value.replace, before)) {
@@ -1915,8 +2073,9 @@ export class BrowserActionExecutor implements BrowserActionPort {
           }
         }
         if (value.submit) {
+          const beforeSubmitUrl = await this.#currentUrl(snapshot.root);
           if (trustedInput && value.text.length > 0) {
-            await this.#settleSubmissionEditor(target, value.text, signal);
+            await this.#settleSubmissionEditor(target, value.text, value.replace, before, signal);
           }
           await this.#dispatchKey(targetSession, {
             kind: 'key',
@@ -1924,7 +2083,15 @@ export class BrowserActionExecutor implements BrowserActionPort {
             code: 'Enter',
             modifiers: 0,
           });
-          await this.#verifySubmittedInput(target, value.text, signal);
+          await this.#verifySubmittedInput(
+            target,
+            value.text,
+            value.replace,
+            before,
+            beforeSubmitUrl,
+            snapshot.root,
+            signal,
+          );
         }
         data = {
           action: 'type',
@@ -1970,7 +2137,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
           y: viewport.height / 2,
         };
         if (prepared) {
-          await this.#showPointer(tabId, point, point, 'move');
+          const pointerPoint = await this.#pointerPoint(snapshot, prepared.session, point);
+          await this.#showPointer(tabId, pointerPoint, pointerPoint, 'move');
           const nativeScroll = context.containingTarget !== undefined;
           let elementScroll: ElementScrollResult | undefined;
           if (nativeScroll) {
@@ -2037,7 +2205,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
                     readOwner = () => this.#readElementScrollState(parent);
                   }
                 } catch (error) {
-                  if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+                  if (isFatalDebuggerError(error, signal)) {
                     throw error;
                   }
                 }
@@ -2067,8 +2235,11 @@ export class BrowserActionExecutor implements BrowserActionPort {
                 })) ?? current;
               const ownerDeltaX = ownerAfter && ownerBefore ? ownerAfter.x - ownerBefore.x : 0;
               const ownerDeltaY = ownerAfter && ownerBefore ? ownerAfter.y - ownerBefore.y : 0;
+              const ownerMovedInRequestedDirection =
+                (value.deltaX !== 0 && Math.sign(ownerDeltaX) === Math.sign(value.deltaX)) ||
+                (value.deltaY !== 0 && Math.sign(ownerDeltaY) === Math.sign(value.deltaY));
               ownerMovement =
-                context.containingTarget !== undefined && (ownerDeltaX !== 0 || ownerDeltaY !== 0)
+                context.containingTarget !== undefined && ownerMovedInRequestedDirection
                   ? {
                       target: context.containingTarget,
                       actualDeltaX: ownerDeltaX,
@@ -2149,7 +2320,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
           value.deltaX,
           value.deltaY,
         );
-        await this.#showPointer(tabId, point, point, 'move');
+        const scrollPointer = await this.#pointerPoint(snapshot, scrollSession, point);
+        await this.#showPointer(tabId, scrollPointer, scrollPointer, 'move');
         await this.#dependencies.transport.send(scrollSession, 'Input.dispatchMouseEvent', {
           type: 'mouseWheel',
           x: point.x,
@@ -2207,7 +2379,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
       case 'hover': {
         const value = input<{ tabId: number; ref: string }>(call);
         const target = await this.#prepareElementTarget(snapshot, value.ref, tabId);
-        await this.#showPointer(tabId, target.point, target.point, 'move');
+        const pointerPoint = await this.#pointerPoint(snapshot, target.session, target.point);
+        await this.#showPointer(tabId, pointerPoint, pointerPoint, 'move');
         await this.#dependencies.transport.send(target.session, 'Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: target.point.x,
@@ -2272,7 +2445,11 @@ export class BrowserActionExecutor implements BrowserActionPort {
             'A drag cannot cross browser frame targets.',
           );
         }
-        await this.#showPointer(tabId, to.point, from.point, 'drag');
+        const [fromPointer, toPointer] = await Promise.all([
+          this.#pointerPoint(snapshot, from.session, from.point),
+          this.#pointerPoint(snapshot, to.session, to.point),
+        ]);
+        await this.#showPointer(tabId, toPointer, fromPointer, 'drag');
         await this.#drag(from.session, from.point, to.point);
         data = { action: 'drag', dispatched: true };
         targetPresent = true;
@@ -2397,6 +2574,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
   }
 
   async #pasteImageThroughFileChooser(
+    snapshot: BrowserSessionSnapshot,
     target: PreparedElementTarget,
     objectId: string,
     base64: string,
@@ -2449,7 +2627,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
         { enabled: true },
       );
       chooser = this.#waitForFileChooser(target.session, signal, 2_000);
-      await this.#showPointer(target.reference.tabId, point, point, 'click');
+      const pointerPoint = await this.#pointerPoint(snapshot, target.session, point);
+      await this.#showPointer(target.reference.tabId, pointerPoint, pointerPoint, 'click');
       await this.#click(target.session, point, 'left', 1);
       clicked = true;
       throwIfAborted(signal);
@@ -2521,7 +2700,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
         },
       );
     } catch (error) {
-      if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+      if (isFatalDebuggerError(error, signal)) throw error;
       return { attempted: clicked };
     } finally {
       chooser?.cancel();
@@ -2540,6 +2719,12 @@ export class BrowserActionExecutor implements BrowserActionPort {
     signal: AbortSignal,
     timeoutMs: number,
   ): { readonly promise: Promise<number | null>; readonly cancel: () => void } {
+    if (signal.aborted) {
+      return {
+        promise: Promise.reject(new DOMException('Browser action was aborted.', 'AbortError')),
+        cancel: () => undefined,
+      };
+    }
     let finish: (backendNodeId: number | null, error?: unknown) => void = () => undefined;
     const promise = new Promise<number | null>((resolve, reject) => {
       let done = false;
@@ -2556,6 +2741,14 @@ export class BrowserActionExecutor implements BrowserActionPort {
           finish(backendNodeId);
         }
       });
+      const unsubscribeDetach = this.#dependencies.transport.onDetach((source) => {
+        if (
+          source.tabId === session.tabId &&
+          (source.sessionId === undefined || source.sessionId === session.sessionId)
+        ) {
+          finish(null);
+        }
+      });
       const onAbort = (): void =>
         finish(null, new DOMException('Browser action was aborted.', 'AbortError'));
       const timer = setTimeout(() => finish(null), timeoutMs);
@@ -2564,6 +2757,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
         done = true;
         clearTimeout(timer);
         unsubscribe();
+        unsubscribeDetach();
         signal.removeEventListener('abort', onAbort);
         if (error) reject(error);
         else resolve(backendNodeId);
@@ -2602,23 +2796,34 @@ export class BrowserActionExecutor implements BrowserActionPort {
       backendNodeId: target.reference.backendNodeId,
     });
     const modifiers = await this.#getPrimaryModifier();
-    await this.#dependencies.transport.send(target.session, 'Input.dispatchKeyEvent', {
-      type: 'rawKeyDown',
-      key: 'v',
-      code: 'KeyV',
-      modifiers,
-      windowsVirtualKeyCode: 86,
-      nativeVirtualKeyCode: 86,
-      commands: ['Paste'],
-    });
-    await this.#dependencies.transport.send(target.session, 'Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: 'v',
-      code: 'KeyV',
-      modifiers,
-      windowsVirtualKeyCode: 86,
-      nativeVirtualKeyCode: 86,
-    });
+    let pasteKeyDownFailed = false;
+    try {
+      await this.#dependencies.transport.send(target.session, 'Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'v',
+        code: 'KeyV',
+        modifiers,
+        windowsVirtualKeyCode: 86,
+        nativeVirtualKeyCode: 86,
+        commands: ['Paste'],
+      });
+    } catch (error) {
+      pasteKeyDownFailed = true;
+      throw error;
+    } finally {
+      await this.#dependencies.transport
+        .send(target.session, 'Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: 'v',
+          code: 'KeyV',
+          modifiers,
+          windowsVirtualKeyCode: 86,
+          nativeVirtualKeyCode: 86,
+        })
+        .catch((cleanupError: unknown) => {
+          if (!pasteKeyDownFailed) throw cleanupError;
+        });
+    }
 
     const deadline = Date.now() + IMAGE_PASTE_SETTLE_TIMEOUT_MS;
     do {
@@ -2672,7 +2877,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
     let after = before;
     if (current !== checked && !(current === undefined && !checked)) {
       const actionPoint = await this.#actionablePoint(target);
-      await this.#showPointer(tabId, actionPoint, actionPoint, 'click');
+      const pointerPoint = await this.#pointerPoint(snapshot, target.session, actionPoint);
+      await this.#showPointer(tabId, pointerPoint, pointerPoint, 'click');
       await this.#click(target.session, actionPoint, 'left', 1);
       dispatched = true;
       strategy = 'pointer';
@@ -2721,6 +2927,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
       const targeted = await this.#readTargetRefState(target, tabId, ref);
       if (targeted !== undefined) return targeted;
     } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       targetedError = error;
     }
 
@@ -2732,8 +2939,13 @@ export class BrowserActionExecutor implements BrowserActionPort {
         'The element was replaced and could not be identified unambiguously.',
       );
     } catch (error) {
-      if (error instanceof ElementRefStoreError) throw error;
-      if (error instanceof BrowserActionError) throw error;
+      if (
+        error instanceof ElementRefStoreError ||
+        error instanceof BrowserActionError ||
+        isFatalDebuggerError(error)
+      ) {
+        throw error;
+      }
       void targetedError;
       throw new BrowserActionError(
         'ACTION_STATE_UNAVAILABLE',
@@ -2889,7 +3101,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
       try {
         const refreshed = await this.#refreshRefStates(target, tabId, ref);
         if (refreshed.target !== undefined) observed = refreshed;
-      } catch {
+      } catch (error) {
+        if (isFatalDebuggerError(error, signal)) throw error;
         // The targeted observation is still useful when an optional full refresh is unavailable.
       }
     }
@@ -2921,7 +3134,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
         const result = response.result.value as { readonly dispatched?: unknown } | undefined;
         return response.exceptionDetails === undefined && result?.dispatched === true;
       });
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       return false;
     }
   }
@@ -2981,7 +3195,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
         },
       );
     } catch (error) {
-      if (error instanceof BrowserActionError) throw error;
+      if (error instanceof BrowserActionError || isFatalDebuggerError(error)) throw error;
       return target.point;
     }
   }
@@ -2999,7 +3213,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
         session,
         'Page.getFrameTree',
       );
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       throw new ElementRefStoreError('STALE_REF', 'The element ref is stale.');
     }
     const loaderId = this.#loaderForFrame(frameTree.frameTree, reference.documentFrameId);
@@ -3041,32 +3256,28 @@ export class BrowserActionExecutor implements BrowserActionPort {
         metrics.cssLayoutViewport ??
         metrics.visualViewport ??
         metrics.layoutViewport;
-      const point = {
-        x: pageBounds.x + pageBounds.width / 2,
-        y: pageBounds.y + pageBounds.height / 2,
-      };
-      if (!revealTarget) {
-        const left = Math.max(0, pageBounds.x);
-        const top = Math.max(0, pageBounds.y);
-        const right = Math.min(viewport.clientWidth, pageBounds.x + pageBounds.width);
-        const bottom = Math.min(viewport.clientHeight, pageBounds.y + pageBounds.height);
-        if (right <= left || bottom <= top) {
+      const left = Math.max(0, pageBounds.x);
+      const top = Math.max(0, pageBounds.y);
+      const right = Math.min(viewport.clientWidth, pageBounds.x + pageBounds.width);
+      const bottom = Math.min(viewport.clientHeight, pageBounds.y + pageBounds.height);
+      if (right <= left || bottom <= top) {
+        if (!revealTarget) {
           return this.#prepareElementTarget(snapshot, ref, tabId, allowRefresh, true);
         }
-        point.x = (left + right) / 2;
-        point.y = (top + bottom) / 2;
-      }
-      if (
-        point.x < 0 ||
-        point.y < 0 ||
-        point.x > viewport.clientWidth ||
-        point.y > viewport.clientHeight
-      ) {
         throw new Error('The element is outside the frame viewport.');
       }
-      return { reference, session, point, rect: pageBounds };
+      const point = {
+        x: (left + right) / 2,
+        y: (top + bottom) / 2,
+      };
+      return {
+        reference,
+        session,
+        point,
+        rect: { x: left, y: top, width: right - left, height: bottom - top },
+      };
     } catch (error) {
-      if (error instanceof ElementRefStoreError) throw error;
+      if (error instanceof ElementRefStoreError || isFatalDebuggerError(error)) throw error;
       if (
         allowRefresh &&
         reference.semanticLocator &&
@@ -3130,7 +3341,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
         },
       ]);
       return observations.some((observation) => observation.ref === ref);
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       return false;
     }
   }
@@ -3186,11 +3398,12 @@ export class BrowserActionExecutor implements BrowserActionPort {
             ...(response.exceptionDetails === undefined && typeof value?.connected === 'boolean'
               ? { connected: value.connected }
               : {}),
-            value: typeof value?.value === 'string' ? value.value.slice(0, 20_000) : '',
+            value: typeof value?.value === 'string' ? clipEditorValue(value.value) : '',
           };
         },
       );
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       return { editor: false, custom: false, value: '' };
     }
   }
@@ -3268,7 +3481,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
           };
         },
       );
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       return undefined;
     }
   }
@@ -3326,7 +3540,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
           };
         },
       );
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       return undefined;
     }
   }
@@ -3358,12 +3573,16 @@ export class BrowserActionExecutor implements BrowserActionPort {
   }
 
   #atRequestedScrollBoundary(state: ElementScrollState, deltaX: number, deltaY: number): boolean {
-    return (
+    if (deltaX === 0 && deltaY === 0) return false;
+    const atX =
+      deltaX === 0 ||
       (deltaX < 0 && state.x <= SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
-      (deltaX > 0 && state.x >= state.maxX - SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
+      (deltaX > 0 && state.x >= state.maxX - SCROLL_BOUNDARY_EPSILON_CSS_PX);
+    const atY =
+      deltaY === 0 ||
       (deltaY < 0 && state.y <= SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
-      (deltaY > 0 && state.y >= state.maxY - SCROLL_BOUNDARY_EPSILON_CSS_PX)
-    );
+      (deltaY > 0 && state.y >= state.maxY - SCROLL_BOUNDARY_EPSILON_CSS_PX);
+    return atX && atY;
   }
 
   #consumeRequestedScrollDelta(remaining: number, observed: number): number {
@@ -3386,7 +3605,12 @@ export class BrowserActionExecutor implements BrowserActionPort {
       deltaY: number;
     }>(call);
     if (target !== 'viewport') return null;
-    return page.performAction(tabId, { action: 'scroll', target, deltaX, deltaY });
+    return page.performAction(tabId, {
+      action: 'scroll',
+      target,
+      deltaX,
+      deltaY,
+    });
   }
 
   async #showPointer(tabId: number, to: Point, from: Point, effect: PointerEffect): Promise<void> {
@@ -3417,26 +3641,48 @@ export class BrowserActionExecutor implements BrowserActionPort {
   }
 
   #getPrimaryModifier(): Promise<number> {
-    this.#primaryModifier.value ??= this.#dependencies.platform
-      .getOs()
-      .then((os) => (os === 'mac' ? 4 : 2));
+    if (this.#primaryModifier.value === undefined) {
+      const pending = this.#dependencies.platform
+        .getOs()
+        .then((os) => (os === 'mac' ? 4 : 2))
+        .catch((error: unknown) => {
+          if (this.#primaryModifier.value === pending) {
+            delete this.#primaryModifier.value;
+          }
+          throw error;
+        });
+      this.#primaryModifier.value = pending;
+    }
     return this.#primaryModifier.value;
   }
 
   async #selectAll(session: DebuggerSession): Promise<void> {
     const modifiers = await this.#getPrimaryModifier();
-    const key = { key: 'a', code: 'KeyA', modifiers, windowsVirtualKeyCode: 65 };
+    const key = {
+      key: 'a',
+      code: 'KeyA',
+      modifiers,
+      windowsVirtualKeyCode: 65,
+    };
+    let primaryFailed = false;
     try {
       await this.#dependencies.transport.send(session, 'Input.dispatchKeyEvent', {
         ...key,
         type: 'rawKeyDown',
         commands: ['selectAll'],
       });
+    } catch (error) {
+      primaryFailed = true;
+      throw error;
     } finally {
-      await this.#dependencies.transport.send(session, 'Input.dispatchKeyEvent', {
-        ...key,
-        type: 'keyUp',
-      });
+      await this.#dependencies.transport
+        .send(session, 'Input.dispatchKeyEvent', {
+          ...key,
+          type: 'keyUp',
+        })
+        .catch((cleanupError: unknown) => {
+          if (!primaryFailed) throw cleanupError;
+        });
     }
   }
 
@@ -3491,13 +3737,15 @@ export class BrowserActionExecutor implements BrowserActionPort {
     signal: AbortSignal,
     target: PreparedElementTarget,
   ): Promise<string> {
-    await this.#selectAll(session);
-    await this.#dispatchKey(session, {
-      kind: 'key',
-      key: 'ArrowRight',
-      code: 'ArrowRight',
-      modifiers: 0,
-    });
+    if (replace) {
+      await this.#selectAll(session);
+      await this.#dispatchKey(session, {
+        kind: 'key',
+        key: 'ArrowRight',
+        code: 'ArrowRight',
+        modifiers: 0,
+      });
+    }
     const expected = normalizeInputValue(text);
     let verified: boolean;
     let verifiedValue: string | null = null;
@@ -3522,7 +3770,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
           verified = verifiesInput(candidate, expected, replace, before);
           if (verified) verifiedValue = candidate ?? before;
         }
-      } catch {
+      } catch (error) {
+        if (isFatalDebuggerError(error, signal)) throw error;
         // Some targets do not expose a usable main execution context; AX remains the fallback.
       }
       if (!verified) {
@@ -3555,6 +3804,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
   async #settleSubmissionEditor(
     target: PreparedElementTarget,
     text: string,
+    replace: boolean,
+    before: string,
     signal: AbortSignal,
   ): Promise<void> {
     const expected = normalizeInputValue(text);
@@ -3565,7 +3816,11 @@ export class BrowserActionExecutor implements BrowserActionPort {
       throwIfAborted(signal);
       const exact = await this.#editorTargetInfo(target);
       const candidate = normalizeInputValue(exact.value);
-      if (exact.connected !== false && exact.editor && verifiesReplacement(candidate, expected)) {
+      if (
+        exact.connected !== false &&
+        exact.editor &&
+        verifiesInput(candidate, expected, replace, before)
+      ) {
         stableReads = candidate === previous ? stableReads + 1 : 1;
         previous = candidate;
         if (stableReads >= 2) {
@@ -3588,14 +3843,18 @@ export class BrowserActionExecutor implements BrowserActionPort {
     );
   }
 
-  /** Requires submitted text to leave the editable surface before reporting mutation success. */
+  /** Requires submitted text to leave the editable surface or trigger navigation before reporting mutation success. */
   async #verifySubmittedInput(
     target: PreparedElementTarget,
     text: string,
+    replace: boolean,
+    before: string,
+    beforeSubmitUrl: string | null,
+    rootSession: DebuggerSession,
     signal: AbortSignal,
   ): Promise<void> {
     if (text.length === 0) return;
-    const expected = text.replace(/\r\n?/g, '\n');
+    const expected = normalizeInputValue(text);
     const settleDeadline = Date.now() + INPUT_SETTLE_TIMEOUT_MS;
     let polling = true;
     do {
@@ -3605,11 +3864,16 @@ export class BrowserActionExecutor implements BrowserActionPort {
         const exact = await this.#editorTargetInfo(target);
         if (exact.connected === false) return;
         if (exact.connected === true && !exact.editor) return;
-        observed = exact.value.replace(/\r\n?/g, '\n');
-      } catch {
+        observed = normalizeInputValue(exact.value);
+      } catch (error) {
+        if (isFatalDebuggerError(error, signal)) throw error;
         return;
       }
-      if (!verifiesReplacement(observed, expected)) return;
+      if (!verifiesInput(observed, expected, replace, before)) return;
+      if (beforeSubmitUrl !== null) {
+        const currentUrl = await this.#currentUrl(rootSession);
+        if (currentUrl !== null && currentUrl !== beforeSubmitUrl) return;
+      }
       if (Date.now() >= settleDeadline) {
         polling = false;
       } else {
@@ -3636,6 +3900,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
       button: 'none',
     });
     for (let clickCount = 1; clickCount <= count; clickCount += 1) {
+      let primaryFailed = false;
       try {
         await this.#dependencies.transport.send(session, 'Input.dispatchMouseEvent', {
           type: 'mousePressed',
@@ -3644,14 +3909,21 @@ export class BrowserActionExecutor implements BrowserActionPort {
           button,
           clickCount,
         });
+      } catch (error) {
+        primaryFailed = true;
+        throw error;
       } finally {
-        await this.#dependencies.transport.send(session, 'Input.dispatchMouseEvent', {
-          type: 'mouseReleased',
-          x: point.x,
-          y: point.y,
-          button,
-          clickCount,
-        });
+        await this.#dependencies.transport
+          .send(session, 'Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x: point.x,
+            y: point.y,
+            button,
+            clickCount,
+          })
+          .catch((cleanupError: unknown) => {
+            if (!primaryFailed) throw cleanupError;
+          });
       }
     }
   }
@@ -3664,6 +3936,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
       button: 'none',
     });
     let point = from;
+    let primaryFailed = false;
     try {
       await this.#dependencies.transport.send(session, 'Input.dispatchMouseEvent', {
         type: 'mousePressed',
@@ -3672,7 +3945,10 @@ export class BrowserActionExecutor implements BrowserActionPort {
         clickCount: 1,
       });
       for (const progress of [0.25, 0.5, 0.75, 1]) {
-        point = { x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress };
+        point = {
+          x: from.x + (to.x - from.x) * progress,
+          y: from.y + (to.y - from.y) * progress,
+        };
         await this.#dependencies.transport.send(session, 'Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           ...point,
@@ -3680,13 +3956,20 @@ export class BrowserActionExecutor implements BrowserActionPort {
           buttons: 1,
         });
       }
+    } catch (error) {
+      primaryFailed = true;
+      throw error;
     } finally {
-      await this.#dependencies.transport.send(session, 'Input.dispatchMouseEvent', {
-        type: 'mouseReleased',
-        ...point,
-        button: 'left',
-        clickCount: 1,
-      });
+      await this.#dependencies.transport
+        .send(session, 'Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          ...point,
+          button: 'left',
+          clickCount: 1,
+        })
+        .catch((cleanupError: unknown) => {
+          if (!primaryFailed) throw cleanupError;
+        });
     }
   }
 
@@ -3721,17 +4004,25 @@ export class BrowserActionExecutor implements BrowserActionPort {
             nativeVirtualKeyCode: virtualKeyCode,
           }),
     };
+    let primaryFailed = false;
     try {
       await this.#dependencies.transport.send(session, 'Input.dispatchKeyEvent', {
         ...key,
         type: 'keyDown',
         ...(text === undefined ? {} : { text, unmodifiedText: text }),
       });
+    } catch (error) {
+      primaryFailed = true;
+      throw error;
     } finally {
-      await this.#dependencies.transport.send(session, 'Input.dispatchKeyEvent', {
-        ...key,
-        type: 'keyUp',
-      });
+      await this.#dependencies.transport
+        .send(session, 'Input.dispatchKeyEvent', {
+          ...key,
+          type: 'keyUp',
+        })
+        .catch((cleanupError: unknown) => {
+          if (!primaryFailed) throw cleanupError;
+        });
     }
   }
 
@@ -3807,13 +4098,16 @@ export class BrowserActionExecutor implements BrowserActionPort {
   }
 
   #atRequestedViewportBoundary(state: ViewportState, deltaX: number, deltaY: number): boolean {
-    return (
-      state.extentKnown &&
-      ((deltaX < 0 && state.pageX <= SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
-        (deltaX > 0 && state.pageX >= state.maxX - SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
-        (deltaY < 0 && state.pageY <= SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
-        (deltaY > 0 && state.pageY >= state.maxY - SCROLL_BOUNDARY_EPSILON_CSS_PX))
-    );
+    if (!state.extentKnown || (deltaX === 0 && deltaY === 0)) return false;
+    const atX =
+      deltaX === 0 ||
+      (deltaX < 0 && state.pageX <= SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
+      (deltaX > 0 && state.pageX >= state.maxX - SCROLL_BOUNDARY_EPSILON_CSS_PX);
+    const atY =
+      deltaY === 0 ||
+      (deltaY < 0 && state.pageY <= SCROLL_BOUNDARY_EPSILON_CSS_PX) ||
+      (deltaY > 0 && state.pageY >= state.maxY - SCROLL_BOUNDARY_EPSILON_CSS_PX);
+    return atX && atY;
   }
 
   async #validatePoint(session: DebuggerSession, point: Point): Promise<void> {
@@ -3826,12 +4120,62 @@ export class BrowserActionExecutor implements BrowserActionPort {
     }
   }
 
+  async #pointerPoint(
+    snapshot: BrowserSessionSnapshot,
+    session: DebuggerSession,
+    point: Point,
+  ): Promise<Point> {
+    if (session.sessionId === undefined) return point;
+    let offsetX = 0;
+    let offsetY = 0;
+    const childBySessionId = new Map<string, ChildTargetSession>();
+    for (const child of snapshot.children.values()) {
+      childBySessionId.set(child.session.sessionId, child);
+    }
+    let currentSessionId: string | null = session.sessionId;
+    const visited = new Set<string>();
+    while (currentSessionId !== null && !visited.has(currentSessionId)) {
+      visited.add(currentSessionId);
+      const child = childBySessionId.get(currentSessionId);
+      if (!child) break;
+      const parentSession: DebuggerSession =
+        child.parentSessionId === null
+          ? snapshot.root
+          : (childBySessionId.get(child.parentSessionId)?.session ?? snapshot.root);
+      try {
+        const owner = await this.#dependencies.transport.send<Protocol.DOM.GetFrameOwnerResponse>(
+          parentSession,
+          'DOM.getFrameOwner',
+          { frameId: child.targetId },
+        );
+        if (owner.backendNodeId !== undefined) {
+          const box = await this.#dependencies.transport.send<Protocol.DOM.GetBoxModelResponse>(
+            parentSession,
+            'DOM.getBoxModel',
+            { backendNodeId: owner.backendNodeId },
+          );
+          const contentRect = quadRect(box.model.content) ?? quadRect(box.model.border);
+          if (contentRect) {
+            offsetX += contentRect.x;
+            offsetY += contentRect.y;
+          }
+        }
+      } catch (error) {
+        if (isFatalDebuggerError(error)) throw error;
+        break;
+      }
+      currentSessionId = child.parentSessionId;
+    }
+    return { x: point.x + offsetX, y: point.y + offsetY };
+  }
+
   async #wait(
     snapshot: BrowserSessionSnapshot,
     condition: 'load' | 'network_idle' | 'dom_stable' | 'delay',
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<void> {
+    throwIfAborted(signal);
     if (condition === 'delay') {
       await this.#delay(timeoutMs, signal);
       return;
@@ -3855,8 +4199,40 @@ export class BrowserActionExecutor implements BrowserActionPort {
       );
       return;
     }
+    await this.#waitForDomStable(snapshot.root, timeoutMs, DOM_STABLE_QUIET_MS, signal);
+  }
+
+  async #waitForDomStable(
+    session: DebuggerSession,
+    timeoutMs: number,
+    quietMs: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    throwIfAborted(signal);
+    const effectiveQuietMs = Math.min(quietMs, timeoutMs);
+    try {
+      const response = await this.#dependencies.transport.send<Protocol.Runtime.EvaluateResponse>(
+        session,
+        'Runtime.evaluate',
+        {
+          expression: waitForDomStableExpression(effectiveQuietMs, timeoutMs),
+          awaitPromise: true,
+          returnByValue: true,
+        },
+      );
+      const result = response.result?.value as { readonly settled?: unknown } | undefined;
+      if (response.exceptionDetails === undefined && typeof result?.settled === 'boolean') {
+        if (result.settled) return;
+        throw new BrowserActionError('WAIT_TIMEOUT', 'The browser wait timed out.');
+      }
+    } catch (error) {
+      if (error instanceof BrowserActionError || isFatalDebuggerError(error, signal)) {
+        throw error;
+      }
+      // Fall back to CDP DOM event quiet waiting if page evaluation is unavailable.
+    }
     await this.#waitForEvents(
-      snapshot.root,
+      session,
       timeoutMs,
       signal,
       [
@@ -3865,7 +4241,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
         'DOM.childNodeInserted',
         'DOM.childNodeRemoved',
       ],
-      500,
+      effectiveQuietMs,
     );
   }
 
@@ -3874,6 +4250,10 @@ export class BrowserActionExecutor implements BrowserActionPort {
     timeoutMs: number,
     signal: AbortSignal,
   ): Promise<void> {
+    if (signal.aborted) {
+      return Promise.reject(new DOMException('Browser wait was aborted.', 'AbortError'));
+    }
+    const rootTabId = sessions[0]?.tabId;
     const sessionKey = ({ tabId, sessionId }: DebuggerSession): string =>
       `${String(tabId)}:${sessionId ?? 'root'}`;
     const sessionKeys = new Set(sessions.map(sessionKey));
@@ -3885,15 +4265,20 @@ export class BrowserActionExecutor implements BrowserActionPort {
         if (done) return;
         done = true;
         clearTimeout(timeoutTimer);
-        if (quietTimer) clearTimeout(quietTimer);
+        if (quietTimer !== undefined) clearTimeout(quietTimer);
         unsubscribe();
+        unsubscribeDetach();
         signal.removeEventListener('abort', onAbort);
         if (error) reject(error);
         else resolve();
       };
+      const timeoutTimer = setTimeout(
+        () => finish(new BrowserActionError('WAIT_TIMEOUT', 'The browser wait timed out.')),
+        timeoutMs,
+      );
       const scheduleQuiet = (): void => {
         if (inFlight.size > 0 || done) return;
-        if (quietTimer) clearTimeout(quietTimer);
+        if (quietTimer !== undefined) clearTimeout(quietTimer);
         quietTimer = setTimeout(() => finish(), 500);
       };
       const unsubscribe = this.#dependencies.transport.onEvent((source, method, params) => {
@@ -3904,7 +4289,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
         const requestKey = `${sourceKey}:${requestId}`;
         if (method === 'Network.requestWillBeSent') {
           inFlight.add(requestKey);
-          if (quietTimer) clearTimeout(quietTimer);
+          if (quietTimer !== undefined) clearTimeout(quietTimer);
           quietTimer = undefined;
           return;
         }
@@ -3912,15 +4297,46 @@ export class BrowserActionExecutor implements BrowserActionPort {
         inFlight.delete(requestKey);
         scheduleQuiet();
       });
+      const unsubscribeDetach = this.#dependencies.transport.onDetach((source) => {
+        if (
+          rootTabId !== undefined &&
+          source.tabId === rootTabId &&
+          source.sessionId === undefined
+        ) {
+          finish(
+            new DebuggerTransportError(
+              'COMMAND_FAILED',
+              'The debugger detached while waiting for network idle.',
+            ),
+          );
+          return;
+        }
+        const sourceKey = sessionKey(source);
+        if (!sessionKeys.has(sourceKey)) return;
+        sessionKeys.delete(sourceKey);
+        const prefix = `${sourceKey}:`;
+        for (const key of inFlight) {
+          if (key.startsWith(prefix)) inFlight.delete(key);
+        }
+        scheduleQuiet();
+      });
       const onAbort = (): void =>
         finish(new DOMException('Browser wait was aborted.', 'AbortError'));
-      const timeoutTimer = setTimeout(
-        () => finish(new BrowserActionError('WAIT_TIMEOUT', 'The browser wait timed out.')),
-        timeoutMs,
-      );
       signal.addEventListener('abort', onAbort, { once: true });
+      if (rootTabId !== undefined && this.#dependencies.network?.isActive?.(rootTabId)) {
+        scheduleQuiet();
+        return;
+      }
       Promise.all(
-        sessions.map((session) => this.#dependencies.transport.send(session, 'Network.enable')),
+        sessions.map((session) => {
+          const enable = this.#dependencies.transport.send(session, 'Network.enable');
+          return session.sessionId === undefined
+            ? enable
+            : enable.catch((error: unknown) => {
+                if (isFatalDebuggerError(error, signal)) throw error;
+                sessionKeys.delete(sessionKey(session));
+              });
+        }),
       ).then(scheduleQuiet, finish);
     });
   }
@@ -3932,20 +4348,33 @@ export class BrowserActionExecutor implements BrowserActionPort {
     methods: readonly string[],
     quietMs: number,
   ): Promise<void> {
+    if (signal.aborted) {
+      return Promise.reject(new DOMException('Browser wait was aborted.', 'AbortError'));
+    }
     return new Promise((resolve, reject) => {
+      let done = false;
       let quietTimer: ReturnType<typeof setTimeout> | undefined;
       const finish = (error?: unknown) => {
-        if (timeoutTimer) clearTimeout(timeoutTimer);
-        if (quietTimer) clearTimeout(quietTimer);
+        if (done) return;
+        done = true;
+        clearTimeout(timeoutTimer);
+        if (quietTimer !== undefined) clearTimeout(quietTimer);
         unsubscribe();
+        unsubscribeDetach();
         signal.removeEventListener('abort', onAbort);
         if (error) reject(error);
         else resolve();
       };
       const scheduleQuiet = () => {
-        if (quietTimer) clearTimeout(quietTimer);
+        if (done) return;
+        if (quietTimer !== undefined) clearTimeout(quietTimer);
         quietTimer = setTimeout(() => finish(), quietMs);
       };
+      if (quietMs > 0) scheduleQuiet();
+      const timeoutTimer = setTimeout(
+        () => finish(new BrowserActionError('WAIT_TIMEOUT', 'The browser wait timed out.')),
+        timeoutMs,
+      );
       const unsubscribe = this.#dependencies.transport.onEvent((source, method) => {
         if (
           source.tabId === session.tabId &&
@@ -3956,17 +4385,28 @@ export class BrowserActionExecutor implements BrowserActionPort {
           else scheduleQuiet();
         }
       });
+      const unsubscribeDetach = this.#dependencies.transport.onDetach((source) => {
+        if (
+          source.tabId === session.tabId &&
+          (source.sessionId === undefined || source.sessionId === session.sessionId)
+        ) {
+          finish(
+            new DebuggerTransportError(
+              'COMMAND_FAILED',
+              'The debugger detached while waiting for browser events.',
+            ),
+          );
+        }
+      });
       const onAbort = () => finish(new DOMException('Browser wait was aborted.', 'AbortError'));
-      if (quietMs > 0) scheduleQuiet();
-      const timeoutTimer = setTimeout(
-        () => finish(new BrowserActionError('WAIT_TIMEOUT', 'The browser wait timed out.')),
-        timeoutMs,
-      );
       signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
   #delay(milliseconds: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) {
+      return Promise.reject(new DOMException('Browser delay was aborted.', 'AbortError'));
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         signal.removeEventListener('abort', onAbort);
@@ -3988,7 +4428,8 @@ export class BrowserActionExecutor implements BrowserActionPort {
           'Page.getNavigationHistory',
         );
       return history.entries[history.currentIndex]?.url.slice(0, 4_096) ?? null;
-    } catch {
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
       return null;
     }
   }

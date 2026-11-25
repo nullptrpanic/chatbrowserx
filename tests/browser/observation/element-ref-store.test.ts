@@ -294,4 +294,49 @@ describe('ElementRefStore', () => {
     expect(store.resolve('ref_1', 7)).toMatchObject({ backendNodeId: 102 });
     expect(store.resolve('ref_2', 7)).toMatchObject({ backendNodeId: 202 });
   });
+
+  it('prefers exact backend matches before semantic fallback and preserves unrelated refs on mergeSnapshot', () => {
+    let id = 0;
+    const store = new ElementRefStore({ create: () => `ref_${++id}` });
+    const first = {
+      ...ELEMENT,
+      backendNodeId: 10,
+      role: 'button',
+      name: 'Save',
+      semanticLocator: 'form/save',
+    } as const;
+    const second = {
+      ...ELEMENT,
+      backendNodeId: 20,
+      role: 'button',
+      name: 'Cancel',
+      semanticLocator: 'form/cancel',
+    } as const;
+    expect(store.reconcileSnapshot(7, [first, second])).toEqual(['ref_1', 'ref_2']);
+
+    // Reorder so a new node with first's semantic locator appears before first's exact backendNodeId.
+    const movedExact = {
+      ...first,
+      name: 'Saved!',
+      semanticLocator: 'form/saved',
+    } as const;
+    const semanticClone = {
+      ...first,
+      backendNodeId: 30,
+    } as const;
+    expect(store.reconcileSnapshot(7, [semanticClone, movedExact])).toEqual(['ref_3', 'ref_1']);
+
+    // mergeSnapshot updates/adds scoped refs without evicting existing unrelated refs.
+    const scopedNew = {
+      ...ELEMENT,
+      backendNodeId: 40,
+      role: 'textbox',
+      name: 'Notes',
+      semanticLocator: 'form/notes',
+    } as const;
+    expect(store.mergeSnapshot(7, [scopedNew])).toEqual(['ref_4']);
+    expect(store.resolve('ref_1', 7)).toMatchObject({ backendNodeId: 10 });
+    expect(store.resolve('ref_3', 7)).toMatchObject({ backendNodeId: 30 });
+    expect(store.resolve('ref_4', 7)).toMatchObject({ backendNodeId: 40 });
+  });
 });

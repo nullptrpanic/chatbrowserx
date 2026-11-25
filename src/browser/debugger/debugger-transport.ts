@@ -1,3 +1,5 @@
+import { isAbortFailure } from '../../shared/net/http-failure';
+
 const CDP_PROTOCOL_VERSION = '1.3';
 const MAX_METHOD_LENGTH = 160;
 const MAX_SESSION_ID_LENGTH = 512;
@@ -203,7 +205,8 @@ export class ChromeDebuggerTransport implements DebuggerTransport {
         () => this.#api.attach({ tabId }, CDP_PROTOCOL_VERSION),
         COMMAND_TIMEOUT_MS,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof DebuggerTransportError) throw error;
       throw new DebuggerTransportError('ATTACH_FAILED', 'The browser tab could not be attached.');
     }
   }
@@ -212,7 +215,8 @@ export class ChromeDebuggerTransport implements DebuggerTransport {
     validateSession({ tabId });
     try {
       await boundedNativeCall(() => this.#api.detach({ tabId }), CLEANUP_TIMEOUT_MS);
-    } catch {
+    } catch (error) {
+      if (error instanceof DebuggerTransportError) throw error;
       throw new DebuggerTransportError('DETACH_FAILED', 'The browser tab could not be detached.');
     }
   }
@@ -238,11 +242,7 @@ export class ChromeDebuggerTransport implements DebuggerTransport {
         signal,
       )) as TResult;
     } catch (error) {
-      if (
-        error instanceof DebuggerTransportError ||
-        (error instanceof DOMException && error.name === 'AbortError')
-      )
-        throw error;
+      if (error instanceof DebuggerTransportError || isAbortFailure(error)) throw error;
       throw new DebuggerTransportError(
         'COMMAND_FAILED',
         'The browser command could not be completed.',

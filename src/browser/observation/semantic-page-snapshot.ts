@@ -10,13 +10,12 @@ export const SEMANTIC_SNAPSHOT_STYLES = [
   'pointer-events',
   'overflow-x',
   'overflow-y',
+  'position',
 ] as const;
 
 export type SemanticAction = 'click' | 'set_checked' | 'type' | 'select' | 'scroll';
 
 export interface SemanticPageEntry {
-  /** Snapshot-local native identity used only for safe deltas; never serialized to the model. */
-  readonly identity: string;
   readonly depth: number;
   readonly role: string;
   readonly name: string;
@@ -38,28 +37,15 @@ export interface SemanticPageEntry {
   readonly inViewport?: boolean;
 }
 
-type SerializableSemanticPageEntry = Omit<SemanticPageEntry, 'identity'>;
-
-function semanticPageEntry(
-  identity: string,
-  entry: SerializableSemanticPageEntry,
-): SemanticPageEntry {
-  return Object.defineProperty(entry, 'identity', {
-    value: identity,
-    enumerable: false,
-  }) as SemanticPageEntry;
+interface InternalSemanticEntry {
+  readonly identity: string;
+  readonly domBackendNodeId?: number;
+  readonly entry: SemanticPageEntry;
 }
 
-function semanticPageTarget(
-  target: Omit<SemanticPageTarget, 'paintOrder'>,
-  paintOrder: number | undefined,
-): SemanticPageTarget {
-  return paintOrder === undefined
-    ? target
-    : (Object.defineProperty(target, 'paintOrder', {
-        value: paintOrder,
-        enumerable: false,
-      }) as SemanticPageTarget);
+interface InternalSemanticTarget {
+  readonly target: SemanticPageTarget;
+  readonly paintOrder?: number;
 }
 
 export interface SemanticPageTarget {
@@ -75,8 +61,6 @@ export interface SemanticPageTarget {
   readonly scrollMetrics?: SemanticScrollMetrics;
   /** Internal direct ownership evidence; compact model entries never serialize DOM ancestry. */
   readonly scrollParentBackendNodeId?: number;
-  /** Internal top-layer ranking evidence; never serialized into the model-visible result. */
-  readonly paintOrder?: number;
 }
 
 export interface SemanticScrollMetrics {
@@ -89,7 +73,11 @@ export interface SemanticScrollMetrics {
 
 export interface SemanticPageSnapshot {
   readonly entries: readonly SemanticPageEntry[];
+  /** Snapshot-local native identities aligned 1:1 with `entries`; never serialized to the model. */
+  readonly entryIdentities: readonly string[];
   readonly targets: readonly SemanticPageTarget[];
+  /** Internal top-layer ranking evidence aligned 1:1 with `targets`; never serialized to the model. */
+  readonly targetPaintOrders: readonly (number | undefined)[];
   readonly hasVisualSurface: boolean;
   readonly scrollOwnerProbes: readonly SemanticScrollOwnerProbe[];
   readonly scope?: {
@@ -135,6 +123,7 @@ interface SnapshotDomNode {
   readonly inputChecked: boolean;
   readonly optionSelected: boolean;
   readonly cursor: string;
+  readonly position: string;
   readonly visible: boolean;
   readonly paintOrder?: number;
   readonly clipsOverflowX: boolean;
@@ -352,78 +341,90 @@ function preferredEntryRole(current: string, incoming: string): string {
 }
 
 function compactTargetEntries(
-  entries: readonly SemanticPageEntry[],
-  targets: readonly SemanticPageTarget[],
-): Pick<SemanticPageSnapshot, 'entries' | 'targets'> {
-  const compactedEntries: SemanticPageEntry[] = [];
+  entries: readonly InternalSemanticEntry[],
+  targets: readonly InternalSemanticTarget[],
+): Pick<SemanticPageSnapshot, 'entries' | 'entryIdentities' | 'targets' | 'targetPaintOrders'> {
+  const compactedEntries: InternalSemanticEntry[] = [];
   const entryIndexByTarget = new Map<number, number>();
 
-  for (const entry of entries) {
+  for (const wrapped of entries) {
+    const entry = wrapped.entry;
     const targetIndex = entry.targetIndex;
     if (targetIndex === undefined) {
-      compactedEntries.push(entry);
+      compactedEntries.push(wrapped);
       continue;
     }
     const existingIndex = entryIndexByTarget.get(targetIndex);
     if (existingIndex === undefined) {
       entryIndexByTarget.set(targetIndex, compactedEntries.length);
-      compactedEntries.push(entry);
+      compactedEntries.push(wrapped);
       continue;
     }
-    const existing = compactedEntries[existingIndex];
-    if (!existing) continue;
-    compactedEntries[existingIndex] = semanticPageEntry(existing.identity, {
-      depth: Math.min(existing.depth, entry.depth),
-      role: preferredEntryRole(existing.role, entry.role),
-      name: mergedEntryName(existing.name, entry.name),
-      targetIndex,
-      ...(existing.context === undefined && entry.context === undefined
-        ? {}
-        : { context: existing.context ?? entry.context }),
-      ...(existing.hierarchy === undefined && entry.hierarchy === undefined
-        ? {}
-        : { hierarchy: existing.hierarchy ?? entry.hierarchy }),
-      ...(existing.domContext === undefined && entry.domContext === undefined
-        ? {}
-        : { domContext: existing.domContext ?? entry.domContext }),
-      ...((existing.state?.length ?? 0) + (entry.state?.length ?? 0) === 0
+    const existingWrapped = compactedEntries[existingIndex];
+    if (!existingWrapped) continue;
+    const existing = existingWrapped.entry;
+    compactedEntries[existingIndex] = {
+      identity: existingWrapped.identity,
+      ...(existingWrapped.domBackendNodeId === undefined && wrapped.domBackendNodeId === undefined
         ? {}
         : {
-            state: uniqueState([...(existing.state ?? []), ...(entry.state ?? [])]),
+            domBackendNodeId: existingWrapped.domBackendNodeId ?? wrapped.domBackendNodeId,
           }),
-      ...((existing.actions?.length ?? 0) + (entry.actions?.length ?? 0) === 0
-        ? {}
-        : {
-            actions: [...new Set([...(existing.actions ?? []), ...(entry.actions ?? [])])],
-          }),
-      ...(existing.frame === undefined && entry.frame === undefined
-        ? {}
-        : { frame: existing.frame ?? entry.frame }),
-      ...(existing.inViewport === undefined && entry.inViewport === undefined
-        ? {}
-        : {
-            inViewport: existing.inViewport === true || entry.inViewport === true,
-          }),
-    });
+      entry: {
+        depth: Math.min(existing.depth, entry.depth),
+        role: preferredEntryRole(existing.role, entry.role),
+        name: mergedEntryName(existing.name, entry.name),
+        targetIndex,
+        ...(existing.context === undefined && entry.context === undefined
+          ? {}
+          : { context: existing.context ?? entry.context }),
+        ...(existing.hierarchy === undefined && entry.hierarchy === undefined
+          ? {}
+          : { hierarchy: existing.hierarchy ?? entry.hierarchy }),
+        ...(existing.domContext === undefined && entry.domContext === undefined
+          ? {}
+          : { domContext: existing.domContext ?? entry.domContext }),
+        ...((existing.state?.length ?? 0) + (entry.state?.length ?? 0) === 0
+          ? {}
+          : {
+              state: uniqueState([...(existing.state ?? []), ...(entry.state ?? [])]),
+            }),
+        ...((existing.actions?.length ?? 0) + (entry.actions?.length ?? 0) === 0
+          ? {}
+          : {
+              actions: [...new Set([...(existing.actions ?? []), ...(entry.actions ?? [])])],
+            }),
+        ...(existing.frame === undefined && entry.frame === undefined
+          ? {}
+          : { frame: existing.frame ?? entry.frame }),
+        ...(existing.inViewport === undefined && entry.inViewport === undefined
+          ? {}
+          : {
+              inViewport: existing.inViewport === true || entry.inViewport === true,
+            }),
+      },
+    };
   }
 
-  const compactedTargets = targets.map((target, targetIndex) => {
+  const compactedTargets = targets.map((wrapped, targetIndex) => {
     const entryIndex = entryIndexByTarget.get(targetIndex);
-    const entry = entryIndex === undefined ? undefined : compactedEntries[entryIndex];
+    const entry = entryIndex === undefined ? undefined : compactedEntries[entryIndex]?.entry;
     return entry === undefined
-      ? target
-      : semanticPageTarget(
-          {
-            ...target,
-            role: entry.role,
-            name: entry.name,
-            state: [...(entry.state ?? [])],
-            actions: [...(entry.actions ?? [])],
-          },
-          target.paintOrder,
-        );
+      ? wrapped.target
+      : {
+          ...wrapped.target,
+          role: entry.role,
+          name: entry.name,
+          state: [...(entry.state ?? [])],
+          actions: [...(entry.actions ?? [])],
+        };
   });
-  return { entries: compactedEntries, targets: compactedTargets };
+  return {
+    entries: compactedEntries.map((wrapped) => wrapped.entry),
+    entryIdentities: compactedEntries.map((wrapped) => wrapped.identity),
+    targets: compactedTargets,
+    targetPaintOrders: targets.map((wrapped) => wrapped.paintOrder),
+  };
 }
 
 function viewportMembership(
@@ -562,6 +563,7 @@ function snapshotDomNodes(
       const bounds = layout?.bounds;
       const overflowX = styles['overflow-x']?.trim().toLowerCase() ?? '';
       const overflowY = styles['overflow-y']?.trim().toLowerCase() ?? '';
+      const position = styles.position?.trim().toLowerCase() ?? '';
       const scrollRect = layout?.scrollRect;
       const clientRect = layout?.clientRect;
       const scrollableOverflow = (value: string): boolean =>
@@ -584,6 +586,7 @@ function snapshotDomNodes(
         inputChecked: inputChecked.has(nodeIndex),
         optionSelected: optionSelected.has(nodeIndex),
         cursor: styles.cursor ?? '',
+        position,
         clipsOverflowX: clipsOverflow(overflowX),
         clipsOverflowY: clipsOverflow(overflowY),
         scrollableX:
@@ -675,13 +678,25 @@ function clippedPaintBounds(
     true,
     true,
   );
+  if (node.position === 'fixed') return clipped;
+  let skipNonPositioned = node.position === 'absolute';
   let ancestor = node.parent;
   while (clipped && ancestor) {
-    if (ancestor.clipsOverflowX || ancestor.clipsOverflowY) {
-      const clip = ancestor.clientRect ?? ancestor.bounds;
-      if (clip) {
-        clipped = intersectBounds(clipped, clip, ancestor.clipsOverflowX, ancestor.clipsOverflowY);
+    const ancestorPositioned = ancestor.position !== '' && ancestor.position !== 'static';
+    if (!skipNonPositioned || ancestorPositioned) {
+      if (ancestor.clipsOverflowX || ancestor.clipsOverflowY) {
+        const clip = ancestor.clientRect ?? ancestor.bounds;
+        if (clip) {
+          clipped = intersectBounds(
+            clipped,
+            clip,
+            ancestor.clipsOverflowX,
+            ancestor.clipsOverflowY,
+          );
+        }
       }
+      if (ancestor.position === 'fixed') break;
+      skipNonPositioned = ancestor.position === 'absolute';
     }
     ancestor = ancestor.parent;
   }
@@ -1491,8 +1506,8 @@ export function buildSemanticPageSnapshot(
         : [],
     ),
   );
-  const entries: SemanticPageEntry[] = [];
-  const targets: SemanticPageTarget[] = [];
+  const entries: InternalSemanticEntry[] = [];
+  const targets: InternalSemanticTarget[] = [];
   const targetIndexes = new Map<number, number>();
   const seenEntries = new Set<string>();
   const representedDomBackendIds = new Set<number>();
@@ -1631,26 +1646,26 @@ export function buildSemanticPageSnapshot(
           scrollMetrics === undefined
             ? undefined
             : nearestScrollableAncestorBackendNodeId(targetDomNode);
-        targets.push(
-          semanticPageTarget(
-            {
-              backendNodeId: targetDomNode.backendNodeId,
-              ...(selectable === undefined ||
-              selectable.node.backendNodeId === targetDomNode.backendNodeId
-                ? {}
-                : { stateBackendNodeId: selectable.node.backendNodeId }),
-              documentFrameId: targetDomNode.documentFrameId,
-              role: effectiveRole,
-              name,
-              semanticLocator: semanticLocatorFor(node, targetDomNode, effectiveRole, name, axById),
-              state,
-              actions,
-              ...(scrollMetrics === undefined ? {} : { scrollMetrics }),
-              ...(scrollParentBackendNodeId === undefined ? {} : { scrollParentBackendNodeId }),
-            },
-            targetDomNode.paintOrder,
-          ),
-        );
+        targets.push({
+          target: {
+            backendNodeId: targetDomNode.backendNodeId,
+            ...(selectable === undefined ||
+            selectable.node.backendNodeId === targetDomNode.backendNodeId
+              ? {}
+              : { stateBackendNodeId: selectable.node.backendNodeId }),
+            documentFrameId: targetDomNode.documentFrameId,
+            role: effectiveRole,
+            name,
+            semanticLocator: semanticLocatorFor(node, targetDomNode, effectiveRole, name, axById),
+            state,
+            actions,
+            ...(scrollMetrics === undefined ? {} : { scrollMetrics }),
+            ...(scrollParentBackendNodeId === undefined ? {} : { scrollParentBackendNodeId }),
+          },
+          ...(targetDomNode.paintOrder === undefined
+            ? {}
+            : { paintOrder: targetDomNode.paintOrder }),
+        });
       }
     }
 
@@ -1665,24 +1680,23 @@ export function buildSemanticPageSnapshot(
       targetIndex === undefined ? [] : semanticOwnerContext(targetDomNode, axByBackendId);
     const hierarchy = explicitHierarchy(domNode, node);
     const domContext = hierarchy ? undefined : rawDomContext(targetDomNode ?? domNode);
-    entries.push(
-      semanticPageEntry(
-        `${input.frame}:ax:${backendNodeId === undefined ? node.nodeId : String(backendNodeId)}`,
-        {
-          depth: depthOf(node, axById),
-          role: effectiveRole,
-          name,
-          ...(targetIndex === undefined ? {} : { targetIndex }),
-          ...(context.length === 0 ? {} : { context }),
-          ...(hierarchy === undefined ? {} : { hierarchy }),
-          ...(domContext === undefined ? {} : { domContext }),
-          ...(state.length === 0 ? {} : { state }),
-          ...(actions.length === 0 ? {} : { actions }),
-          ...(input.frame === 'main' ? {} : { frame: input.frame }),
-          ...(inViewport === undefined ? {} : { inViewport }),
-        },
-      ),
-    );
+    entries.push({
+      identity: `${input.frame}:ax:${node.nodeId}`,
+      ...(domNode === undefined ? {} : { domBackendNodeId: domNode.backendNodeId }),
+      entry: {
+        depth: depthOf(node, axById),
+        role: effectiveRole,
+        name,
+        ...(targetIndex === undefined ? {} : { targetIndex }),
+        ...(context.length === 0 ? {} : { context }),
+        ...(hierarchy === undefined ? {} : { hierarchy }),
+        ...(domContext === undefined ? {} : { domContext }),
+        ...(state.length === 0 ? {} : { state }),
+        ...(actions.length === 0 ? {} : { actions }),
+        ...(input.frame === 'main' ? {} : { frame: input.frame }),
+        ...(inViewport === undefined ? {} : { inViewport }),
+      },
+    });
     if (domNode) representedDomBackendIds.add(domNode.backendNodeId);
   }
 
@@ -1699,15 +1713,17 @@ export function buildSemanticPageSnapshot(
     if (!editableRole && !scrollable && !clickable) {
       if (!representedDomBackendIds.has(domNode.backendNodeId) && isContentImage(domNode)) {
         const inViewport = viewportMembership(domNode, input.viewport);
-        entries.push(
-          semanticPageEntry(`${input.frame}:dom:${String(domNode.backendNodeId)}`, {
+        entries.push({
+          identity: `${input.frame}:dom:${String(domNode.backendNodeId)}`,
+          domBackendNodeId: domNode.backendNodeId,
+          entry: {
             depth: domDepth(domNode),
             role: 'image',
             name: syntheticImageName(domNode),
             ...(input.frame === 'main' ? {} : { frame: input.frame }),
             ...(inViewport === undefined ? {} : { inViewport }),
-          }),
-        );
+          },
+        });
         representedDomBackendIds.add(domNode.backendNodeId);
       }
       continue;
@@ -1761,24 +1777,24 @@ export function buildSemanticPageSnapshot(
     const scrollParentBackendNodeId =
       scrollMetrics === undefined ? undefined : nearestScrollableAncestorBackendNodeId(domNode);
     targetIndexes.set(domNode.backendNodeId, targetIndex);
-    targets.push(
-      semanticPageTarget(
-        {
-          backendNodeId: domNode.backendNodeId,
-          documentFrameId: domNode.documentFrameId,
-          role,
-          name,
-          semanticLocator: syntheticSemanticLocator(domNode, role, name),
-          state,
-          actions,
-          ...(scrollMetrics === undefined ? {} : { scrollMetrics }),
-          ...(scrollParentBackendNodeId === undefined ? {} : { scrollParentBackendNodeId }),
-        },
-        domNode.paintOrder,
-      ),
-    );
-    entries.push(
-      semanticPageEntry(`${input.frame}:dom:${String(domNode.backendNodeId)}`, {
+    targets.push({
+      target: {
+        backendNodeId: domNode.backendNodeId,
+        documentFrameId: domNode.documentFrameId,
+        role,
+        name,
+        semanticLocator: syntheticSemanticLocator(domNode, role, name),
+        state,
+        actions,
+        ...(scrollMetrics === undefined ? {} : { scrollMetrics }),
+        ...(scrollParentBackendNodeId === undefined ? {} : { scrollParentBackendNodeId }),
+      },
+      ...(domNode.paintOrder === undefined ? {} : { paintOrder: domNode.paintOrder }),
+    });
+    entries.push({
+      identity: `${input.frame}:dom:${String(domNode.backendNodeId)}`,
+      domBackendNodeId: domNode.backendNodeId,
+      entry: {
         depth: domDepth(domNode),
         role,
         name,
@@ -1790,8 +1806,8 @@ export function buildSemanticPageSnapshot(
         actions,
         ...(input.frame === 'main' ? {} : { frame: input.frame }),
         ...(inViewport === undefined ? {} : { inViewport }),
-      }),
-    );
+      },
+    });
   }
 
   const scrollOwnerProbes = [...new Set(input.scrollOwnerBackendNodeIds ?? [])].flatMap(
@@ -1811,11 +1827,11 @@ export function buildSemanticPageSnapshot(
   return {
     ...compactTargetEntries(
       scope
-        ? entries.filter((entry) => {
+        ? entries.filter((wrapped) => {
             const backendNodeId =
-              entry.targetIndex === undefined
-                ? Number(entry.identity.split(':').at(-1))
-                : targets[entry.targetIndex]?.backendNodeId;
+              wrapped.entry.targetIndex === undefined
+                ? wrapped.domBackendNodeId
+                : targets[wrapped.entry.targetIndex]?.target.backendNodeId;
             const node =
               backendNodeId === undefined ? undefined : domByBackendId.get(backendNodeId);
             if (!node) return false;

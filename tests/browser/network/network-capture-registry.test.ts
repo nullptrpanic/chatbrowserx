@@ -88,7 +88,9 @@ function registry(
   return new NetworkCaptureRegistry({
     sessions: { ensure: vi.fn(async () => snapshot()) },
     transport: debuggerTransport.api,
-    ids: { create: create ?? ((prefix: string) => `${prefix}_${String(++id)}`) },
+    ids: {
+      create: create ?? ((prefix: string) => `${prefix}_${String(++id)}`),
+    },
     clock: { now: () => ++now },
   });
 }
@@ -179,7 +181,9 @@ describe('NetworkCaptureRegistry', () => {
     await expect(capture.get(7, [input])).resolves.toEqual([
       expect.objectContaining({ ok: true, requestId: 'networkRequest_1' }),
     ]);
-    await expect(capture.get(8, [input])).rejects.toMatchObject({ code: 'NETWORK_CAPTURE_LOST' });
+    await expect(capture.get(8, [input])).rejects.toMatchObject({
+      code: 'NETWORK_CAPTURE_LOST',
+    });
   });
 
   it('uses compact references with exact legacy lookup and never repairs a mistyped ID', async () => {
@@ -201,7 +205,11 @@ describe('NetworkCaptureRegistry', () => {
     expect(ref.length).toBeLessThanOrEqual(16);
     expect(ref).not.toBe(raw);
     await expect(capture.get(7, [input(ref), input(raw)])).resolves.toMatchObject([
-      { ok: true, requestId: ref, request: { requestId: ref, url: 'https://api.test/one' } },
+      {
+        ok: true,
+        requestId: ref,
+        request: { requestId: ref, url: 'https://api.test/one' },
+      },
     ]);
     await expect(capture.get(7, [input(raw)])).resolves.toMatchObject([
       { ok: true, requestId: raw, request: { requestId: raw } },
@@ -319,15 +327,21 @@ describe('NetworkCaptureRegistry', () => {
     expect(first.message).toContain('network.capture with action=stop');
     expect(first.message).toContain('network.list to discover request IDs');
     expect(second).toMatchObject({ alreadyActive: true });
-    expect(debuggerTransport.send).toHaveBeenCalledWith({ tabId: 7 }, 'Network.enable', {
-      maxTotalBufferSize: 10_485_760,
-      maxResourceBufferSize: 1_048_576,
-      maxPostDataSize: 0,
-    });
+    expect(debuggerTransport.send).toHaveBeenCalledWith(
+      { tabId: 7 },
+      'Network.enable',
+      {
+        maxTotalBufferSize: 10_485_760,
+        maxResourceBufferSize: 1_048_576,
+        maxPostDataSize: 0,
+      },
+      expect.any(AbortSignal),
+    );
     expect(debuggerTransport.send).toHaveBeenCalledWith(
       { tabId: 7, sessionId: 'session_frame_1' },
       'Network.enable',
       expect.any(Object),
+      expect.any(AbortSignal),
     );
     expect(
       debuggerTransport.send.mock.calls.filter(([, method]) => method === 'Network.enable'),
@@ -773,7 +787,10 @@ describe('NetworkCaptureRegistry', () => {
         };
       }
       if (method === 'Network.getResponseBody') {
-        return { body: JSON.stringify({ nested: [fields] }), base64Encoded: false };
+        return {
+          body: JSON.stringify({ nested: [fields] }),
+          base64Encoded: false,
+        };
       }
       return {};
     });
@@ -1218,6 +1235,111 @@ describe('NetworkCaptureRegistry', () => {
     debuggerTransport.detach({ tabId: 7 });
     await expect(capture.list(7, '', 10, 'recent', '')).rejects.toMatchObject({
       code: 'NETWORK_CAPTURE_LOST',
+    });
+  });
+
+  it('truncates multi-byte UTF-8 safely, marks clipped JSON as truncated, and reports active state', async () => {
+    const debuggerTransport = transport();
+    const capture = registry(debuggerTransport);
+    expect(capture.isActive(7)).toBe(false);
+    await capture.start(7, new AbortController().signal);
+    expect(capture.isActive(7)).toBe(true);
+
+    const emojiBody = `a${'🚀'.repeat(17_000)}`;
+    let nested: unknown = { leaf: 1 };
+    for (let depth = 0; depth < 25; depth += 1) {
+      nested = { child: nested };
+    }
+    const deepJson = JSON.stringify(nested);
+    debuggerTransport.send.mockImplementation(
+      async (
+        _session: DebuggerSession,
+        method: string,
+        params?: Readonly<Record<string, unknown>>,
+      ) => {
+        if (method === 'Network.getResponseBody' && params?.requestId === 'cdp_utf8') {
+          return { body: emojiBody, base64Encoded: false };
+        }
+        if (method === 'Network.getResponseBody' && params?.requestId === 'cdp_deep') {
+          return { body: deepJson, base64Encoded: false };
+        }
+        return {};
+      },
+    );
+
+    request(debuggerTransport, 'cdp_utf8', 'https://api.test/emoji');
+    debuggerTransport.event({ tabId: 7 }, 'Network.responseReceived', {
+      requestId: 'cdp_utf8',
+      timestamp: 1.1,
+      type: 'Fetch',
+      response: {
+        url: 'https://api.test/emoji',
+        status: 200,
+        statusText: 'OK',
+        mimeType: 'text/plain',
+        headers: {},
+      },
+    });
+    debuggerTransport.event({ tabId: 7 }, 'Network.loadingFinished', {
+      requestId: 'cdp_utf8',
+      timestamp: 1.2,
+      encodedDataLength: 16_000,
+    });
+
+    request(debuggerTransport, 'cdp_deep', 'https://api.test/deep');
+    debuggerTransport.event({ tabId: 7 }, 'Network.responseReceived', {
+      requestId: 'cdp_deep',
+      timestamp: 1.3,
+      type: 'Fetch',
+      response: {
+        url: 'https://api.test/deep',
+        status: 200,
+        statusText: 'OK',
+        mimeType: 'application/json',
+        headers: {},
+      },
+    });
+    debuggerTransport.event({ tabId: 7 }, 'Network.loadingFinished', {
+      requestId: 'cdp_deep',
+      timestamp: 1.4,
+      encodedDataLength: deepJson.length,
+    });
+
+    await capture.stop(7);
+    expect(capture.isActive(7)).toBe(false);
+
+    const listed = await capture.list(7, '', 10, 'recent', '');
+    const utf8Id = listed.requests.find((entry) => entry.url.endsWith('/emoji'))?.requestId;
+    const deepId = listed.requests.find((entry) => entry.url.endsWith('/deep'))?.requestId;
+    expect(utf8Id).toBeDefined();
+    expect(deepId).toBeDefined();
+
+    const [utf8Result, deepResult] = await capture.get(7, [
+      {
+        requestId: utf8Id as string,
+        includeRequestBody: false,
+        includeResponseBody: true,
+      },
+      {
+        requestId: deepId as string,
+        includeRequestBody: false,
+        includeResponseBody: true,
+      },
+    ]);
+    expect(utf8Result).toMatchObject({
+      ok: true,
+      request: {
+        responseBody: { available: true, truncated: true },
+      },
+    });
+    if (utf8Result?.ok && utf8Result.request.responseBody?.text) {
+      expect(utf8Result.request.responseBody.text).not.toContain('\uFFFD');
+    }
+    expect(deepResult).toMatchObject({
+      ok: true,
+      request: {
+        responseBody: { available: true, truncated: true },
+      },
     });
   });
 });

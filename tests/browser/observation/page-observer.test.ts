@@ -55,7 +55,12 @@ it('aborts an interactive inspection while native snapshot calls are stalled', a
     onDetach: { addListener: () => undefined, removeListener: () => undefined },
   });
   const observer = new PageObserver({
-    sessions: sessions({ tabId: 7, generation: 1, root: { tabId: 7 }, children: new Map() }),
+    sessions: sessions({
+      tabId: 7,
+      generation: 1,
+      root: { tabId: 7 },
+      children: new Map(),
+    }),
     transport,
     content: CONTENT,
     refs: new ElementRefStore({ create: () => 'ref-test' }),
@@ -180,7 +185,11 @@ function virtualDocumentDomSnapshot(
 function frameOwnerDomSnapshot() {
   const snapshot = multipleScrollContainersDomSnapshot([
     { label: 'Outer pages', bounds: [0, 0, 1_000, 700], scrollHeight: 5_000 },
-    { label: 'Embedded document', bounds: [100, 100, 800, 500], scrollHeight: 500 },
+    {
+      label: 'Embedded document',
+      bounds: [100, 100, 800, 500],
+      scrollHeight: 500,
+    },
   ]);
   const document_ = snapshot.documents[0];
   if (!document_) throw new Error('Fixture document is missing.');
@@ -376,7 +385,12 @@ describe('PageObserver', () => {
     let name = 'Report';
     let loader = 'loader-1';
     const observer = new PageObserver({
-      sessions: sessions({ tabId: 7, generation: 1, root: { tabId: 7 }, children: new Map() }),
+      sessions: sessions({
+        tabId: 7,
+        generation: 1,
+        root: { tabId: 7 },
+        children: new Map(),
+      }),
       transport: debuggerTransport((_session, method) => {
         if (method === 'Accessibility.getFullAXTree')
           return {
@@ -407,7 +421,9 @@ describe('PageObserver', () => {
     });
     expect(JSON.stringify(changed.data)).toContain('"level":2');
     expect(changed.data.unchanged).not.toBe(true);
-    const scoped = await observer.inspect(7, 'interactive_deep', signal, { ref: 'ref_scope' });
+    const scoped = await observer.inspect(7, 'interactive_deep', signal, {
+      ref: 'ref_scope',
+    });
     expect(scoped.data).toMatchObject({
       scope: {
         ref: 'ref_scope',
@@ -506,6 +522,7 @@ describe('PageObserver', () => {
           'pointer-events',
           'overflow-x',
           'overflow-y',
+          'position',
         ],
         includeDOMRects: true,
         includePaintOrder: true,
@@ -860,7 +877,9 @@ describe('PageObserver', () => {
               backendDOMNodeId: i + 11,
               ignored: false,
               role: { value: 'button' },
-              name: { value: i === count - 1 ? 'Visible answer' : `Earlier answer ${String(i)}` },
+              name: {
+                value: i === count - 1 ? 'Visible answer' : `Earlier answer ${String(i)}`,
+              },
             })),
           };
         }
@@ -894,18 +913,31 @@ describe('PageObserver', () => {
       });
       let sequence = 0;
       const observer = new PageObserver({
-        sessions: sessions({ tabId: 7, generation: 1, root: { tabId: 7 }, children: new Map() }),
+        sessions: sessions({
+          tabId: 7,
+          generation: 1,
+          root: { tabId: 7 },
+          children: new Map(),
+        }),
         transport,
         content: CONTENT,
-        refs: new ElementRefStore({ create: () => `ref_${String(++sequence)}` }),
+        refs: new ElementRefStore({
+          create: () => `ref_${String(++sequence)}`,
+        }),
       });
       const result = await observer.inspect(7, 'interactive', new AbortController().signal);
       expect(result.data.elements).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ n: 'Visible answer', ref: expect.any(String) }),
+          expect.objectContaining({
+            n: 'Visible answer',
+            ref: expect.any(String),
+          }),
         ]),
       );
-      expect(result.data.coverage).toMatchObject({ moreBefore: true, moreAfter: true });
+      expect(result.data.coverage).toMatchObject({
+        moreBefore: true,
+        moreAfter: true,
+      });
     },
   );
 
@@ -944,7 +976,12 @@ describe('PageObserver', () => {
         if (method === 'Page.getLayoutMetrics') {
           if (!layoutAvailable) throw new Error('Layout metrics are unavailable.');
           return {
-            visualViewport: { pageX: 0, pageY: 0, clientWidth: 1_200, clientHeight: 800 },
+            visualViewport: {
+              pageX: 0,
+              pageY: 0,
+              clientWidth: 1_200,
+              clientHeight: 800,
+            },
             contentSize: { x: 0, y: 0, width: 1_200, height: 800 },
           };
         }
@@ -956,7 +993,9 @@ describe('PageObserver', () => {
         sessions: sessions(snapshot),
         transport,
         content: CONTENT,
-        refs: new ElementRefStore({ create: () => refs.shift() ?? 'unexpected_ref' }),
+        refs: new ElementRefStore({
+          create: () => refs.shift() ?? 'unexpected_ref',
+        }),
       });
 
       const result = await observer.inspect(7, 'interactive', new AbortController().signal);
@@ -2612,7 +2651,9 @@ describe('PageObserver', () => {
                 backendDOMNodeId: 1,
                 ignored: false,
                 role: { value: 'RootWebArea' },
-                name: { value: session.sessionId ? 'Child document' : 'Outer document' },
+                name: {
+                  value: session.sessionId ? 'Child document' : 'Outer document',
+                },
               },
             ],
           };
@@ -2630,7 +2671,12 @@ describe('PageObserver', () => {
         if (method === 'Page.getLayoutMetrics') {
           if (!layoutAvailable) throw new Error('Layout metrics are unavailable.');
           return {
-            visualViewport: { pageX: 0, pageY: 0, clientWidth: 1_200, clientHeight: 800 },
+            visualViewport: {
+              pageX: 0,
+              pageY: 0,
+              clientWidth: 1_200,
+              clientHeight: 800,
+            },
             contentSize: { x: 0, y: 0, width: 1_200, height: 800 },
           };
         }
@@ -2648,7 +2694,9 @@ describe('PageObserver', () => {
         sessions: sessions(snapshot),
         transport,
         content: CONTENT,
-        refs: new ElementRefStore({ create: () => ids.shift() ?? 'unexpected_ref' }),
+        refs: new ElementRefStore({
+          create: () => ids.shift() ?? 'unexpected_ref',
+        }),
       });
 
       const result = await observer.inspect(7, 'interactive', new AbortController().signal);

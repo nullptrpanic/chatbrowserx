@@ -1,5 +1,6 @@
 import type { Protocol } from 'devtools-protocol';
 import type { AttachmentSource } from '../../attachments/attachment-types';
+import { isAbortFailure } from '../../shared/net/http-failure';
 import {
   withDebuggerSignal,
   type DebuggerSession,
@@ -356,6 +357,11 @@ function interactiveCandidateIndexes(
 ): readonly number[] {
   const reservedEditableIndexes = new Set(reservedEditableEntryIndexes(entries));
   const reservedScrollIndexes = new Set(reservedScrollEntryIndexes(entries, targets));
+  const frameRankByName = new Map<string, number>([['main', 0]]);
+  for (const entry of entries) {
+    const frame = entry.frame ?? 'main';
+    if (!frameRankByName.has(frame)) frameRankByName.set(frame, frameRankByName.size);
+  }
   const visualPriority = (left: number, right: number): number => {
     const leftEntry = entries[left];
     const rightEntry = entries[right];
@@ -364,7 +370,10 @@ function interactiveCandidateIndexes(
       entry.inViewport === true ? 0 : entry.inViewport === undefined ? 1 : 2;
     const viewportDifference = viewportRank(leftEntry) - viewportRank(rightEntry);
     if (viewportDifference !== 0) return viewportDifference;
-    if ((leftEntry.frame ?? 'main') !== (rightEntry.frame ?? 'main')) return left - right;
+    const frameDifference =
+      (frameRankByName.get(leftEntry.frame ?? 'main') ?? 0) -
+      (frameRankByName.get(rightEntry.frame ?? 'main') ?? 0);
+    if (frameDifference !== 0) return frameDifference;
     const leftPaintOrder =
       leftEntry.targetIndex === undefined ? -1 : (targets[leftEntry.targetIndex]?.paintOrder ?? -1);
     const rightPaintOrder =
@@ -740,6 +749,11 @@ export class PageObserver {
     this.#interactiveSnapshots.clear();
   }
 
+  /** Drops only one tab's interactive delta base when a tab closes or releases ownership. */
+  invalidateTab(tabId: number): void {
+    this.#interactiveSnapshots.delete(tabId);
+  }
+
   async inspect(
     tabId: number,
     mode: 'content' | 'interactive' | 'interactive_deep' | 'screenshot',
@@ -871,6 +885,7 @@ export class PageObserver {
     throwIfAborted(signal);
     const targets: ObservedInteractiveTarget[] = [];
     const entries: SemanticPageEntry[] = [];
+    const entryIdentities: string[] = [];
     const documentEpochParts: string[] = [];
     let hasVisualSurface = false;
     const childBySessionId = new Map(
@@ -903,98 +918,116 @@ export class PageObserver {
       }),
     ];
 
-    const rawSessionObservations = await mapConcurrentOrdered(
+    const maybeSessionObservations = await mapConcurrentOrdered(
       scopedRef
         ? sessionTargets.filter((target) => target.frameTargetId === scopedRef.frameTargetId)
         : sessionTargets,
       MAX_SESSION_OBSERVATION_CONCURRENCY,
       async (sessionTarget) => {
         throwIfAborted(signal);
-        const frameTreePromise = transport.send<Protocol.Page.GetFrameTreeResponse>(
-          sessionTarget.session,
-          'Page.getFrameTree',
-        );
-        const frameOwnersPromise = frameTreePromise.then(async ({ frameTree }) => {
-          const frameOwners = descendantFrames(frameTree).map((frame) => ({
-            frame,
-            session: sessionTarget.session,
-            parentFrameTargetId: sessionTarget.frameTargetId,
-          }));
-          if (sessionTarget.parentSession !== undefined) {
-            frameOwners.push({
-              frame: frameTree.frame,
-              session: sessionTarget.parentSession,
-              parentFrameTargetId: sessionTarget.parentFrameTargetId ?? null,
-            });
-          }
-          const owners = await mapConcurrentOrdered(
-            frameOwners,
-            MAX_SESSION_OBSERVATION_CONCURRENCY,
-            async ({
-              frame,
-              session,
-              parentFrameTargetId,
-            }): Promise<ObservedFrameOwner | undefined> => {
-              try {
-                const { backendNodeId } = await transport.send<Protocol.DOM.GetFrameOwnerResponse>(
-                  session,
-                  'DOM.getFrameOwner',
-                  { frameId: frame.id },
-                );
-                return Number.isInteger(backendNodeId) && backendNodeId > 0
-                  ? {
-                      parentFrameTargetId,
-                      frame,
-                      backendNodeId,
-                    }
-                  : undefined;
-              } catch {
-                return undefined;
-              }
-            },
+        try {
+          const frameTreePromise = transport.send<Protocol.Page.GetFrameTreeResponse>(
+            sessionTarget.session,
+            'Page.getFrameTree',
           );
-          return owners.filter((owner): owner is ObservedFrameOwner => owner !== undefined);
-        });
-        const [tree, domSnapshot, frameTree, metrics, frameOwners] = await Promise.all([
-          transport.send<Protocol.Accessibility.GetFullAXTreeResponse>(
-            sessionTarget.session,
-            'Accessibility.getFullAXTree',
-          ),
-          transport.send<Protocol.DOMSnapshot.CaptureSnapshotResponse>(
-            sessionTarget.session,
-            'DOMSnapshot.captureSnapshot',
-            {
-              computedStyles: [...SEMANTIC_SNAPSHOT_STYLES],
-              includeDOMRects: true,
-              includePaintOrder: true,
-            },
-          ),
-          frameTreePromise,
-          transport
-            .send<Protocol.Page.GetLayoutMetricsResponse>(
+          const frameOwnersPromise = frameTreePromise.then(async ({ frameTree }) => {
+            const frameOwners = descendantFrames(frameTree).map((frame) => ({
+              frame,
+              session: sessionTarget.session,
+              parentFrameTargetId: sessionTarget.frameTargetId,
+            }));
+            if (sessionTarget.parentSession !== undefined) {
+              frameOwners.push({
+                frame: frameTree.frame,
+                session: sessionTarget.parentSession,
+                parentFrameTargetId: sessionTarget.parentFrameTargetId ?? null,
+              });
+            }
+            const owners = await mapConcurrentOrdered(
+              frameOwners,
+              MAX_SESSION_OBSERVATION_CONCURRENCY,
+              async ({
+                frame,
+                session,
+                parentFrameTargetId,
+              }): Promise<ObservedFrameOwner | undefined> => {
+                try {
+                  const { backendNodeId } =
+                    await transport.send<Protocol.DOM.GetFrameOwnerResponse>(
+                      session,
+                      'DOM.getFrameOwner',
+                      { frameId: frame.id },
+                    );
+                  return Number.isInteger(backendNodeId) && backendNodeId > 0
+                    ? {
+                        parentFrameTargetId,
+                        frame,
+                        backendNodeId,
+                      }
+                    : undefined;
+                } catch {
+                  return undefined;
+                }
+              },
+            );
+            return owners.filter((owner): owner is ObservedFrameOwner => owner !== undefined);
+          });
+          const [tree, domSnapshot, frameTree, metrics, frameOwners] = await Promise.all([
+            transport.send<Protocol.Accessibility.GetFullAXTreeResponse>(
               sessionTarget.session,
-              'Page.getLayoutMetrics',
-            )
-            .catch(() => ({}) as Protocol.Page.GetLayoutMetricsResponse),
-          frameOwnersPromise,
-        ]);
-        const loaders = this.#frameLoaders(frameTree.frameTree);
-        const viewport = snapshotViewportFromLayoutMetrics(metrics);
-        return {
-          sessionTarget,
-          loaders,
-          metrics,
-          viewport,
-          topDocumentFrameId: frameTree.frameTree.frame.id,
-          pageUrl:
-            sessionTarget.frame === 'main' && frameTree.frameTree.frame.url.length > 0
-              ? frameTree.frameTree.frame.url.slice(0, 4_096)
-              : null,
-          tree,
-          domSnapshot,
-          frameOwners,
-        };
+              'Accessibility.getFullAXTree',
+            ),
+            transport.send<Protocol.DOMSnapshot.CaptureSnapshotResponse>(
+              sessionTarget.session,
+              'DOMSnapshot.captureSnapshot',
+              {
+                computedStyles: [...SEMANTIC_SNAPSHOT_STYLES],
+                includeDOMRects: true,
+                includePaintOrder: true,
+              },
+            ),
+            frameTreePromise,
+            transport
+              .send<Protocol.Page.GetLayoutMetricsResponse>(
+                sessionTarget.session,
+                'Page.getLayoutMetrics',
+              )
+              .catch(() => ({}) as Protocol.Page.GetLayoutMetricsResponse),
+            frameOwnersPromise,
+          ]);
+          const loaders = this.#frameLoaders(frameTree.frameTree);
+          const viewport = snapshotViewportFromLayoutMetrics(metrics);
+          return {
+            sessionTarget,
+            loaders,
+            metrics,
+            viewport,
+            topDocumentFrameId: frameTree.frameTree.frame.id,
+            pageUrl:
+              sessionTarget.frame === 'main' && frameTree.frameTree.frame.url.length > 0
+                ? frameTree.frameTree.frame.url.slice(0, 4_096)
+                : null,
+            tree,
+            domSnapshot,
+            frameOwners,
+          };
+        } catch (error) {
+          // A failing child OOPIF (for example, an ad iframe unloading mid-inspect) must not fail
+          // the whole page unless it was explicitly targeted or the operation was aborted.
+          if (
+            signal.aborted ||
+            isAbortFailure(error) ||
+            sessionTarget.frameTargetId === null ||
+            scopedRef?.frameTargetId === sessionTarget.frameTargetId
+          ) {
+            throw error;
+          }
+          return undefined;
+        }
       },
+    );
+    const rawSessionObservations = maybeSessionObservations.filter(
+      (item): item is NonNullable<typeof item> => item !== undefined,
     );
 
     if (
@@ -1136,6 +1169,7 @@ export class PageObserver {
                   backendNodeId: target.scrollParentBackendNodeId,
                 });
         localTargetIndexes.set(localIndex, targets.length);
+        const paintOrder = semantic.targetPaintOrders[localIndex];
         targets.push({
           frameTargetId: sessionTarget.frameTargetId,
           documentFrameId: target.documentFrameId,
@@ -1152,22 +1186,25 @@ export class PageObserver {
           frame: sessionTarget.frame,
           ...(target.scrollMetrics === undefined ? {} : { scrollMetrics: target.scrollMetrics }),
           scrollParentTargetKey: scrollParent,
-          ...(target.paintOrder === undefined ? {} : { paintOrder: target.paintOrder }),
+          ...(paintOrder === undefined ? {} : { paintOrder }),
         });
       });
-      entries.push(
-        ...semantic.entries.map((entry) => {
-          if (entry.targetIndex === undefined) return entry;
-          const targetIndex = localTargetIndexes.get(entry.targetIndex);
-          if (targetIndex === undefined) {
-            const { targetIndex: _targetIndex, actions: _actions, ...passive } = entry;
-            void _targetIndex;
-            void _actions;
-            return passive;
-          }
-          return { ...entry, targetIndex };
-        }),
-      );
+      semantic.entries.forEach((entry, localIndex) => {
+        entryIdentities.push(semantic.entryIdentities[localIndex] ?? '');
+        if (entry.targetIndex === undefined) {
+          entries.push(entry);
+          return;
+        }
+        const targetIndex = localTargetIndexes.get(entry.targetIndex);
+        if (targetIndex === undefined) {
+          const { targetIndex: _targetIndex, actions: _actions, ...passive } = entry;
+          void _targetIndex;
+          void _actions;
+          entries.push(passive);
+          return;
+        }
+        entries.push({ ...entry, targetIndex });
+      });
     }
 
     const originalCount = entries.length;
@@ -1192,15 +1229,22 @@ export class PageObserver {
       ) {
         continue;
       }
-      const entryCharacters = JSON.stringify(entry).length + (selectedEntryIndexes.length ? 1 : 0);
+      const entryCharacters =
+        JSON.stringify(
+          compactSemanticEntry(entry, entry.targetIndex === undefined ? undefined : 'e0'),
+        ).length + (selectedEntryIndexes.length ? 1 : 0);
       if (serializedCharacters + entryCharacters > budget.characters) break;
       selectedEntryIndexes.push(entryIndex);
       serializedCharacters += entryCharacters;
       if (entry.targetIndex !== undefined) usedTargetIndexes.add(entry.targetIndex);
     }
-    const boundedEntries = selectedEntryIndexes
-      .toSorted((left, right) => left - right)
-      .flatMap((index) => (entries[index] === undefined ? [] : [entries[index]]));
+    const boundedEntryIndexes = selectedEntryIndexes.toSorted((left, right) => left - right);
+    const boundedEntries = boundedEntryIndexes.flatMap((index) =>
+      entries[index] === undefined ? [] : [entries[index]],
+    );
+    const boundedIdentities = boundedEntryIndexes.flatMap((index) =>
+      entries[index] === undefined ? [] : [entryIdentities[index] ?? ''],
+    );
     const selectedTargetIndexes: number[] = [];
     const selectedTargets: ObservedElementTarget[] = [];
     for (const targetIndex of usedTargetIndexes) {
@@ -1209,7 +1253,9 @@ export class PageObserver {
       selectedTargetIndexes.push(targetIndex);
       selectedTargets.push(target);
     }
-    const refs = this.#dependencies.refs.reconcileSnapshot(tabId, selectedTargets);
+    const refs = scopedRef
+      ? this.#dependencies.refs.mergeSnapshot(tabId, selectedTargets)
+      : this.#dependencies.refs.reconcileSnapshot(tabId, selectedTargets);
     const refByTargetIndex = new Map(
       selectedTargetIndexes.map((targetIndex, index) => [targetIndex, refs[index] ?? '']),
     );
@@ -1247,10 +1293,7 @@ export class PageObserver {
       id: snapshotId,
       documentEpoch: JSON.stringify(documentEpochParts),
       elements,
-      identities: compactEntryIdentities(
-        elements,
-        boundedEntries.map((entry) => entry.identity),
-      ),
+      identities: compactEntryIdentities(elements, boundedIdentities),
       ...(coverage === undefined ? {} : { coverage }),
     };
     const visualFallbackAllowed = selectedTargets.length === 0 || hasVisualSurface;

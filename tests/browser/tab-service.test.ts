@@ -14,9 +14,11 @@ type UpdatedListener = (
 
 function tabsApi(initial: readonly BrowserTabLike[] = []): ChromeTabsApi & {
   emitUpdated(tabId: number, status?: string, url?: string): void;
+  emitRemoved(tabId: number): void;
 } {
   const tabs = new Map(initial.flatMap((tab) => (tab.id === undefined ? [] : [[tab.id, tab]])));
   const listeners = new Set<UpdatedListener>();
+  const removedListeners = new Set<(tabId: number) => void>();
   return {
     query: vi.fn(async () => [...tabs.values()]),
     get: vi.fn(async (tabId) => {
@@ -25,14 +27,25 @@ function tabsApi(initial: readonly BrowserTabLike[] = []): ChromeTabsApi & {
       return tab;
     }),
     create: vi.fn(async ({ url, active }) => {
-      const tab = { id: 91, windowId: 3, url, title: 'New tab', active, status: 'complete' };
+      const tab = {
+        id: 91,
+        windowId: 3,
+        url,
+        title: 'New tab',
+        active,
+        status: 'complete',
+      };
       tabs.set(91, tab);
       return tab;
     }),
     update: vi.fn(async (tabId, changes) => {
       const tab = tabs.get(tabId);
       if (!tab) throw new Error('Raw missing tab');
-      const updated = { ...tab, ...changes, status: changes.url ? 'loading' : tab.status };
+      const updated = {
+        ...tab,
+        ...changes,
+        status: changes.url ? 'loading' : tab.status,
+      };
       tabs.set(tabId, updated);
       return updated;
     }),
@@ -44,6 +57,10 @@ function tabsApi(initial: readonly BrowserTabLike[] = []): ChromeTabsApi & {
       addListener: (listener) => listeners.add(listener),
       removeListener: (listener) => listeners.delete(listener),
     },
+    onRemoved: {
+      addListener: (listener) => removedListeners.add(listener),
+      removeListener: (listener) => removedListeners.delete(listener),
+    },
     emitUpdated(tabId, status, url) {
       const changes = {
         ...(status === undefined ? {} : { status }),
@@ -52,6 +69,10 @@ function tabsApi(initial: readonly BrowserTabLike[] = []): ChromeTabsApi & {
       const tab = { ...tabs.get(tabId), id: tabId, ...changes };
       tabs.set(tabId, tab);
       for (const listener of listeners) listener(tabId, changes, tab);
+    },
+    emitRemoved(tabId) {
+      tabs.delete(tabId);
+      for (const listener of removedListeners) listener(tabId);
     },
   };
 }
@@ -111,11 +132,19 @@ describe('TabService', () => {
       tabId: 7,
       url: 'http://intranet.local/app',
     });
-    await expect(service.open('about:blank', true)).resolves.toMatchObject({ tabId: 91 });
-    await expect(service.activate(7)).resolves.toMatchObject({ tabId: 7, active: true });
+    await expect(service.open('about:blank', true)).resolves.toMatchObject({
+      tabId: 91,
+    });
+    await expect(service.activate(7)).resolves.toMatchObject({
+      tabId: 7,
+      active: true,
+    });
     await service.close(7);
 
-    expect(api.create).toHaveBeenCalledWith({ url: 'about:blank', active: true });
+    expect(api.create).toHaveBeenCalledWith({
+      url: 'about:blank',
+      active: true,
+    });
     expect(api.update).toHaveBeenCalledWith(7, { active: true });
     expect(api.remove).toHaveBeenCalledWith(7);
   });
@@ -130,7 +159,9 @@ describe('TabService', () => {
     const api = tabsApi([HTTP_TAB]);
     const service = new TabService(api);
 
-    await expect(service.open(url, true)).rejects.toMatchObject({ code: 'URL_NOT_ALLOWED' });
+    await expect(service.open(url, true)).rejects.toMatchObject({
+      code: 'URL_NOT_ALLOWED',
+    });
     await expect(service.navigate(7, url)).rejects.toBeInstanceOf(BrowserTabError);
 
     expect(api.create).not.toHaveBeenCalled();
@@ -165,14 +196,19 @@ describe('TabService', () => {
     await vi.waitFor(() => expect(rejectUpdate).toBeDefined());
     api.emitUpdated(7, 'complete');
     rejectUpdate?.(new Error('Navigation rejected'));
-    await expect(navigation).rejects.toMatchObject({ code: 'BROWSER_OPERATION_FAILED' });
+    await expect(navigation).rejects.toMatchObject({
+      code: 'BROWSER_OPERATION_FAILED',
+    });
   });
 
   it('waits past a complete old document with a pending URL and accepts a redirect', async () => {
     const api = tabsApi([HTTP_TAB]);
     const destination = 'https://example.com/next';
     const final = 'https://example.com/redirected';
-    vi.spyOn(api, 'update').mockResolvedValue({ ...HTTP_TAB, pendingUrl: destination });
+    vi.spyOn(api, 'update').mockResolvedValue({
+      ...HTTP_TAB,
+      pendingUrl: destination,
+    });
     const received = vi.fn();
     const navigation = new TabService(api).navigate(7, destination).then(received);
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledOnce());
@@ -188,7 +224,10 @@ describe('TabService', () => {
   it('accepts a same-document navigation that reports only a URL change', async () => {
     const api = tabsApi([HTTP_TAB]);
     const destination = `${HTTP_TAB.url}#section`;
-    vi.spyOn(api, 'update').mockResolvedValue({ ...HTTP_TAB, pendingUrl: destination });
+    vi.spyOn(api, 'update').mockResolvedValue({
+      ...HTTP_TAB,
+      pendingUrl: destination,
+    });
     const navigation = new TabService(api, { loadTimeoutMs: 500 }).navigate(7, destination);
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledOnce());
     api.emitUpdated(7, undefined, destination);
@@ -228,6 +267,43 @@ describe('TabService', () => {
     await vi.advanceTimersByTimeAsync(251);
 
     await expect(reload).resolves.toMatchObject({ code: 'LOAD_TIMEOUT' });
-    await expect(reload).resolves.not.toMatchObject({ message: expect.stringMatching(/Raw/) });
+    await expect(reload).resolves.not.toMatchObject({
+      message: expect.stringMatching(/Raw/),
+    });
+  });
+
+  it('aborts navigate immediately on AbortSignal and survives redirects without resetting load state', async () => {
+    const api = tabsApi([HTTP_TAB]);
+    const service = new TabService(api, { loadTimeoutMs: 5_000 });
+    const controller = new AbortController();
+    const pending = service.navigate(7, 'https://example.com/slow', controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+
+    const redirectPending = service.navigate(7, 'https://example.com/start');
+    await vi.waitFor(() =>
+      expect(api.update).toHaveBeenCalledWith(7, {
+        url: 'https://example.com/start',
+      }),
+    );
+    // Initial loading event for requested URL, followed by redirect loading event to another URL.
+    api.emitUpdated(7, 'loading', 'https://example.com/start');
+    api.emitUpdated(7, 'loading', HTTP_TAB.url);
+    api.emitUpdated(7, 'complete', 'https://example.com/final');
+    await expect(redirectPending).resolves.toMatchObject({
+      tabId: 7,
+      url: 'https://example.com/final',
+    });
+
+    const removedPending = service.navigate(7, 'https://example.com/will-close');
+    await vi.waitFor(() =>
+      expect(api.update).toHaveBeenCalledWith(7, {
+        url: 'https://example.com/will-close',
+      }),
+    );
+    api.emitRemoved(7);
+    await expect(removedPending).rejects.toMatchObject({
+      code: 'TAB_NOT_FOUND',
+    });
   });
 });
