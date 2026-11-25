@@ -11,15 +11,16 @@ import type {
 } from './browser-execution-types';
 import { BrowserTabError, type BrowserTabPort, type BrowserTabState } from './tab-service';
 import type { ElementRefStore } from './observation/element-ref-store';
-import type {
-  PageInspectionOptions,
-  PageObservationResult,
-  PageScrollHierarchy,
-} from './observation/page-observer';
+import type { PageInspectionOptions, PageObservationResult } from './observation/page-observer';
 import type { BrowserActionPort, BrowserActionResult } from './actions/browser-action-executor';
 import type { NetworkCapturePort } from './network/network-capture-registry';
 import { readSelectionState } from './selection-state';
 import { compactBrowserModelOutput } from './browser-model-output';
+import {
+  TabObservationStateStore,
+  type ScreenshotCoordinateScale,
+  type SelectableRefIdentity,
+} from './tab-observation-state';
 
 const MAX_OUTPUT_CHARACTERS = 100 * 1_024;
 const MIN_MODEL_OUTPUT_SAVINGS_CHARACTERS = 128;
@@ -91,12 +92,6 @@ const RESERVED_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS = 36 * 1_024;
 const SCROLL_TRAVERSAL_TARGET_FRACTION = 0.8;
 const NETWORK_REQUEST_NOT_FOUND_MESSAGE =
   'One or more request IDs are not in the current capture snapshot. Call browser_network_list again with cursor="" and copy requestId values exactly before retrying browser_network_get.';
-
-interface ReloadRecoveryState {
-  readonly operation: ParsedBrowserToolCall['operation'];
-  readonly code: BrowserToolFailureCode;
-  readonly reloadAttempted: boolean;
-}
 
 export interface BrowserToolExecutorDependencies {
   readonly tabs: BrowserTabPort;
@@ -441,11 +436,6 @@ function interactiveSnapshotId(data: Readonly<Record<string, unknown>>): string 
   return typeof data.snapshot === 'string' && data.snapshot.length > 0 ? data.snapshot : null;
 }
 
-interface SelectableRefIdentity {
-  readonly semanticKey: string;
-  readonly selected: boolean | undefined;
-}
-
 function selectableRefs(
   data: Readonly<Record<string, unknown>>,
 ): ReadonlyMap<string, SelectableRefIdentity> | null {
@@ -529,11 +519,6 @@ function tabId(arguments_: unknown): number {
 interface TaskTargetResolution {
   readonly tabId: number | null;
   readonly failure: BrowserToolFailure | null;
-}
-
-interface ScreenshotCoordinateScale {
-  readonly x: number;
-  readonly y: number;
 }
 
 function screenshotCoordinateScale(
@@ -805,38 +790,18 @@ function throwIfAborted(signal: AbortSignal): void {
 export class BrowserToolExecutor implements BrowserExecutionPort {
   readonly #dependencies: BrowserToolExecutorDependencies;
   readonly #retainedTabsByRunner = new Map<string, Set<number>>();
-  readonly #screenshotScales = new Map<number, ScreenshotCoordinateScale>();
-  readonly #visualFallbackByTab = new Map<number, boolean>();
-  readonly #stateMismatchFallbackByTab = new Set<number>();
-  readonly #interactiveSnapshotByTab = new Map<number, string>();
-  readonly #scrollHierarchyByTab = new Map<number, PageScrollHierarchy>();
-  readonly #selectableRefsByTab = new Map<number, ReadonlyMap<string, SelectableRefIdentity>>();
-  readonly #semanticStructureByTab = new Map<number, string>();
-  readonly #failedSelectionsByTab = new Map<number, Map<string, boolean>>();
-  readonly #reloadRecoveryByTab = new Map<number, ReloadRecoveryState>();
+  readonly #tabState = new TabObservationStateStore();
 
   constructor(dependencies: BrowserToolExecutorDependencies) {
     this.#dependencies = dependencies;
   }
 
   #clearObservationCaches(tabId?: number): void {
-    for (const cache of [
-      this.#screenshotScales,
-      this.#visualFallbackByTab,
-      this.#stateMismatchFallbackByTab,
-      this.#interactiveSnapshotByTab,
-      this.#scrollHierarchyByTab,
-      this.#selectableRefsByTab,
-      this.#semanticStructureByTab,
-      this.#failedSelectionsByTab,
-    ]) {
-      if (tabId === undefined) cache.clear();
-      else cache.delete(tabId);
-    }
+    this.#tabState.clearObservationCaches(tabId);
   }
 
   resetObservationBaselines(): void {
-    this.#clearObservationCaches();
+    this.#tabState.clearObservationCaches();
     this.#dependencies.observer?.invalidateInteractiveSnapshots?.();
   }
 
@@ -853,8 +818,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           }
         }
         if (!retainedByOther) {
-          this.#clearObservationCaches(ownedTabId);
-          this.#reloadRecoveryByTab.delete(ownedTabId);
+          this.#tabState.clearTab(ownedTabId);
           this.#dependencies.observer?.invalidateTab?.(ownedTabId);
         }
       }
@@ -909,8 +873,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         case 'close_tab': {
           const targetTabId = tabId(call.arguments);
           await this.#dependencies.tabs.close(targetTabId);
-          this.#clearObservationCaches(targetTabId);
-          this.#reloadRecoveryByTab.delete(targetTabId);
+          this.#tabState.clearTab(targetTabId);
           this.#dependencies.refs?.invalidate(targetTabId);
           this.#dependencies.observer?.invalidateTab?.(targetTabId);
           this.#dependencies.sessions?.forgetTab?.(targetTabId);
@@ -935,7 +898,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         }
         case 'reload': {
           const targetTabId = requiredTaskTabId(taskTarget);
-          const recovery = this.#reloadRecoveryByTab.get(targetTabId);
+          const recovery = this.#tabState.reloadRecoveryByTab.get(targetTabId);
           if (recovery?.reloadAttempted) {
             output = failure(
               'REPEATED_RECOVERY_BLOCKED',
@@ -950,7 +913,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           this.#dependencies.refs?.invalidate(targetTabId);
           this.#dependencies.observer?.invalidateTab?.(targetTabId);
           if (recovery) {
-            this.#reloadRecoveryByTab.set(targetTabId, {
+            this.#tabState.reloadRecoveryByTab.set(targetTabId, {
               ...recovery,
               reloadAttempted: true,
             });
@@ -979,10 +942,10 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             readonly ref?: string;
           };
           const targetTabId = requiredTaskTabId(taskTarget);
-          if (input.mode !== 'screenshot') this.#screenshotScales.delete(targetTabId);
+          if (input.mode !== 'screenshot') this.#tabState.screenshotScales.delete(targetTabId);
           if (input.mode === 'screenshot') {
-            const allowed = this.#visualFallbackByTab.get(targetTabId);
-            const mismatchFallback = this.#stateMismatchFallbackByTab.has(targetTabId);
+            const allowed = this.#tabState.visualFallbackByTab.get(targetTabId);
+            const mismatchFallback = this.#tabState.stateMismatchFallbackByTab.has(targetTabId);
             if (allowed === undefined && !mismatchFallback) {
               output = failure(
                 'INTERACTIVE_INSPECTION_REQUIRED',
@@ -1017,9 +980,9 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           }
           if (input.mode === 'screenshot') {
             const scale = screenshotCoordinateScale(observed.data);
-            if (scale === null) this.#screenshotScales.delete(targetTabId);
-            else this.#screenshotScales.set(targetTabId, scale);
-            this.#stateMismatchFallbackByTab.delete(targetTabId);
+            if (scale === null) this.#tabState.screenshotScales.delete(targetTabId);
+            else this.#tabState.screenshotScales.set(targetTabId, scale);
+            this.#tabState.stateMismatchFallbackByTab.delete(targetTabId);
           }
           output = {
             ok: true,
@@ -1101,7 +1064,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
               break;
             }
             const targetTabId = requiredTaskTabId(taskTarget);
-            if (this.#interactiveSnapshotByTab.get(targetTabId) === undefined) {
+            if (this.#tabState.interactiveSnapshotByTab.get(targetTabId) === undefined) {
               output = failure(
                 'INTERACTIVE_INSPECTION_REQUIRED',
                 'Inspect the page with mode interactive before starting bounded scrolling.',
@@ -1110,7 +1073,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
               );
               break;
             }
-            this.#screenshotScales.delete(targetTabId);
+            this.#tabState.screenshotScales.delete(targetTabId);
             await this.#retainRunner(targetTabId, context?.sessionOwnerId);
             output = await this.#executeScrollTraversal(
               call,
@@ -1142,7 +1105,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             );
             break;
           }
-          const screenshotScale = this.#screenshotScales.get(targetTabId);
+          const screenshotScale = this.#tabState.screenshotScales.get(targetTabId);
           const coordinateAction =
             call.operation === 'click_point' || call.operation === 'drag_point';
           if (coordinateAction && screenshotScale === undefined) {
@@ -1158,13 +1121,13 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             mapScreenshotCoordinates(call, screenshotScale),
             targetTabId,
           );
-          this.#screenshotScales.delete(targetTabId);
+          this.#tabState.screenshotScales.delete(targetTabId);
           await this.#retainRunner(targetTabId, context?.sessionOwnerId);
           let action = await this.#executeAction(boundCall, signal);
           if (action.failure !== undefined) {
             const normalized = failureFor(action.failure);
             if (normalized.code === 'ACTION_STATE_MISMATCH') {
-              this.#stateMismatchFallbackByTab.add(targetTabId);
+              this.#tabState.stateMismatchFallbackByTab.add(targetTabId);
             }
             const fresh = await this.#observeFailureState(
               normalized,
@@ -1191,12 +1154,12 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             break;
           }
           this.#clearFailedSelection(call, targetTabId);
-          this.#stateMismatchFallbackByTab.delete(targetTabId);
+          this.#tabState.stateMismatchFallbackByTab.delete(targetTabId);
           let verification: Readonly<Record<string, unknown>> | undefined;
           let observations: readonly Readonly<Record<string, unknown>>[] = [];
           let actionData = action.data;
           let verificationUnavailable = false;
-          const baseSnapshot = this.#interactiveSnapshotByTab.get(targetTabId);
+          const baseSnapshot = this.#tabState.interactiveSnapshotByTab.get(targetTabId);
           if (
             POST_ACTION_OBSERVATION_OPERATIONS.has(call.operation) &&
             baseSnapshot !== undefined &&
@@ -1245,7 +1208,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
                 }
                 // The first observation remains valid even if the follow-up settle times out.
               }
-              const followUpBase = this.#interactiveSnapshotByTab.get(targetTabId);
+              const followUpBase = this.#tabState.interactiveSnapshotByTab.get(targetTabId);
               if (followUpBase !== undefined) {
                 const followUp = await this.#observeAfterAction(
                   targetTabId,
@@ -1418,7 +1381,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
       const normalized = failureFor(error);
       if (normalized.code === 'ACTION_STATE_MISMATCH' && recoveryTabId !== null) {
-        this.#stateMismatchFallbackByTab.add(recoveryTabId);
+        this.#tabState.stateMismatchFallbackByTab.add(recoveryTabId);
         this.#rememberFailedSelection(call, recoveryTabId);
       }
       const fresh =
@@ -1450,15 +1413,15 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
   #rememberInteractiveObservation(tabId_: number, observed: PageObservationResult): void {
     this.#rememberSelectableRefs(tabId_, observed.data);
     const snapshotId = interactiveSnapshotId(observed.data);
-    if (snapshotId === null) this.#interactiveSnapshotByTab.delete(tabId_);
-    else this.#interactiveSnapshotByTab.set(tabId_, snapshotId);
-    if (observed.scrollHierarchy === undefined) this.#scrollHierarchyByTab.delete(tabId_);
-    else this.#scrollHierarchyByTab.set(tabId_, observed.scrollHierarchy);
-    this.#visualFallbackByTab.set(
+    if (snapshotId === null) this.#tabState.interactiveSnapshotByTab.delete(tabId_);
+    else this.#tabState.interactiveSnapshotByTab.set(tabId_, snapshotId);
+    if (observed.scrollHierarchy === undefined) this.#tabState.scrollHierarchyByTab.delete(tabId_);
+    else this.#tabState.scrollHierarchyByTab.set(tabId_, observed.scrollHierarchy);
+    this.#tabState.visualFallbackByTab.set(
       tabId_,
       observed.visualFallbackAllowed ?? this.#fallbackFromElements(observed.data),
     );
-    if (hasSelectableRef(observed.data)) this.#stateMismatchFallbackByTab.delete(tabId_);
+    if (hasSelectableRef(observed.data)) this.#tabState.stateMismatchFallbackByTab.delete(tabId_);
   }
 
   #fallbackFromElements(data: Readonly<Record<string, unknown>>): boolean {
@@ -1485,7 +1448,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       readonly count?: unknown;
     };
     if (typeof arguments_.ref !== 'string') return null;
-    const identity = this.#selectableRefsByTab.get(tabId_)?.get(arguments_.ref);
+    const identity = this.#tabState.selectableRefsByTab.get(tabId_)?.get(arguments_.ref);
     if (!identity) return null;
     if (call.operation === 'set_checked') {
       return typeof arguments_.checked === 'boolean'
@@ -1501,43 +1464,45 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
   #isDuplicateFailedSelection(call: ParsedBrowserToolCall, tabId_: number): boolean {
     const intent = this.#selectionIntent(call, tabId_);
     if (!intent) return false;
-    return this.#failedSelectionsByTab.get(tabId_)?.get(intent.semanticKey) === intent.selected;
+    return (
+      this.#tabState.failedSelectionsByTab.get(tabId_)?.get(intent.semanticKey) === intent.selected
+    );
   }
 
   #rememberFailedSelection(call: ParsedBrowserToolCall, tabId_: number): void {
     const intent = this.#selectionIntent(call, tabId_);
     if (!intent) return;
-    const failures = this.#failedSelectionsByTab.get(tabId_) ?? new Map<string, boolean>();
+    const failures = this.#tabState.failedSelectionsByTab.get(tabId_) ?? new Map<string, boolean>();
     failures.set(intent.semanticKey, intent.selected);
-    this.#failedSelectionsByTab.set(tabId_, failures);
+    this.#tabState.failedSelectionsByTab.set(tabId_, failures);
   }
 
   #clearFailedSelection(call: ParsedBrowserToolCall, tabId_: number): void {
     const intent = this.#selectionIntent(call, tabId_);
     if (!intent) return;
-    this.#failedSelectionsByTab.get(tabId_)?.delete(intent.semanticKey);
+    this.#tabState.failedSelectionsByTab.get(tabId_)?.delete(intent.semanticKey);
   }
 
   #rememberSelectableRefs(tabId_: number, data: Readonly<Record<string, unknown>>): void {
     const refs = selectableRefs(data);
     if (refs === null) return;
     const structure = semanticStructure(data);
-    const previousStructure = this.#semanticStructureByTab.get(tabId_);
+    const previousStructure = this.#tabState.semanticStructureByTab.get(tabId_);
     if (structure !== null) {
-      this.#semanticStructureByTab.set(tabId_, structure);
+      this.#tabState.semanticStructureByTab.set(tabId_, structure);
       if (previousStructure !== undefined && previousStructure !== structure) {
-        this.#failedSelectionsByTab.delete(tabId_);
+        this.#tabState.failedSelectionsByTab.delete(tabId_);
       }
     }
-    this.#selectableRefsByTab.set(tabId_, refs);
-    const failures = this.#failedSelectionsByTab.get(tabId_);
+    this.#tabState.selectableRefsByTab.set(tabId_, refs);
+    const failures = this.#tabState.failedSelectionsByTab.get(tabId_);
     if (!failures) return;
     for (const identity of refs.values()) {
       if (identity.selected === failures.get(identity.semanticKey)) {
         failures.delete(identity.semanticKey);
       }
     }
-    if (failures.size === 0) this.#failedSelectionsByTab.delete(tabId_);
+    if (failures.size === 0) this.#tabState.failedSelectionsByTab.delete(tabId_);
   }
 
   #recordRecoveryOutcome(
@@ -1548,8 +1513,8 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     if (tabId_ === null || operation === 'reload') return;
     const failed = browserFailure(output);
     if (failed && RELOAD_RECOVERY_FAILURES.has(failed.code)) {
-      const current = this.#reloadRecoveryByTab.get(tabId_);
-      this.#reloadRecoveryByTab.set(tabId_, {
+      const current = this.#tabState.reloadRecoveryByTab.get(tabId_);
+      this.#tabState.reloadRecoveryByTab.set(tabId_, {
         operation,
         code: failed.code,
         reloadAttempted:
@@ -1563,9 +1528,9 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       failed === null &&
       (operation === 'inspect' ||
         operation === 'navigate' ||
-        this.#reloadRecoveryByTab.get(tabId_)?.operation === operation)
+        this.#tabState.reloadRecoveryByTab.get(tabId_)?.operation === operation)
     ) {
-      this.#reloadRecoveryByTab.delete(tabId_);
+      this.#tabState.reloadRecoveryByTab.delete(tabId_);
     }
   }
 
@@ -1577,7 +1542,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         readonly tabId: number;
         readonly target: string;
       };
-      const hierarchy = this.#scrollHierarchyByTab.get(tabId);
+      const hierarchy = this.#tabState.scrollHierarchyByTab.get(tabId);
       if (hierarchy && (target === hierarchy.root || hierarchy.parentByTarget.has(target))) {
         const containingTarget = hierarchy.parentByTarget.get(target);
         return actions.execute(call, signal, {
@@ -1630,7 +1595,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
         // The scroll already completed; a delayed observation can still expose virtualized content.
       }
-      const baseSnapshot = this.#interactiveSnapshotByTab.get(tabId_);
+      const baseSnapshot = this.#tabState.interactiveSnapshotByTab.get(tabId_);
       if (baseSnapshot !== undefined) {
         const delayed = await this.#observeAfterAction(tabId_, baseSnapshot, signal, runnerId);
         if (delayed !== null) {
@@ -1704,7 +1669,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         }
       }
 
-      const baseSnapshot = this.#interactiveSnapshotByTab.get(tabId_);
+      const baseSnapshot = this.#tabState.interactiveSnapshotByTab.get(tabId_);
       if (baseSnapshot === undefined) {
         continuationLimited = 'observation_unavailable';
         break;
@@ -1800,7 +1765,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
 
     while (segments < input.maxSegments) {
       throwIfAborted(signal);
-      const hierarchy = this.#scrollHierarchyByTab.get(tabId_);
+      const hierarchy = this.#tabState.scrollHierarchyByTab.get(tabId_);
       const followsPageHierarchy =
         hierarchy !== undefined &&
         (currentTarget === hierarchy.root || hierarchy.parentByTarget.has(currentTarget));
@@ -1917,7 +1882,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         }
       }
 
-      const baseSnapshot = this.#interactiveSnapshotByTab.get(tabId_);
+      const baseSnapshot = this.#tabState.interactiveSnapshotByTab.get(tabId_);
       if (baseSnapshot === undefined) {
         verificationUnavailable = true;
         stopReason = 'observation_unavailable';
@@ -2097,7 +2062,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     runnerId: string | undefined,
   ): Promise<Readonly<Record<string, unknown>> | null> {
     if (!failed.needsInspect || !FRESH_OBSERVATION_FAILURES.has(failed.code)) return null;
-    const baseSnapshot = this.#interactiveSnapshotByTab.get(tabId_);
+    const baseSnapshot = this.#tabState.interactiveSnapshotByTab.get(tabId_);
     if (baseSnapshot === undefined) return null;
     return this.#observeAfterAction(tabId_, baseSnapshot, signal, runnerId);
   }
