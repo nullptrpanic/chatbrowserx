@@ -4,7 +4,7 @@ mod protocol;
 use crate::audit::{AuditLog, AuditUpdate};
 use axum::Router;
 use axum::extract::State;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -122,6 +122,12 @@ async fn serve_socket(mut socket: WebSocket, state: WebState) {
         return;
     };
     if !state.guard.authenticates(&message) {
+        let _ = socket
+            .send(Message::Close(Some(CloseFrame {
+                code: 4401,
+                reason: "unauthorized".into(),
+            })))
+            .await;
         let _ = socket.close().await;
         return;
     }
@@ -163,7 +169,7 @@ async fn serve_socket(mut socket: WebSocket, state: WebState) {
                     Some(Ok(Message::Text(message))) => {
                         match serde_json::from_str::<ClientMessage>(&message) {
                             Ok(ClientMessage::ClearExecutions) => {
-                                if state.audit.clear_executions().is_err()
+                                if state.audit.clear_executions_async().await.is_err()
                                     && send_json(
                                         &mut socket,
                                         &ServerMessage::Error {
@@ -178,7 +184,8 @@ async fn serve_socket(mut socket: WebSocket, state: WebState) {
                                 }
                             }
                             Ok(ClientMessage::LoadOutput { execution_id }) => {
-                                let response = match state.audit.execution_output(execution_id) {
+                                let response =
+                                    match state.audit.execution_output_async(execution_id).await {
                                     Ok(Some(output)) => ServerMessage::Output {
                                         execution_id: output.execution_id,
                                         stdout: output.stdout,

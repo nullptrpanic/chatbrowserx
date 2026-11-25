@@ -622,3 +622,75 @@ fn record_event_still_persists_hidden_running_execution_events_after_clear() {
         "hidden running execution event must still be persisted to audit.jsonl"
     );
 }
+
+#[test]
+fn bounded_receipts_fall_back_to_disk_and_fail_closed_when_backing_file_is_unavailable() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("audit.jsonl");
+    let log = AuditLog::open_with_receipt_limit(&path, 2).unwrap();
+
+    for index in 0..4 {
+        let req_id = format!("req-{index}");
+        let ExecutionStart::Started(id) = log
+            .start_execution_once(format!("echo {index}"), None, Some(req_id))
+            .unwrap()
+        else {
+            panic!("expected fresh execution");
+        };
+        log.finish_execution(id, successful_finish()).unwrap();
+    }
+
+    // req-0 was evicted from the 2-entry in-memory receipts map; disk fallback still resolves it.
+    let recovered = log
+        .execution_by_request_id("req-0")
+        .unwrap()
+        .expect("evicted receipt must still resolve from disk");
+    assert_eq!(recovered.command, "echo 0");
+    assert!(matches!(
+        log.start_execution_once("must not run", None, Some("req-0".into()))
+            .unwrap(),
+        ExecutionStart::Existing(_)
+    ));
+
+    // If the backing audit file disappears after eviction, lookups and starts must fail closed.
+    std::fs::rename(&path, directory.path().join("audit.moved")).unwrap();
+    assert!(log.execution_by_request_id("req-0").is_err());
+    assert!(
+        log.start_execution_once("must not run", None, Some("req-0".into()))
+            .is_err()
+    );
+    assert!(
+        log.start_execution_once("must not run", None, Some("req-unknown".into()))
+            .is_err()
+    );
+}
+
+#[test]
+fn load_skips_non_audit_json_lines_and_rejects_corrupted_audit_records() {
+    use std::io::Write;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("audit.jsonl");
+    std::fs::write(&path, "{\"level\":\"info\",\"msg\":\"daemon started\"}\n").unwrap();
+    let log = AuditLog::open(&path).unwrap();
+    let id = log.start_execution("printf ok", None).unwrap();
+    drop(log);
+
+    let reloaded = AuditLog::open(&path).unwrap();
+    assert_eq!(reloaded.snapshot().executions.len(), 1);
+    assert_eq!(reloaded.snapshot().executions[0].id, id);
+    drop(reloaded);
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    writeln!(
+        file,
+        "{{\"record\":\"execution\",\"data\":{{\"id\":\"invalid\"}}}}"
+    )
+    .unwrap();
+    drop(file);
+
+    assert!(AuditLog::open(&path).is_err());
+}

@@ -128,31 +128,47 @@ impl ExecutionService {
         }
     }
 
-    pub(crate) fn execution_by_request_id(
+    pub(crate) async fn execution_by_request_id(
         &self,
         request_id: &str,
     ) -> anyhow::Result<Option<ExecutionRecord>> {
-        self.audit.execution_by_request_id(request_id)
+        self.audit.execution_by_request_id_async(request_id).await
     }
 
     pub(crate) async fn list_skills(&self) -> anyhow::Result<crate::skills::SkillCatalog> {
-        use anyhow::{Context, ensure};
+        use anyhow::{Context, bail, ensure};
         use futures_util::TryFutureExt;
         // 60 KB of metadata plus JSON escaping and entry keys.
         const MAX_JSON_BYTES: usize = 512 * 1024;
-        timeout(self.timeout, async {
-            let mut worker = self.runtime.spawn_skill_scan().await?;
-            let stdout = worker
-                .take_stdout()
-                .context("missing Skill scanner output")?;
-            let mut output = BoundedOutput::default();
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let mut worker = timeout_at(deadline, self.runtime.spawn_skill_scan())
+            .await
+            .context("sandbox Skill scanner timed out")??;
+        let Some(stdout) = worker.take_stdout() else {
+            let _ = timeout(CLEANUP_TIMEOUT, worker.terminate()).await;
+            bail!("missing Skill scanner output");
+        };
+        let mut output = BoundedOutput::default();
+        let completion = timeout_at(deadline, async {
             let read =
                 read_bounded(stdout, MAX_JSON_BYTES, &mut output).map_err(anyhow::Error::from);
             let (exit, ()) = tokio::try_join!(worker.wait(), read)?;
-            ensure!(exit.code == 0, "sandbox Skill scanner failed");
-            Ok(serde_json::from_slice(&output.bytes)?)
+            Ok::<_, anyhow::Error>(exit)
         })
-        .await?
+        .await;
+        let exit = match completion {
+            Ok(Ok(exit)) => exit,
+            Ok(Err(error)) => {
+                let _ = timeout(CLEANUP_TIMEOUT, worker.terminate()).await;
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = timeout(CLEANUP_TIMEOUT, worker.terminate()).await;
+                bail!("sandbox Skill scanner timed out");
+            }
+        };
+        ensure!(exit.code == 0, "sandbox Skill scanner failed");
+        Ok(serde_json::from_slice(&output.bytes)?)
     }
 
     pub(crate) async fn execute_once(
@@ -164,11 +180,12 @@ impl ExecutionService {
         let deadline = tokio::time::Instant::now() + self.timeout;
         let execution_id = match self
             .audit
-            .start_execution_once(
+            .start_execution_once_async(
                 command.command.clone(),
                 command.cwd.clone(),
                 request_id.map(str::to_owned),
             )
+            .await
             .map_err(ShellError::Execute)?
         {
             ExecutionStart::Started(id) => id,
@@ -193,13 +210,28 @@ impl ExecutionService {
                     None,
                     started.elapsed(),
                     &CapturedOutput::default(),
-                )?;
+                )
+                .await?;
                 return Err(error);
             }
         };
-        self.audit
-            .record_process_identity(execution_id, running.pid(), Some(std::process::id()))
-            .map_err(ShellError::Execute)?;
+        if let Err(error) = self
+            .audit
+            .record_process_identity_async(execution_id, running.pid(), Some(std::process::id()))
+            .await
+        {
+            let _ = timeout(CLEANUP_TIMEOUT, running.terminate()).await;
+            let _ = self
+                .finish(
+                    execution_id,
+                    ExecutionStatus::Failed,
+                    None,
+                    started.elapsed(),
+                    &CapturedOutput::default(),
+                )
+                .await;
+            return Err(ShellError::Execute(error));
+        }
         let Some(stdout) = running.take_stdout() else {
             let _ = timeout(CLEANUP_TIMEOUT, running.terminate()).await;
             self.finish(
@@ -208,7 +240,8 @@ impl ExecutionService {
                 None,
                 started.elapsed(),
                 &CapturedOutput::default(),
-            )?;
+            )
+            .await?;
             return Err(ShellError::Execute(anyhow::anyhow!(
                 "stdout pipe is unavailable"
             )));
@@ -221,7 +254,8 @@ impl ExecutionService {
                 None,
                 started.elapsed(),
                 &CapturedOutput::default(),
-            )?;
+            )
+            .await?;
             return Err(ShellError::Execute(anyhow::anyhow!(
                 "stderr pipe is unavailable"
             )));
@@ -260,7 +294,8 @@ impl ExecutionService {
                     None,
                     started.elapsed(),
                     &output,
-                )?;
+                )
+                .await?;
                 return Err(error);
             }
         };
@@ -275,7 +310,8 @@ impl ExecutionService {
             Some(exit.code),
             started.elapsed(),
             &output,
-        )?;
+        )
+        .await?;
         Ok(ExecutionAttempt::Completed(ShellOutput {
             code: exit.code,
             stdout: output.stdout,
@@ -283,7 +319,7 @@ impl ExecutionService {
         }))
     }
 
-    fn finish(
+    async fn finish(
         &self,
         execution_id: crate::audit::ExecutionId,
         status: ExecutionStatus,
@@ -292,7 +328,7 @@ impl ExecutionService {
         output: &CapturedOutput,
     ) -> Result<(), ShellError> {
         self.audit
-            .finish_execution(
+            .finish_execution_async(
                 execution_id,
                 ExecutionFinish {
                     status,
@@ -304,6 +340,7 @@ impl ExecutionService {
                     stderr_truncated: output.stderr_truncated,
                 },
             )
+            .await
             .map_err(ShellError::Execute)
     }
 }

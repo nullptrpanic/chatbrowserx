@@ -9,16 +9,20 @@ pub(crate) struct DirectRuntime;
 #[async_trait]
 impl ShellRuntime for DirectRuntime {
     async fn spawn_skill_scan(&self) -> Result<Box<dyn RunningCommand>> {
-        let child = Command::new(std::env::current_exe()?)
+        let mut command = Command::new(std::env::current_exe()?);
+        command
             .arg("scan-skills")
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn()?;
         Ok(Box::new(DirectCommand {
             pid: child.id(),
             child,
+            exited: false,
         }))
     }
 
@@ -32,6 +36,7 @@ impl ShellRuntime for DirectRuntime {
             .args(["-lc", &request.command])
             .envs(request.env)
             .kill_on_drop(true)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
@@ -41,13 +46,31 @@ impl ShellRuntime for DirectRuntime {
         }
         let child = command.spawn().context("failed to spawn /bin/bash")?;
         let pid = child.id();
-        Ok(Box::new(DirectCommand { child, pid }))
+        Ok(Box::new(DirectCommand {
+            child,
+            pid,
+            exited: false,
+        }))
     }
 }
 
 struct DirectCommand {
     child: Child,
     pid: Option<u32>,
+    exited: bool,
+}
+
+impl Drop for DirectCommand {
+    fn drop(&mut self) {
+        if !self.exited {
+            #[cfg(unix)]
+            if let Some(process_id) = self.pid {
+                unsafe {
+                    libc::kill(-(process_id as i32), libc::SIGKILL);
+                }
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -76,20 +99,24 @@ impl RunningCommand for DirectCommand {
             .wait()
             .await
             .context("failed to wait for command")?;
+        self.exited = true;
         Ok(RuntimeExit {
             code: status.code().unwrap_or(1),
         })
     }
 
     async fn terminate(&mut self) -> Result<()> {
-        #[cfg(unix)]
-        if let Some(process_id) = self.pid {
-            unsafe {
-                libc::kill(-(process_id as i32), libc::SIGKILL);
+        if !self.exited {
+            #[cfg(unix)]
+            if let Some(process_id) = self.pid {
+                unsafe {
+                    libc::kill(-(process_id as i32), libc::SIGKILL);
+                }
             }
         }
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
+        self.exited = true;
         Ok(())
     }
 }

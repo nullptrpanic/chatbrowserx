@@ -41,7 +41,7 @@ fn loads_complete_addresses_and_resolves_relative_log_file() {
 }
 
 #[test]
-fn loads_plain_sandbox_and_resolves_paths_from_their_owners() {
+fn loads_plain_sandbox_and_resolves_relative_paths_from_config_directory() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sandbox.json");
     std::fs::write(
@@ -79,7 +79,7 @@ fn loads_plain_sandbox_and_resolves_paths_from_their_owners() {
     );
     assert_eq!(
         sandbox.log_file(),
-        directory.path().join("runtime/sandbox/logs/audit.jsonl")
+        directory.path().join("logs/audit.jsonl")
     );
     assert_eq!(
         sandbox.filesystem().local(),

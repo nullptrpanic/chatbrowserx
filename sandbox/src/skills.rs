@@ -97,8 +97,22 @@ impl Scan {
                 break;
             }
             self.visited += 1;
-            let child = child?;
-            let kind = child.file_type()?;
+            let child = match child {
+                Ok(child) => child,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    self.skipped_directory = true;
+                    continue;
+                }
+            };
+            let kind = match child.file_type() {
+                Ok(kind) => kind,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    self.skipped_directory = true;
+                    continue;
+                }
+            };
             if kind.is_dir() || kind.is_symlink() || child.file_name() == "SKILL.md" {
                 children.push(child.path());
             }
@@ -127,13 +141,20 @@ impl Scan {
         let Some(header) = frontmatter(path)? else {
             return Ok(());
         };
-        self.metadata_bytes += path_str.len() + header.len() + 2;
-        if self.metadata_bytes > MAX_METADATA_BYTES {
-            self.truncated = true;
-        } else if let Some(entry) = parse_entry(path, &header) {
-            // Walk the preferred root first, then visit children in lexical order.
-            self.entries.entry(entry.name.clone()).or_insert(entry);
+        let Some(entry) = parse_entry(path, &header) else {
+            return Ok(());
+        };
+        // Walk the preferred root first, then visit children in lexical order.
+        if self.entries.contains_key(&entry.name) {
+            return Ok(());
         }
+        let entry_bytes = path_str.len() + entry.name.len() + entry.description.len() + 2;
+        if self.metadata_bytes + entry_bytes > MAX_METADATA_BYTES {
+            self.truncated = true;
+            return Ok(());
+        }
+        self.metadata_bytes += entry_bytes;
+        self.entries.insert(entry.name.clone(), entry);
         Ok(())
     }
 }

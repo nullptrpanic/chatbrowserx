@@ -253,7 +253,7 @@ pub(crate) struct SandboxSettings {
 impl SandboxSettings {
     fn resolve(config_directory: &Path, stored: StoredSandboxSettings) -> Result<Self> {
         let workspace = resolve_path(config_directory, stored.workspace);
-        let log_file = resolve_path(&workspace, stored.log_file);
+        let log_file = resolve_path(config_directory, stored.log_file);
         let filesystem = resolve_filesystem(stored.filesystem)?;
         Ok(Self {
             workspace,

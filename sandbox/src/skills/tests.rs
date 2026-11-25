@@ -125,3 +125,47 @@ fn reports_truncation_at_the_entry_and_metadata_limits() {
         }
     }
 }
+
+#[test]
+fn invalid_and_duplicate_skills_do_not_exhaust_metadata_budget() {
+    let home = tempdir().unwrap();
+    let codex = home.path().join(".codex/skills");
+    let agents = home.path().join(".agents/skills");
+
+    // 20 invalid skills with ~4 KB frontmatter (~80 KB total > 60 KB budget) must not hide valid skills.
+    let filler = "x".repeat(4000);
+    for index in 0..20 {
+        write_skill(
+            &codex.join(format!("aaa-invalid-{index:02}")),
+            &format!("name: mismatch\ndescription: valid\nextra: {filler}"),
+            "",
+        );
+    }
+    // Primary valid skill + duplicate in second root with large description.
+    write_skill(
+        &codex.join("dup-skill"),
+        &format!("name: dup-skill\ndescription: {}", "d".repeat(500)),
+        "",
+    );
+    write_skill(
+        &agents.join("dup-skill"),
+        &format!("name: dup-skill\ndescription: {}", "e".repeat(1000)),
+        "",
+    );
+    write_skill(
+        &agents.join("zzz-valid"),
+        "name: zzz-valid\ndescription: still discovered",
+        "",
+    );
+
+    let catalog = scan(home.path()).unwrap();
+    assert!(!catalog.truncated);
+    assert_eq!(
+        catalog
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["dup-skill", "zzz-valid"]
+    );
+}

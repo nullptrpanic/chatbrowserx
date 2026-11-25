@@ -103,6 +103,7 @@ impl ShellRuntime for AgoraRuntime {
         let shell_command = format!("/usr/bin/true {marker}; {}", request.command);
         let mut command = SandboxCommand::new("/bin/bash")
             .args(["-lc", shell_command.as_str()])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (name, value) in request.env {
@@ -128,10 +129,14 @@ impl ShellRuntime for AgoraRuntime {
                             )
                             .is_ok()
                         {
-                            if let Err(error) = context.audit.record_user_command_started(
-                                context.execution_id,
-                                boundary.timestamp_ms,
-                            ) {
+                            if let Err(error) = context
+                                .audit
+                                .record_user_command_started_async(
+                                    context.execution_id,
+                                    boundary.timestamp_ms,
+                                )
+                                .await
+                            {
                                 let _ = marker_pid.compare_exchange(
                                     boundary.marker_pid,
                                     0,
@@ -156,7 +161,8 @@ impl ShellRuntime for AgoraRuntime {
                     return Decision::Allow;
                 }
                 if let Err(error) =
-                    crate::audit::agora::record(context.execution_id, event, &context.audit)
+                    crate::audit::agora::record_async(context.execution_id, event, &context.audit)
+                        .await
                 {
                     crate::logger::error!("failed to record Agora audit event: {error}");
                 }

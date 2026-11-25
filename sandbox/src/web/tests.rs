@@ -29,6 +29,16 @@ async fn serves_embedded_dashboard_assets() {
                 .unwrap()
                 .contains(content_type)
         );
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        if path == "/" {
+            assert_eq!(response.headers()["x-frame-options"], "DENY");
+            assert!(
+                response.headers()["content-security-policy"]
+                    .to_str()
+                    .unwrap()
+                    .contains("default-src 'self'")
+            );
+        }
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -127,10 +137,12 @@ async fn websocket_rejects_invalid_auth_and_sends_a_snapshot_after_valid_auth() 
         ))
         .await
         .unwrap();
-    assert!(matches!(
-        socket.next().await,
-        Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None
-    ));
+    match socket.next().await {
+        Some(Ok(tokio_tungstenite::tungstenite::Message::Close(Some(frame)))) => {
+            assert_eq!(u16::from(frame.code), 4401);
+        }
+        other => panic!("expected 4401 unauthorized close frame, got {other:?}"),
+    }
 
     invalid = websocket_request(address);
     let (mut socket, _) = tokio_tungstenite::connect_async(invalid).await.unwrap();
@@ -189,7 +201,10 @@ async fn websocket_sends_bounded_output_previews_and_loads_full_output_on_demand
         .unwrap();
     let snapshot_text = socket.next().await.unwrap().unwrap().into_text().unwrap();
     let snapshot: serde_json::Value = serde_json::from_str(&snapshot_text).unwrap();
-    assert_eq!(snapshot["snapshot"]["executions"][0]["output_preview"], true);
+    assert_eq!(
+        snapshot["snapshot"]["executions"][0]["output_preview"],
+        true
+    );
     assert_eq!(
         snapshot["snapshot"]["executions"][0]["stdout"]
             .as_str()

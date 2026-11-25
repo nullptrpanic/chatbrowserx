@@ -112,7 +112,7 @@ async fn run_exec(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         return error(StatusCode::BAD_REQUEST, "invalid execution id");
     }
     if let Some(execution_id) = request.execution_id.as_deref() {
-        match state.executor.execution_by_request_id(execution_id) {
+        match state.executor.execution_by_request_id(execution_id).await {
             Ok(Some(execution)) => return duplicate_execution_response(execution_id, execution),
             Ok(None) => {}
             Err(_) => {
@@ -228,7 +228,7 @@ async fn get_exec(
     if !valid_execution_id(&execution_id) {
         return error(StatusCode::BAD_REQUEST, "invalid execution id");
     }
-    match state.executor.execution_by_request_id(&execution_id) {
+    match state.executor.execution_by_request_id(&execution_id).await {
         Ok(execution) => receipt_response(&execution_id, execution),
         Err(_) => error(
             StatusCode::INTERNAL_SERVER_ERROR,

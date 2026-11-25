@@ -39,6 +39,7 @@ pub(crate) fn event_pid(event: &Event) -> u32 {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn record(
     execution_id: ExecutionId,
     event: Event,
@@ -50,6 +51,21 @@ pub(crate) fn record(
         Event::Network(event) => network(event),
     };
     audit.record_event(execution_id, timestamp_ms(&occurred_at)?, data)
+}
+
+pub(crate) async fn record_async(
+    execution_id: ExecutionId,
+    event: Event,
+    audit: &AuditLog,
+) -> Result<AuditEvent> {
+    let (occurred_at, data) = match event {
+        Event::Process(event) => process(event),
+        Event::File(event) => file(event),
+        Event::Network(event) => network(event),
+    };
+    audit
+        .record_event_async(execution_id, timestamp_ms(&occurred_at)?, data)
+        .await
 }
 
 fn timestamp_ms(occurred_at: &str) -> Result<u64> {

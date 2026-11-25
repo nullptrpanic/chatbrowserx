@@ -183,6 +183,93 @@ async fn records_non_zero_exit_as_a_completed_failed_command() {
     assert_eq!(audit.snapshot().executions[0].stderr, "nope");
 }
 
+#[tokio::test]
+async fn direct_execution_closes_stdin_so_stdin_readers_do_not_hang() {
+    let audit = AuditLog::in_memory();
+    let executor = service(audit, Duration::from_secs(2), 4096, 4096);
+
+    let output = executor.execute(ShellCommand::new("cat")).await.unwrap();
+
+    assert_eq!(output.code, 0);
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.stderr, "");
+}
+
+#[tokio::test]
+async fn list_skills_terminates_worker_when_timed_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct HangingWorker {
+        terminated: Arc<AtomicBool>,
+        stdout: Option<super::BoxReader>,
+    }
+
+    #[async_trait::async_trait]
+    impl super::RunningCommand for HangingWorker {
+        fn pid(&self) -> Option<u32> {
+            None
+        }
+
+        fn take_stdout(&mut self) -> Option<super::BoxReader> {
+            self.stdout.take()
+        }
+
+        fn take_stderr(&mut self) -> Option<super::BoxReader> {
+            None
+        }
+
+        async fn wait(&mut self) -> anyhow::Result<super::RuntimeExit> {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(super::RuntimeExit { code: 0 })
+        }
+
+        async fn terminate(&mut self) -> anyhow::Result<()> {
+            self.terminated.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct HangingSkillRuntime {
+        terminated: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl super::ShellRuntime for HangingSkillRuntime {
+        async fn spawn_skill_scan(&self) -> anyhow::Result<Box<dyn super::RunningCommand>> {
+            let (_writer, reader) = tokio::io::duplex(64);
+            Ok(Box::new(HangingWorker {
+                terminated: Arc::clone(&self.terminated),
+                stdout: Some(Box::pin(reader)),
+            }))
+        }
+
+        async fn spawn(
+            &self,
+            _command: ShellCommand,
+            _context: super::RuntimeContext,
+        ) -> anyhow::Result<Box<dyn super::RunningCommand>> {
+            unreachable!()
+        }
+    }
+
+    let terminated = Arc::new(AtomicBool::new(false));
+    let executor = ExecutionService::new(
+        Arc::new(HangingSkillRuntime {
+            terminated: Arc::clone(&terminated),
+        }),
+        AuditLog::in_memory(),
+        Duration::from_millis(30),
+        4096,
+        4096,
+    );
+
+    assert!(executor.list_skills().await.is_err());
+    assert!(
+        terminated.load(Ordering::SeqCst),
+        "timed-out skill scanner worker must be terminated"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn agora_runtime_executes_and_records_detailed_events() {
