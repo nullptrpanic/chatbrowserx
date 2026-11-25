@@ -152,6 +152,68 @@ async fn websocket_rejects_invalid_auth_and_sends_a_snapshot_after_valid_auth() 
 }
 
 #[tokio::test]
+async fn websocket_sends_bounded_output_previews_and_loads_full_output_on_demand() {
+    let directory = tempfile::tempdir().unwrap();
+    let audit_path = directory.path().join("audit.jsonl");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let audit = AuditLog::open(&audit_path).unwrap();
+    let execution = audit.start_execution("printf large", None).unwrap();
+    let full_stdout = "A".repeat(40 * 1024);
+    audit
+        .finish_execution(
+            execution,
+            crate::audit::ExecutionFinish {
+                status: crate::audit::ExecutionStatus::Succeeded,
+                exit_code: Some(0),
+                duration_ms: 5,
+                stdout: full_stdout.clone(),
+                stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+        )
+        .unwrap();
+    let guard = ViewerGuard::new(address);
+    let token = guard.token().to_owned();
+    let server = tokio::spawn(axum::serve(listener, router(audit, guard)).into_future());
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(websocket_request(address))
+        .await
+        .unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            format!(r#"{{"type":"auth","token":"{token}"}}"#).into(),
+        ))
+        .await
+        .unwrap();
+    let snapshot_text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&snapshot_text).unwrap();
+    assert_eq!(snapshot["snapshot"]["executions"][0]["output_preview"], true);
+    assert_eq!(
+        snapshot["snapshot"]["executions"][0]["stdout"]
+            .as_str()
+            .unwrap()
+            .len(),
+        32 * 1024
+    );
+
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            format!(r#"{{"type":"load_output","execution_id":"{execution}"}}"#).into(),
+        ))
+        .await
+        .unwrap();
+    let output_text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+    let output: serde_json::Value = serde_json::from_str(&output_text).unwrap();
+    assert_eq!(output["type"], "output");
+    assert_eq!(output["execution_id"], execution.to_string());
+    assert_eq!(output["stdout"], full_stdout);
+
+    server.abort();
+}
+
+#[tokio::test]
 async fn authenticated_viewer_can_durably_clear_all_executions_without_stopping_new_work() {
     let directory = tempfile::tempdir().unwrap();
     let audit_path = directory.path().join("audit.jsonl");

@@ -1,6 +1,6 @@
 #[cfg(any(target_os = "macos", test))]
 use crate::audit::AuditEvent;
-use crate::audit::{AuditSnapshot, ExecutionRecord};
+use crate::audit::{AuditSnapshot, ExecutionId, ExecutionRecord};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub(super) enum ClientMessage {
     Auth { token: String },
     ClearExecutions,
+    LoadOutput { execution_id: ExecutionId },
 }
 
 #[derive(Serialize)]
@@ -22,6 +23,13 @@ pub(super) enum ServerMessage {
     #[cfg(any(target_os = "macos", test))]
     Event {
         event: AuditEvent,
+    },
+    Output {
+        execution_id: ExecutionId,
+        stdout: String,
+        stderr: String,
+        stdout_truncated: bool,
+        stderr_truncated: bool,
     },
     ExecutionsCleared,
     Error {

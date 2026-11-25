@@ -64,13 +64,24 @@ function fixture(
   return { execute, getExecution, executor: new SandboxToolExecutor(client) };
 }
 
+function finishedResponse(
+  code: number,
+  stdout: string,
+  stderr: string,
+): SandboxExecResponse {
+  return {
+    status: code === 0 ? "succeeded" : "failed",
+    code,
+    stdout,
+    stderr,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+  };
+}
+
 describe("SandboxToolExecutor sandbox_read", () => {
   it("uses one fixed command and passes read values only through internal environment", async () => {
-    const first = fixture({
-      code: 0,
-      stdout: "line one\nline two\n",
-      stderr: "",
-    });
+    const first = fixture(finishedResponse(0, "line one\nline two\n", ""));
 
     const output = JSON.parse(await first.executor.execute(readCall(), SIGNAL));
 
@@ -95,7 +106,7 @@ describe("SandboxToolExecutor sandbox_read", () => {
       "/home/test/.codex/skills/example/SKILL.md",
     );
 
-    const second = fixture({ code: 0, stdout: "", stderr: "" });
+    const second = fixture(finishedResponse(0, "", ""));
     await second.executor.execute(
       readCall({ path: "/different path/file.txt" }),
       SIGNAL,
@@ -104,16 +115,10 @@ describe("SandboxToolExecutor sandbox_read", () => {
   });
 
   it("detects an extra line and caps content at 64 KiB", async () => {
-    const lineLimited = fixture({
-      code: 0,
-      stdout: "one\ntwo\nthree\n",
-      stderr: "",
-    });
-    const byteLimited = fixture({
-      code: 0,
-      stdout: `${"x".repeat(70 * 1024)}\n`,
-      stderr: "",
-    });
+    const lineLimited = fixture(finishedResponse(0, "one\ntwo\nthree\n", ""));
+    const byteLimited = fixture(
+      finishedResponse(0, `${"x".repeat(70 * 1024)}\n`, ""),
+    );
 
     await expect(
       lineLimited.executor.execute(readCall(), SIGNAL),
@@ -137,11 +142,7 @@ describe("SandboxToolExecutor sandbox_read", () => {
   });
 
   it("returns bounded non-zero read diagnostics as a normal tool result", async () => {
-    const current = fixture({
-      code: 3,
-      stdout: "",
-      stderr: "e".repeat(70 * 1024),
-    });
+    const current = fixture(finishedResponse(3, "", "e".repeat(70 * 1024)));
 
     const output = JSON.parse(
       await current.executor.execute(readCall(), SIGNAL),
@@ -163,11 +164,7 @@ describe("SandboxToolExecutor sandbox_read", () => {
       { length: 10 },
       (_, index) => `${index + 1}:` + "x".repeat(10_000),
     );
-    const current = fixture({
-      code: 0,
-      stdout: lines.join("\n") + "\n",
-      stderr: "",
-    });
+    const current = fixture(finishedResponse(0, lines.join("\n") + "\n", ""));
     const output = JSON.parse(
       await current.executor.execute(readCall({ maxLines: 10 }), SIGNAL),
     );
@@ -176,11 +173,9 @@ describe("SandboxToolExecutor sandbox_read", () => {
   });
 
   it("does not advance past an oversized first line and explains how to read it", async () => {
-    const current = fixture({
-      code: 0,
-      stdout: "x".repeat(70 * 1024) + "\n",
-      stderr: "",
-    });
+    const current = fixture(
+      finishedResponse(0, "x".repeat(70 * 1024) + "\n", ""),
+    );
     const output = JSON.parse(
       await current.executor.execute(readCall({ startLine: 7 }), SIGNAL),
     );
@@ -212,19 +207,16 @@ describe("SandboxToolExecutor sandbox_read", () => {
 
 describe("SandboxToolExecutor sandbox_exec", () => {
   it("forwards the stable execution ID and maps an exact terminal receipt", async () => {
-    const current = fixture(
-      { code: 0, stdout: "fresh", stderr: "" },
-      {
-        status: "finished",
-        executionId: "sandboxExecution_1",
-        outcome: "succeeded",
-        exitCode: 0,
-        stdout: "recovered",
-        stderr: "",
-        stdoutTruncated: false,
-        stderrTruncated: false,
-      },
-    );
+    const current = fixture(finishedResponse(0, "fresh", ""), {
+      status: "finished",
+      executionId: "sandboxExecution_1",
+      outcome: "succeeded",
+      exitCode: 0,
+      stdout: "recovered",
+      stderr: "",
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
 
     await current.executor.execute(execCall(), SIGNAL, {
       executionId: "sandboxExecution_1",
@@ -254,7 +246,7 @@ describe("SandboxToolExecutor sandbox_exec", () => {
   });
 
   it("maps command and cwd directly without exposing an environment map", async () => {
-    const current = fixture({ code: 7, stdout: "partial", stderr: "failed" });
+    const current = fixture(finishedResponse(7, "partial", "failed"));
 
     const output = JSON.parse(
       await current.executor.execute(execCall(), SIGNAL),
@@ -273,11 +265,9 @@ describe("SandboxToolExecutor sandbox_exec", () => {
   });
 
   it("omits null cwd and independently caps stdout and stderr", async () => {
-    const current = fixture({
-      code: 0,
-      stdout: "o".repeat(70 * 1024),
-      stderr: "e".repeat(70 * 1024),
-    });
+    const current = fixture(
+      finishedResponse(0, "o".repeat(70 * 1024), "e".repeat(70 * 1024)),
+    );
 
     const output = JSON.parse(
       await current.executor.execute(execCall(null), SIGNAL),
@@ -293,11 +283,9 @@ describe("SandboxToolExecutor sandbox_exec", () => {
 
   it("replaces an oversized command stream with one bounded head-tail result", async () => {
     const tail = "CHATBROWSERX_TAIL_DIAGNOSTIC_9471";
-    const current = fixture({
-      code: 7,
-      stdout: `HEAD\n${"x".repeat(70 * 1024)}\n${tail}\n`,
-      stderr: "",
-    });
+    const current = fixture(
+      finishedResponse(7, `HEAD\n${"x".repeat(70 * 1024)}\n${tail}\n`, ""),
+    );
 
     const result = await current.executor.execute(execCall(null), SIGNAL);
 
@@ -312,21 +300,56 @@ describe("SandboxToolExecutor sandbox_exec", () => {
     ).toBeLessThanOrEqual(64 * 1024);
   });
 
+  it("treats a running exec response as an unavailable dispatch needing recovery", async () => {
+    const current = fixture({
+      executionId: "sandboxExecution_running",
+      status: "running",
+    });
+
+    await expect(
+      current.executor.execute(execCall(null), SIGNAL),
+    ).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+      dispatchState: "may_have_dispatched",
+    });
+  });
+
+  it("preserves non-exit terminal statuses with null exit codes", async () => {
+    const current = fixture({
+      executionId: "sandboxExecution_timeout",
+      status: "timed_out",
+      code: null,
+      stdout: "partial",
+      stderr: "killed",
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
+
+    const output = JSON.parse(
+      await current.executor.execute(execCall(null), SIGNAL),
+    );
+
+    expect(output).toEqual({
+      code: null,
+      executionStatus: "timed_out",
+      stdout: "partial",
+      stderr: "killed",
+      truncated: false,
+    });
+  });
+
   it("applies the same head-tail projection when recovering a finished command", async () => {
     const tail = "RECOVERED_TAIL_DIAGNOSTIC";
-    const current = fixture(
-      { code: 0, stdout: "", stderr: "" },
-      {
-        status: "finished",
-        executionId: "sandboxExecution_1",
-        outcome: "failed",
-        exitCode: 9,
-        stdout: `HEAD\n${"x".repeat(70 * 1024)}\n${tail}\n`,
-        stderr: "",
-        stdoutTruncated: false,
-        stderrTruncated: false,
-      },
-    );
+    const current = fixture(finishedResponse(0, "", ""), {
+      status: "finished",
+      executionId: "sandboxExecution_1",
+      outcome: "failed",
+      exitCode: 9,
+      stdout: `HEAD\n${"x".repeat(70 * 1024)}\n${tail}\n`,
+      stderr: "",
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    });
 
     const recovery = await current.executor.recover(
       "sandboxExecution_1",

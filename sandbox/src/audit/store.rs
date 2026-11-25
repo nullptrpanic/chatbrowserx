@@ -1,8 +1,8 @@
 #[cfg(any(target_os = "macos", test))]
 use super::model::AuditEventData;
 use super::model::{
-    AuditEvent, AuditSnapshot, AuditUpdate, ExecutionFinish, ExecutionId, ExecutionRecord,
-    ExecutionStart, ExecutionStatus, PersistedRecord,
+    AuditEvent, AuditSnapshot, AuditUpdate, ExecutionFinish, ExecutionId, ExecutionOutput,
+    ExecutionRecord, ExecutionStart, ExecutionStatus, PersistedRecord,
 };
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, VecDeque};
@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 const MAX_EXECUTIONS_IN_MEMORY: usize = 2_048;
 const MAX_EVENTS_IN_MEMORY: usize = 65_536;
+const MAX_CACHED_FULL_OUTPUTS: usize = 32;
+const VIEWER_PREVIEW_BYTES: usize = 32 * 1024;
 const UPDATE_CAPACITY: usize = 1_024;
 
 #[derive(Clone)]
@@ -30,6 +32,7 @@ struct State {
     // Creation order; recent commands dominate live lookups.
     executions: VecDeque<ExecutionRecord>,
     receipts: HashMap<String, ExecutionId>,
+    recent_full_outputs: VecDeque<ExecutionOutput>,
     events: VecDeque<AuditEvent>,
     hidden_executions: HashMap<ExecutionId, ExecutionRecord>,
     next_sequence: u64,
@@ -120,14 +123,18 @@ impl AuditLog {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            output_preview: false,
             process_events: 0,
             file_events: 0,
             network_events: 0,
         };
         let id = execution.id;
         state.append(&PersistedRecord::Execution(execution.clone()))?;
-        state.remember(execution.clone());
-        let _ = self.updates.send(AuditUpdate::Execution { execution });
+        let viewer_execution = preview_record(&execution);
+        state.remember(execution);
+        let _ = self.updates.send(AuditUpdate::Execution {
+            execution: viewer_execution,
+        });
         Ok(ExecutionStart::Started(id))
     }
 
@@ -136,6 +143,10 @@ impl AuditLog {
         request_id: &str,
     ) -> Result<Option<ExecutionRecord>> {
         self.lock()?.receipt(request_id)
+    }
+
+    pub(crate) fn execution_output(&self, id: ExecutionId) -> Result<Option<ExecutionOutput>> {
+        self.lock()?.full_output(id)
     }
 
     pub(crate) fn record_process_identity(
@@ -187,9 +198,12 @@ impl AuditLog {
         update(&mut execution);
         state.append(&PersistedRecord::Execution(execution.clone()))?;
         let visible = !state.hidden_executions.contains_key(&id);
-        state.remember(execution.clone());
+        let viewer_execution = preview_record(&execution);
+        state.remember(execution);
         if visible {
-            let _ = self.updates.send(AuditUpdate::Execution { execution });
+            let _ = self.updates.send(AuditUpdate::Execution {
+                execution: viewer_execution,
+            });
         }
         Ok(())
     }
@@ -272,7 +286,7 @@ impl AuditLog {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let receiver = self.updates.subscribe();
         let snapshot = AuditSnapshot {
-            executions: state.executions.iter().cloned().collect(),
+            executions: state.executions.iter().map(preview_record).collect(),
             events: state.events.iter().cloned().collect(),
         };
         (receiver, snapshot)
@@ -299,7 +313,23 @@ impl State {
             return Ok(None);
         };
         if let Some(execution) = self.execution(id) {
-            return Ok(Some(execution.clone()));
+            if !execution.output_preview {
+                return Ok(Some(execution.clone()));
+            }
+            if let Some(output) = self
+                .recent_full_outputs
+                .iter()
+                .rev()
+                .find(|entry| entry.execution_id == id)
+            {
+                let mut full = execution.clone();
+                full.stdout = output.stdout.clone();
+                full.stderr = output.stderr.clone();
+                full.stdout_truncated = output.stdout_truncated;
+                full.stderr_truncated = output.stderr_truncated;
+                full.output_preview = false;
+                return Ok(Some(full));
+            }
         }
         // Eviction affects the viewer, never idempotency. A missing/unreadable receipt is an
         // error, not permission to dispatch the command again.
@@ -323,24 +353,83 @@ impl State {
         Ok(Some(execution))
     }
 
+    fn full_output(&self, id: ExecutionId) -> Result<Option<ExecutionOutput>> {
+        if let Some(output) = self
+            .recent_full_outputs
+            .iter()
+            .rev()
+            .find(|entry| entry.execution_id == id)
+        {
+            return Ok(Some(output.clone()));
+        }
+        if let Some(execution) = self.execution(id)
+            && !execution.output_preview
+        {
+            return Ok(Some(ExecutionOutput {
+                execution_id: id,
+                stdout: execution.stdout.clone(),
+                stderr: execution.stderr.clone(),
+                stdout_truncated: execution.stdout_truncated,
+                stderr_truncated: execution.stderr_truncated,
+            }));
+        }
+        let Some(path) = self.path.as_ref() else {
+            return Ok(None);
+        };
+        let mut latest = None;
+        for line in BufReader::new(File::open(path)?).lines() {
+            let line = line?;
+            if let Ok(PersistedRecord::Execution(execution)) = serde_json::from_str(&line)
+                && execution.id == id
+            {
+                latest = Some(execution);
+            }
+        }
+        Ok(latest.map(|execution| ExecutionOutput {
+            execution_id: id,
+            stdout: execution.stdout,
+            stderr: execution.stderr,
+            stdout_truncated: execution.stdout_truncated,
+            stderr_truncated: execution.stderr_truncated,
+        }))
+    }
+
     fn remember(&mut self, execution: ExecutionRecord) {
         if let Some(request_id) = &execution.request_id {
             self.receipts.insert(request_id.clone(), execution.id);
         }
-        if self.hidden_executions.contains_key(&execution.id) {
-            if execution.status == ExecutionStatus::Running {
-                self.hidden_executions.insert(execution.id, execution);
+        let stored = if self.path.is_some() && execution.status != ExecutionStatus::Running {
+            let preview = preview_record(&execution);
+            if preview.output_preview {
+                self.recent_full_outputs
+                    .retain(|entry| entry.execution_id != execution.id);
+                self.recent_full_outputs.push_back(ExecutionOutput {
+                    execution_id: execution.id,
+                    stdout: execution.stdout,
+                    stderr: execution.stderr,
+                    stdout_truncated: execution.stdout_truncated,
+                    stderr_truncated: execution.stderr_truncated,
+                });
+                trim_front(&mut self.recent_full_outputs, MAX_CACHED_FULL_OUTPUTS);
+            }
+            preview
+        } else {
+            execution
+        };
+        if self.hidden_executions.contains_key(&stored.id) {
+            if stored.status == ExecutionStatus::Running {
+                self.hidden_executions.insert(stored.id, stored);
             } else {
-                self.hidden_executions.remove(&execution.id);
+                self.hidden_executions.remove(&stored.id);
             }
         } else if let Some(position) = self
             .executions
             .iter()
-            .rposition(|item| item.id == execution.id)
+            .rposition(|item| item.id == stored.id)
         {
-            self.executions[position] = execution;
+            self.executions[position] = stored;
         } else {
-            self.executions.push_back(execution);
+            self.executions.push_back(stored);
             while self.executions.len() > MAX_EXECUTIONS_IN_MEMORY {
                 let oldest = self
                     .executions
@@ -382,10 +471,33 @@ impl Default for State {
             path: None,
             executions: VecDeque::new(),
             receipts: HashMap::new(),
+            recent_full_outputs: VecDeque::new(),
             events: VecDeque::new(),
             hidden_executions: HashMap::new(),
             next_sequence: 1,
         }
+    }
+}
+
+fn truncate_utf8_preview(value: &str, max_bytes: usize) -> (String, bool) {
+    if value.len() <= max_bytes {
+        return (value.to_owned(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    (value[..end].to_owned(), true)
+}
+
+pub(crate) fn preview_record(record: &ExecutionRecord) -> ExecutionRecord {
+    let (stdout, stdout_clipped) = truncate_utf8_preview(&record.stdout, VIEWER_PREVIEW_BYTES);
+    let (stderr, stderr_clipped) = truncate_utf8_preview(&record.stderr, VIEWER_PREVIEW_BYTES);
+    ExecutionRecord {
+        stdout,
+        stderr,
+        output_preview: record.output_preview || stdout_clipped || stderr_clipped,
+        ..record.clone()
     }
 }
 

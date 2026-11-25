@@ -162,11 +162,9 @@ async fn deduplicates_execution_ids_and_returns_a_terminal_receipt() {
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
         serde_json::json!({
-            "code": 0,
+            "status": "succeeded",
             "execution_id": "sandboxExecution_http-1",
-            "status": "finished",
-            "outcome": "succeeded",
-            "exit_code": 0,
+            "code": 0,
             "stdout": "",
             "stderr": "",
             "stdout_truncated": false,
@@ -204,8 +202,8 @@ async fn completes_once_and_holds_capacity_after_request_disconnects() {
     let receipt = wait_for_finished_receipt(&app, execution_id).await;
     assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
     assert_eq!(saturated.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(receipt["outcome"], "succeeded");
-    assert_eq!(receipt["exit_code"], 0);
+    assert_eq!(receipt["status"], "succeeded");
+    assert_eq!(receipt["code"], 0);
     assert_eq!(receipt["stdout"], "done");
     assert_eq!(receipt["stderr"], "diagnostic");
     let replay = app.clone().oneshot(exec_request(&body)).await.unwrap();
@@ -239,9 +237,9 @@ async fn enforces_timeout_after_request_disconnects() {
     assert!(request.await.unwrap_err().is_cancelled());
 
     let receipt = wait_for_finished_receipt(&app, execution_id).await;
-    assert_eq!(receipt["outcome"], "timed_out");
+    assert_eq!(receipt["status"], "timed_out");
     assert_eq!(receipt["stdout"], "before-timeout");
-    assert!(receipt["exit_code"].is_null());
+    assert!(receipt["code"].is_null());
     #[cfg(unix)]
     tokio::time::timeout(Duration::from_secs(2), async {
         while unsafe { libc::kill(child_pid, 0) } == 0 {
@@ -270,7 +268,7 @@ async fn enforces_output_limit_after_request_disconnects() {
     std::fs::write(directory.path().join("release"), "").unwrap();
 
     let receipt = wait_for_finished_receipt(&app, execution_id).await;
-    assert_eq!(receipt["outcome"], "output_limit");
+    assert_eq!(receipt["status"], "output_limit");
     assert_eq!(receipt["stdout"], "1234");
     assert_eq!(receipt["stdout_truncated"], true);
 }
@@ -306,7 +304,7 @@ async fn wait_for_finished_receipt(app: &axum::Router, execution_id: &str) -> Va
                 .await
                 .unwrap();
             let receipt: Value = serde_json::from_slice(&body).unwrap();
-            if receipt["status"] == "finished" {
+            if receipt["status"] != "running" && receipt["status"] != "not_found" {
                 return receipt;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -333,9 +331,8 @@ async fn reports_unknown_execution_receipts_without_dispatching() {
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
         serde_json::json!({
-            "code": 0,
-            "execution_id": "sandboxExecution_missing",
-            "status": "not_found"
+            "status": "not_found",
+            "execution_id": "sandboxExecution_missing"
         })
     );
 }

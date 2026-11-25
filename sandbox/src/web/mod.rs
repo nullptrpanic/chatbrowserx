@@ -161,19 +161,43 @@ async fn serve_socket(mut socket: WebSocket, state: WebState) {
                         }
                     }
                     Some(Ok(Message::Text(message))) => {
-                        if let Ok(ClientMessage::ClearExecutions) =
-                            serde_json::from_str::<ClientMessage>(&message)
-                            && state.audit.clear_executions().is_err()
-                            && send_json(
-                                &mut socket,
-                                &ServerMessage::Error {
-                                    message: "Unable to clear execution history.".to_owned(),
-                                },
-                            )
-                            .await
-                            .is_err()
-                        {
-                            return;
+                        match serde_json::from_str::<ClientMessage>(&message) {
+                            Ok(ClientMessage::ClearExecutions) => {
+                                if state.audit.clear_executions().is_err()
+                                    && send_json(
+                                        &mut socket,
+                                        &ServerMessage::Error {
+                                            message: "Unable to clear execution history."
+                                                .to_owned(),
+                                        },
+                                    )
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Ok(ClientMessage::LoadOutput { execution_id }) => {
+                                let response = match state.audit.execution_output(execution_id) {
+                                    Ok(Some(output)) => ServerMessage::Output {
+                                        execution_id: output.execution_id,
+                                        stdout: output.stdout,
+                                        stderr: output.stderr,
+                                        stdout_truncated: output.stdout_truncated,
+                                        stderr_truncated: output.stderr_truncated,
+                                    },
+                                    Ok(None) => ServerMessage::Error {
+                                        message: "Execution output is unavailable.".to_owned(),
+                                    },
+                                    Err(_) => ServerMessage::Error {
+                                        message: "Unable to load execution output.".to_owned(),
+                                    },
+                                };
+                                if send_json(&mut socket, &response).await.is_err() {
+                                    return;
+                                }
+                            }
+                            Ok(ClientMessage::Auth { .. }) | Err(_) => {}
                         }
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,

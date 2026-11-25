@@ -42,9 +42,20 @@ pub(crate) struct ExecutionRecord {
     pub(crate) stdout_truncated: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) stderr_truncated: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) output_preview: bool,
     pub(crate) process_events: u64,
     pub(crate) file_events: u64,
     pub(crate) network_events: u64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExecutionOutput {
+    pub(crate) execution_id: ExecutionId,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+    pub(crate) stdout_truncated: bool,
+    pub(crate) stderr_truncated: bool,
 }
 
 #[derive(Clone, Debug)]

@@ -1,8 +1,13 @@
-import type { SandboxToolCall } from '../tools/sandbox/contract';
-import type { SandboxClientPort, SandboxSkillCatalog } from './sandbox-client';
+import type { SandboxToolCall } from "../tools/sandbox/contract";
+import {
+  SandboxClientError,
+  type SandboxClientPort,
+  type SandboxSkillCatalog,
+} from "./sandbox-client";
 
 const MAX_STREAM_BYTES = 64 * 1024;
-const OMITTED_OUTPUT_MARKER = '\n[... middle output omitted; tail follows ...]\n';
+const OMITTED_OUTPUT_MARKER =
+  "\n[... middle output omitted; tail follows ...]\n";
 
 const READ_COMMAND = `set -euo pipefail
 path="\${CHATBROWSERX_READ_PATH:?}"
@@ -26,13 +31,16 @@ export interface SandboxExecutionPort {
     signal: AbortSignal,
     context?: { readonly executionId?: string },
   ): Promise<string>;
-  recover(executionId: string, signal: AbortSignal): Promise<SandboxExecutionRecovery>;
+  recover(
+    executionId: string,
+    signal: AbortSignal,
+  ): Promise<SandboxExecutionRecovery>;
 }
 
 export type SandboxExecutionRecovery =
-  | { readonly status: 'not_found' }
-  | { readonly status: 'running' }
-  | { readonly status: 'finished'; readonly output: string };
+  | { readonly status: "not_found" }
+  | { readonly status: "running" }
+  | { readonly status: "finished"; readonly output: string };
 
 interface BoundedText {
   readonly text: string;
@@ -41,7 +49,8 @@ interface BoundedText {
 
 function boundUtf8(value: string): BoundedText {
   const encoded = new TextEncoder().encode(value);
-  if (encoded.byteLength <= MAX_STREAM_BYTES) return { text: value, truncated: false };
+  if (encoded.byteLength <= MAX_STREAM_BYTES)
+    return { text: value, truncated: false };
 
   let end = MAX_STREAM_BYTES;
   while (end > 0 && ((encoded[end] ?? 0) & 0xc0) === 0x80) end -= 1;
@@ -53,14 +62,18 @@ function boundUtf8(value: string): BoundedText {
 
 function boundUtf8HeadTail(value: string): BoundedText {
   const encoded = new TextEncoder().encode(value);
-  if (encoded.byteLength <= MAX_STREAM_BYTES) return { text: value, truncated: false };
+  if (encoded.byteLength <= MAX_STREAM_BYTES)
+    return { text: value, truncated: false };
 
   const marker = new TextEncoder().encode(OMITTED_OUTPUT_MARKER);
   const retainedBytes = MAX_STREAM_BYTES - marker.byteLength;
   let headEnd = Math.floor((retainedBytes * 7) / 8);
   while (headEnd > 0 && ((encoded[headEnd] ?? 0) & 0xc0) === 0x80) headEnd -= 1;
   let tailStart = encoded.byteLength - (retainedBytes - headEnd);
-  while (tailStart < encoded.byteLength && ((encoded[tailStart] ?? 0) & 0xc0) === 0x80) {
+  while (
+    tailStart < encoded.byteLength &&
+    ((encoded[tailStart] ?? 0) & 0xc0) === 0x80
+  ) {
     tailStart += 1;
   }
   const decoder = new TextDecoder();
@@ -73,7 +86,7 @@ function boundUtf8HeadTail(value: string): BoundedText {
 }
 
 function commandOutput(
-  code: number,
+  code: number | null,
   rawStdout: string,
   rawStderr: string,
   transportTruncated: boolean,
@@ -111,24 +124,28 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
     signal: AbortSignal,
     context: { readonly executionId?: string } = {},
   ): Promise<string> {
-    if (call.operation === 'exec') {
+    if (call.operation === "exec") {
       return this.#executeCommand(call, signal, context.executionId);
     }
     return this.#readFile(call, signal);
   }
 
-  async recover(executionId: string, signal: AbortSignal): Promise<SandboxExecutionRecovery> {
+  async recover(
+    executionId: string,
+    signal: AbortSignal,
+  ): Promise<SandboxExecutionRecovery> {
     const receipt = await this.#client.getExecution(executionId, signal);
-    if (receipt.status !== 'finished') return { status: receipt.status };
+    if (receipt.status !== "finished") return { status: receipt.status };
 
     const executionStatus =
-      receipt.exitCode === null || !['succeeded', 'failed'].includes(receipt.outcome)
+      receipt.exitCode === null ||
+      !["succeeded", "failed"].includes(receipt.outcome)
         ? { executionStatus: receipt.outcome }
         : {};
     return {
-      status: 'finished',
+      status: "finished",
       output: commandOutput(
-        receipt.exitCode ?? 1,
+        receipt.exitCode,
         receipt.stdout,
         receipt.stderr,
         receipt.stdoutTruncated || receipt.stderrTruncated,
@@ -138,7 +155,7 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
   }
 
   async #readFile(
-    call: Extract<SandboxToolCall, { readonly operation: 'read' }>,
+    call: Extract<SandboxToolCall, { readonly operation: "read" }>,
     signal: AbortSignal,
   ): Promise<string> {
     const { path, startLine, maxLines } = call.arguments;
@@ -154,29 +171,33 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
       signal,
     );
 
-    if (result.code !== 0) {
+    if (result.status === "running") {
+      throw new SandboxClientError("UNAVAILABLE", "may_have_dispatched");
+    }
+    const exitCode = result.code ?? 1;
+    if (exitCode !== 0 || result.status !== "succeeded") {
       const error = boundUtf8(result.stderr);
       return JSON.stringify({
-        code: result.code,
+        code: exitCode,
         path,
         startLine,
         endLine: startLine - 1,
-        truncated: error.truncated,
-        content: '',
+        truncated: result.stderrTruncated || error.truncated,
+        content: "",
         error: error.text,
       });
     }
 
-    const lines = result.stdout.length === 0 ? [] : result.stdout.split('\n');
-    if (lines.at(-1) === '') lines.pop();
+    const lines = result.stdout.length === 0 ? [] : result.stdout.split("\n");
+    if (lines.at(-1) === "") lines.pop();
     const selected = lines.slice(0, maxLines);
-    const content = selected.length === 0 ? '' : `${selected.join('\n')}\n`;
+    const content = selected.length === 0 ? "" : `${selected.join("\n")}\n`;
     const bounded = boundUtf8(content);
     const completeContent = bounded.truncated
-      ? bounded.text.slice(0, bounded.text.lastIndexOf('\n') + 1)
+      ? bounded.text.slice(0, bounded.text.lastIndexOf("\n") + 1)
       : bounded.text;
     const deliveredLines =
-      completeContent.length === 0 ? 0 : completeContent.split('\n').length - 1;
+      completeContent.length === 0 ? 0 : completeContent.split("\n").length - 1;
     const oversizedLine = bounded.truncated && deliveredLines === 0;
     return JSON.stringify({
       code: 0,
@@ -194,7 +215,7 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
   }
 
   async #executeCommand(
-    call: Extract<SandboxToolCall, { readonly operation: 'exec' }>,
+    call: Extract<SandboxToolCall, { readonly operation: "exec" }>,
     signal: AbortSignal,
     executionId: string | undefined,
   ): Promise<string> {
@@ -206,6 +227,19 @@ export class SandboxToolExecutor implements SandboxExecutionPort {
       },
       signal,
     );
-    return commandOutput(result.code, result.stdout, result.stderr, false);
+    if (result.status === "running") {
+      throw new SandboxClientError("UNAVAILABLE", "may_have_dispatched");
+    }
+    const executionStatus =
+      result.code === null || !["succeeded", "failed"].includes(result.status)
+        ? { executionStatus: result.status }
+        : {};
+    return commandOutput(
+      result.code,
+      result.stdout,
+      result.stderr,
+      result.stdoutTruncated || result.stderrTruncated,
+      executionStatus,
+    );
   }
 }

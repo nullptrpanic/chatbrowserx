@@ -200,10 +200,19 @@ async fn execute_request(executor: ExecutionService, request: BashRequest) -> Re
             );
         }
     };
-    Json(BashResponse {
-        code: output.code,
+    let status = if output.code == 0 {
+        ExecutionStatus::Succeeded
+    } else {
+        ExecutionStatus::Failed
+    };
+    Json(ExecFinishedResponse {
+        status,
+        execution_id,
+        code: Some(output.code),
         stdout: output.stdout,
         stderr: output.stderr,
+        stdout_truncated: false,
+        stderr_truncated: false,
     })
     .into_response()
 }
@@ -303,60 +312,61 @@ fn duplicate_execution_response(execution_id: &str, execution: ExecutionRecord) 
         return (
             StatusCode::ACCEPTED,
             Json(serde_json::json!({
-                "code": 0,
-                "execution_id": execution_id,
-                "status": "running"
+                "status": "running",
+                "execution_id": execution_id
             })),
         )
             .into_response();
     }
-    if let Some(code) = execution.exit_code {
-        return Json(BashResponse {
-            code,
-            stdout: execution.stdout,
-            stderr: execution.stderr,
-        })
-        .into_response();
-    }
-    receipt_response(execution_id, Some(execution))
+    Json(ExecFinishedResponse {
+        status: execution.status,
+        execution_id: Some(execution_id.to_owned()),
+        code: execution.exit_code,
+        stdout: execution.stdout,
+        stderr: execution.stderr,
+        stdout_truncated: execution.stdout_truncated,
+        stderr_truncated: execution.stderr_truncated,
+    })
+    .into_response()
 }
 
 fn receipt_response(execution_id: &str, execution: Option<ExecutionRecord>) -> Response {
     let Some(execution) = execution else {
         return Json(serde_json::json!({
-            "code": 0,
-            "execution_id": execution_id,
-            "status": "not_found"
+            "status": "not_found",
+            "execution_id": execution_id
         }))
         .into_response();
     };
     if execution.status == ExecutionStatus::Running {
         return Json(serde_json::json!({
-            "code": 0,
-            "execution_id": execution_id,
-            "status": "running"
+            "status": "running",
+            "execution_id": execution_id
         }))
         .into_response();
     }
-    Json(serde_json::json!({
-        "code": 0,
-        "execution_id": execution_id,
-        "status": "finished",
-        "outcome": execution.status,
-        "exit_code": execution.exit_code,
-        "stdout": execution.stdout,
-        "stderr": execution.stderr,
-        "stdout_truncated": execution.stdout_truncated,
-        "stderr_truncated": execution.stderr_truncated
-    }))
+    Json(ExecFinishedResponse {
+        status: execution.status,
+        execution_id: Some(execution_id.to_owned()),
+        code: execution.exit_code,
+        stdout: execution.stdout,
+        stderr: execution.stderr,
+        stdout_truncated: execution.stdout_truncated,
+        stderr_truncated: execution.stderr_truncated,
+    })
     .into_response()
 }
 
 #[derive(Serialize)]
-struct BashResponse {
-    code: i32,
+struct ExecFinishedResponse {
+    status: ExecutionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_id: Option<String>,
+    code: Option<i32>,
     stdout: String,
     stderr: String,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
 }
 
 #[derive(Serialize)]
