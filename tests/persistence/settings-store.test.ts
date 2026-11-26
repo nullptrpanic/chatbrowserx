@@ -34,6 +34,35 @@ describe('ChromeSettingsStore', () => {
     });
   });
 
+  it('strips retired keys when reading stored settings from an earlier extension build', async () => {
+    const storage = new MemoryStorageArea();
+    storage.values['settings.app'] = {
+      providerId: 'codex',
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      historyMessageLimit: 50,
+      sandboxServer: 'http://127.0.0.1:8787',
+      credentialSource: 'sandbox',
+      authPath: '~/.codex/auth.json',
+    };
+
+    const settings = await new ChromeSettingsStore(storage).get();
+
+    expect(settings).toEqual({
+      providerId: 'codex',
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      sandboxServer: 'http://127.0.0.1:8787',
+      credentialSource: 'sandbox',
+      authPath: '~/.codex/auth.json',
+    });
+    expect('historyMessageLimit' in settings).toBe(false);
+  });
+
   it('returns exact defaults and saves normalized valid settings', async () => {
     const storage = new MemoryStorageArea();
     const store = new ChromeSettingsStore(storage);

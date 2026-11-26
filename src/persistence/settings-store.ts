@@ -62,18 +62,17 @@ const sandboxServerSchema = z
     const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
     return `${url.origin}${pathname}`;
   });
-const appSettingsSchema = z
-  .object({
-    providerId: z.string().max(128).default(''),
-    model: z.string().trim().max(256),
-    reasoningEffort: z.string().trim().max(64),
-    systemPrompt: z.string().max(20_000),
-    language: z.enum(['system', 'zh-CN', 'en', 'ja']),
-    sandboxServer: sandboxServerSchema.default(''),
-    credentialSource: z.enum(['manual', 'sandbox']).default('manual'),
-    authPath: z.string().trim().max(4096).default(''),
-  })
-  .strict();
+const storedAppSettingsSchema = z.object({
+  providerId: z.string().max(128).default(''),
+  model: z.string().trim().max(256),
+  reasoningEffort: z.string().trim().max(64),
+  systemPrompt: z.string().max(20_000),
+  language: z.enum(['system', 'zh-CN', 'en', 'ja']),
+  sandboxServer: sandboxServerSchema.default(''),
+  credentialSource: z.enum(['manual', 'sandbox']).default('manual'),
+  authPath: z.string().trim().max(4096).default(''),
+});
+const appSettingsSchema = storedAppSettingsSchema.strict();
 
 export const DEFAULT_APP_SETTINGS: AppSettings = Object.freeze({
   providerId: '',
@@ -105,7 +104,7 @@ export class ChromeSettingsStore implements SettingsStore {
       return { ...DEFAULT_APP_SETTINGS };
     }
 
-    const parsed = appSettingsSchema.safeParse(stored);
+    const parsed = storedAppSettingsSchema.safeParse(stored);
     if (!parsed.success) {
       throw new Error('Stored app settings are invalid.');
     }
