@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) struct Config {
@@ -92,8 +92,44 @@ struct StoredConfig {
 struct StoredSandboxSettings {
     workspace: PathBuf,
     log_file: PathBuf,
+    #[serde(default)]
+    execution: StoredExecutionSettings,
     filesystem: StoredFilesystemSettings,
     tls: TlsSettings,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredExecutionSettings {
+    #[serde(default)]
+    mode: ExecutionModeSettings,
+    #[serde(default)]
+    bypass: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ExecutionModeSettings {
+    #[default]
+    Strict,
+    Restricted,
+    Bypass,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ExecutionSettings {
+    mode: ExecutionModeSettings,
+    bypass: Vec<PathBuf>,
+}
+
+impl ExecutionSettings {
+    pub(crate) fn mode(&self) -> ExecutionModeSettings {
+        self.mode
+    }
+
+    pub(crate) fn bypass(&self) -> &[PathBuf] {
+        &self.bypass
+    }
 }
 
 #[derive(Deserialize)]
@@ -246,6 +282,7 @@ impl FilesystemSettings {
 pub(crate) struct SandboxSettings {
     workspace: PathBuf,
     log_file: PathBuf,
+    execution: ExecutionSettings,
     filesystem: FilesystemSettings,
     tls: TlsSettings,
 }
@@ -254,10 +291,12 @@ impl SandboxSettings {
     fn resolve(config_directory: &Path, stored: StoredSandboxSettings) -> Result<Self> {
         let workspace = resolve_path(config_directory, stored.workspace);
         let log_file = resolve_path(config_directory, stored.log_file);
+        let execution = resolve_execution(stored.execution)?;
         let filesystem = resolve_filesystem(stored.filesystem)?;
         Ok(Self {
             workspace,
             log_file,
+            execution,
             filesystem,
             tls: stored.tls,
         })
@@ -271,6 +310,10 @@ impl SandboxSettings {
         &self.log_file
     }
 
+    pub(crate) fn execution(&self) -> &ExecutionSettings {
+        &self.execution
+    }
+
     pub(crate) fn filesystem(&self) -> &FilesystemSettings {
         &self.filesystem
     }
@@ -278,6 +321,50 @@ impl SandboxSettings {
     pub(crate) fn tls(&self) -> TlsSettings {
         self.tls
     }
+}
+
+fn resolve_execution(stored: StoredExecutionSettings) -> Result<ExecutionSettings> {
+    let mut bypass = stored
+        .bypass
+        .into_iter()
+        .map(|executable| {
+            if !executable.is_absolute() {
+                bail!(
+                    "sandbox execution bypass path must be absolute: {}",
+                    executable.display()
+                );
+            }
+            let normalized = normalize_absolute_path(&executable)?;
+            if normalized == Path::new("/") {
+                bail!("sandbox execution bypass path must not be root");
+            }
+            Ok(normalized)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    bypass.sort();
+    bypass.dedup();
+    Ok(ExecutionSettings {
+        mode: stored.mode,
+        bypass,
+    })
+}
+
+fn normalize_absolute_path(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        bail!("sandbox path is not absolute: {}", path.display());
+    }
+    let mut normalized = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(value) => normalized.push(value),
+            Component::Prefix(_) => bail!("unsupported sandbox path: {}", path.display()),
+        }
+    }
+    Ok(normalized)
 }
 
 fn resolve_filesystem(stored: StoredFilesystemSettings) -> Result<FilesystemSettings> {

@@ -1,9 +1,12 @@
 use super::{BoxReader, RunningCommand, RuntimeContext, RuntimeExit, ShellCommand, ShellRuntime};
-use crate::config::{FilesystemSettings, LocalFilesystemSettings, SandboxSettings, TlsSettings};
+use crate::config::{
+    ExecutionModeSettings, ExecutionSettings, FilesystemSettings, LocalFilesystemSettings,
+    SandboxSettings, TlsSettings,
+};
 use agora_sandbox::callback::{Decision, Event};
 use agora_sandbox::network::TlsMode;
 use agora_sandbox::runner::{
-    Sandbox, SandboxChild, SandboxCommand, SandboxConfig, SmbRemoteConfig,
+    ExecutionMode, Sandbox, SandboxChild, SandboxCommand, SandboxConfig, SmbRemoteConfig,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -28,38 +31,54 @@ impl AgoraRuntime {
     #[cfg(test)]
     fn from_parts(
         workspace: &Path,
+        execution: &ExecutionSettings,
         filesystem: &FilesystemSettings,
         tls: TlsSettings,
     ) -> Result<Self> {
         let hook = agora_sandbox::hook_library::materialize(workspace)
             .context("failed to prepare Agora sandbox hook")?;
         Ok(Self {
-            config: filesystem_config(workspace, filesystem, tls, hook)?,
+            config: build_sandbox_config(workspace, execution, filesystem, tls, hook)?,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn new_for_test(workspace: &Path) -> Result<Self> {
-        Self::from_parts(workspace, &FilesystemSettings::default(), TlsSettings::Off)
+        Self::from_parts(
+            workspace,
+            &ExecutionSettings::default(),
+            &FilesystemSettings::default(),
+            TlsSettings::Off,
+        )
     }
 }
 
 fn sandbox_config(settings: &SandboxSettings, hook: PathBuf) -> Result<SandboxConfig> {
-    filesystem_config(
+    build_sandbox_config(
         settings.workspace(),
+        settings.execution(),
         settings.filesystem(),
         settings.tls(),
         hook,
     )
 }
 
-fn filesystem_config(
+fn build_sandbox_config(
     workspace: &Path,
+    execution: &ExecutionSettings,
     filesystem: &FilesystemSettings,
     tls: TlsSettings,
     hook: PathBuf,
 ) -> Result<SandboxConfig> {
     let mut config = SandboxConfig::new(hook).with_workdir(workspace);
+    config = config.with_execution_mode(match execution.mode() {
+        ExecutionModeSettings::Strict => ExecutionMode::Strict,
+        ExecutionModeSettings::Restricted => ExecutionMode::Restricted,
+        ExecutionModeSettings::Bypass => ExecutionMode::Bypass,
+    });
+    for executable in execution.bypass() {
+        config = config.with_native_executable_passthrough(executable);
+    }
     config = match filesystem.local() {
         LocalFilesystemSettings::Plain => config.with_plain_workspace(),
         LocalFilesystemSettings::Encrypted { key } => config.with_encrypted_workspace(key),
@@ -218,11 +237,12 @@ impl RunningCommand for AgoraCommand {
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
+    use agora_sandbox::runner::ExecutionMode;
 
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn maps_local_bypass_and_smb_filesystems_into_agora() {
+    fn maps_execution_local_bypass_and_smb_filesystems_into_agora() {
         let directory = tempfile::tempdir().unwrap();
         let workspace = directory.path().join("workspace");
         let bypass = directory.path().join("bypass");
@@ -244,6 +264,10 @@ mod tests {
                     "sandbox": {{
                         "workspace": "{}",
                         "log_file": "audit.jsonl",
+                        "execution": {{
+                            "mode": "restricted",
+                            "bypass": ["/usr/bin/security"]
+                        }},
                         "filesystem": {{
                             "bypass": ["{}"],
                             "local": {{
@@ -271,6 +295,11 @@ mod tests {
 
         let agora = super::sandbox_config(config.sandbox().unwrap(), hook).unwrap();
 
+        assert_eq!(agora.execution_mode(), ExecutionMode::Restricted);
+        assert_eq!(
+            agora.native_executable_passthroughs(),
+            &[std::path::PathBuf::from("/usr/bin/security")]
+        );
         assert_eq!(
             agora.encrypted_workspace_key(),
             Some(b"test-only-key".as_slice())

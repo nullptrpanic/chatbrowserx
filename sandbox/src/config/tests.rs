@@ -1,4 +1,4 @@
-use super::{Config, LocalFilesystemSettings, TlsSettings};
+use super::{Config, ExecutionModeSettings, LocalFilesystemSettings, TlsSettings};
 use std::net::SocketAddr;
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
@@ -81,6 +81,8 @@ fn loads_plain_sandbox_and_resolves_relative_paths_from_config_directory() {
         sandbox.log_file(),
         directory.path().join("logs/audit.jsonl")
     );
+    assert_eq!(sandbox.execution().mode(), ExecutionModeSettings::Strict);
+    assert!(sandbox.execution().bypass().is_empty());
     assert_eq!(
         sandbox.filesystem().local(),
         &LocalFilesystemSettings::Plain
@@ -284,6 +286,97 @@ fn rejects_relative_bypass_and_invalid_smb_locations() {
         .unwrap();
 
         assert!(Config::load(&path).is_err(), "accepted {filesystem}");
+    }
+}
+
+#[test]
+fn loads_execution_modes_and_normalizes_bypass_paths() {
+    for (raw_mode, expected_mode) in [
+        ("strict", ExecutionModeSettings::Strict),
+        ("restricted", ExecutionModeSettings::Restricted),
+        ("bypass", ExecutionModeSettings::Bypass),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sandbox.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "address": "127.0.0.1:43129",
+                    "web_address": "127.0.0.1:43130",
+                    "secret": "{SECRET}",
+                    "log_file": "sandbox.log",
+                    "timeout_seconds": 45,
+                    "sandbox": {{
+                        "workspace": "runtime/sandbox",
+                        "log_file": "logs/audit.jsonl",
+                        "execution": {{
+                            "mode": "{raw_mode}",
+                            "bypass": [
+                                "/usr/bin/../bin/security",
+                                "/usr/bin/codesign",
+                                "/usr/bin/security"
+                            ]
+                        }},
+                        "filesystem": {{
+                            "local": {{ "encrypt": "plain" }}
+                        }},
+                        "tls": "off"
+                    }}
+                }}"#
+            ),
+        )
+        .unwrap();
+
+        let config = Config::load(&path).unwrap();
+        let sandbox = config.sandbox().unwrap();
+
+        assert_eq!(sandbox.execution().mode(), expected_mode);
+        assert_eq!(
+            sandbox.execution().bypass(),
+            &[
+                std::path::PathBuf::from("/usr/bin/codesign"),
+                std::path::PathBuf::from("/usr/bin/security"),
+            ]
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_execution_options() {
+    for execution in [
+        r#"{ "mode": "unknown" }"#,
+        r#"{ "bypass": ["relative/tool"] }"#,
+        r#"{ "bypass": ["/"] }"#,
+        r#"{ "bypass": ["/usr/.."] }"#,
+        r#"{ "mode": "strict", "extra": true }"#,
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sandbox.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{
+                    "address": "127.0.0.1:43129",
+                    "web_address": "127.0.0.1:43130",
+                    "secret": "{SECRET}",
+                    "log_file": "logs/sandbox.log",
+                    "timeout_seconds": 45,
+                    "sandbox": {{
+                        "workspace": "runtime/sandbox",
+                        "log_file": "audit.jsonl",
+                        "execution": {execution},
+                        "filesystem": {{
+                            "local": {{ "encrypt": "plain" }}
+                        }},
+                        "tls": "off"
+                    }}
+                }}"#
+            ),
+        )
+        .unwrap();
+
+        assert!(Config::load(&path).is_err(), "accepted {execution}");
     }
 }
 

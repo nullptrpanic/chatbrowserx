@@ -7,6 +7,10 @@
   "sandbox": {
     "workspace": "runtime/sandbox",
     "log_file": "logs/audit.jsonl",
+    "execution": {
+      "mode": "strict",
+      "bypass": []
+    },
     "filesystem": {
       "bypass": [],
       "local": {

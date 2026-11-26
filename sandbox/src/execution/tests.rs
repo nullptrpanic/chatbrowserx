@@ -423,3 +423,66 @@ async fn agora_runtime_preserves_encrypted_io_across_launchers() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn agora_runtime_restricted_mode_passes_through_security_and_audits_exec() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("sandbox.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec(&serde_json::json!({
+            "address": "127.0.0.1:43129",
+            "web_address": "127.0.0.1:43130",
+            "secret": "0123456789abcdef0123456789abcdef",
+            "log_file": "sandbox.log",
+            "timeout_seconds": 20,
+            "sandbox": {
+                "workspace": "workspace",
+                "log_file": "audit.jsonl",
+                "execution": {
+                    "mode": "restricted",
+                    "bypass": []
+                },
+                "filesystem": {
+                    "local": { "encrypt": "plain" }
+                },
+                "tls": "off"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = crate::config::Config::load(&config_path).unwrap();
+    let audit = AuditLog::in_memory();
+    let runtime = super::AgoraRuntime::new(config.sandbox().unwrap()).unwrap();
+    let executor = ExecutionService::new(
+        Arc::new(runtime),
+        audit.clone(),
+        Duration::from_secs(20),
+        16 * 1024,
+        16 * 1024,
+    );
+
+    let output = executor
+        .execute(ShellCommand::new("/usr/bin/security help"))
+        .await
+        .unwrap();
+
+    assert_eq!(output.code, 0, "stderr={}", output.stderr);
+    assert!(
+        !directory
+            .path()
+            .join("workspace/fs/usr/bin/security")
+            .exists(),
+        "restricted mode must pass through /usr/bin/security without copying into overlay"
+    );
+    let snapshot = audit.snapshot();
+    assert!(snapshot.events.iter().any(|event| {
+        matches!(
+            &event.data,
+            crate::audit::AuditEventData::Process { executable, .. }
+                if executable == "/usr/bin/security"
+        )
+    }));
+}
