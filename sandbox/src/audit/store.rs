@@ -242,7 +242,7 @@ fn handle_start_execution(
         let lookup = lock_state(inner)?.lookup_receipt_in_memory(req_id);
         match lookup {
             ReceiptLookup::Hit(execution) => {
-                return Ok(ExecutionStart::Existing(Box::new(execution)));
+                return Ok(ExecutionStart::Existing(execution));
             }
             ReceiptLookup::DiskById { path, id } => {
                 file.flush().context("failed to flush audit log")?;
@@ -373,7 +373,7 @@ fn handle_clear_executions(
 }
 
 enum ReceiptLookup {
-    Hit(ExecutionRecord),
+    Hit(Box<ExecutionRecord>),
     NotFound,
     DiskById { path: PathBuf, id: ExecutionId },
     DiskByRequestId { path: PathBuf },
@@ -479,7 +479,7 @@ impl AuditLog {
             if let Some(req_id) = request_id.as_deref()
                 && let ReceiptLookup::Hit(execution) = self.lock()?.lookup_receipt_in_memory(req_id)
             {
-                return Ok(ExecutionStart::Existing(Box::new(execution)));
+                return Ok(ExecutionStart::Existing(execution));
             }
             return writer.call_sync(|reply| WriteCommand::StartExecution {
                 redacted_command,
@@ -502,7 +502,7 @@ impl AuditLog {
             if let Some(req_id) = request_id.as_deref()
                 && let ReceiptLookup::Hit(execution) = self.lock()?.lookup_receipt_in_memory(req_id)
             {
-                return Ok(ExecutionStart::Existing(Box::new(execution)));
+                return Ok(ExecutionStart::Existing(execution));
             }
             return writer
                 .call_async(|reply| WriteCommand::StartExecution {
@@ -526,7 +526,7 @@ impl AuditLog {
         if let Some(req_id) = request_id.as_deref() {
             match state.lookup_receipt_in_memory(req_id) {
                 ReceiptLookup::Hit(execution) => {
-                    return Ok(ExecutionStart::Existing(Box::new(execution)));
+                    return Ok(ExecutionStart::Existing(execution));
                 }
                 ReceiptLookup::MissingBackingStore => {
                     bail!("execution receipt is no longer in memory");
@@ -575,7 +575,7 @@ impl AuditLog {
     ) -> Result<Option<ExecutionRecord>> {
         let lookup = self.lock()?.lookup_receipt_in_memory(request_id);
         match lookup {
-            ReceiptLookup::Hit(execution) => Ok(Some(execution)),
+            ReceiptLookup::Hit(execution) => Ok(Some(*execution)),
             ReceiptLookup::NotFound => Ok(None),
             ReceiptLookup::MissingBackingStore => {
                 bail!("execution receipt is no longer in memory")
@@ -597,7 +597,7 @@ impl AuditLog {
     ) -> Result<Option<ExecutionRecord>> {
         let lookup = self.lock()?.lookup_receipt_in_memory(request_id);
         match lookup {
-            ReceiptLookup::Hit(execution) => Ok(Some(execution)),
+            ReceiptLookup::Hit(execution) => Ok(Some(*execution)),
             ReceiptLookup::NotFound => Ok(None),
             ReceiptLookup::MissingBackingStore => {
                 bail!("execution receipt is no longer in memory")
@@ -1081,7 +1081,7 @@ impl State {
             return ReceiptLookup::NotFound;
         };
         if let Some(full) = self.full_execution_in_memory(id) {
-            return ReceiptLookup::Hit(full);
+            return ReceiptLookup::Hit(Box::new(full));
         }
         // Eviction affects the viewer, never idempotency. A missing/unreadable receipt is an
         // error, not permission to dispatch the command again.
