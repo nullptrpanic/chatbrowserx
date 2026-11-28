@@ -59,7 +59,7 @@ describe('GeminiProvider wire serialization and constants', () => {
       includeThoughts: true,
     });
     expect(buildThinkingConfig('gemini-3.5-flash-lite', 'max')).toEqual({
-      thinkingLevel: 'MAX',
+      thinkingLevel: 'HIGH',
       includeThoughts: true,
     });
     expect(buildThinkingConfig('gemini-3.8-flash', 'minimal')).toEqual({
@@ -83,7 +83,7 @@ describe('GeminiProvider wire serialization and constants', () => {
       includeThoughts: true,
     });
     expect(buildThinkingConfig('gemini-4-neon', 'max')).toEqual({
-      thinkingLevel: 'MAX',
+      thinkingLevel: 'XHIGH',
       includeThoughts: true,
     });
     expect(buildThinkingConfig('gemini-4-argon', 'xhigh')).toEqual({
@@ -578,9 +578,9 @@ describe('GeminiProvider streaming, catalog, compaction, and error handling', ()
       'gemini-4-neon',
       'gemini-3.1-pro-preview',
     ]);
-    expect(first[1]?.reasoningEfforts).toEqual(['minimal', 'low', 'medium', 'high', 'max']);
-    expect(first[2]?.reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(first[3]?.reasoningEfforts).toEqual(['low', 'medium', 'high', 'max']);
+    expect(first[1]?.reasoningEfforts).toEqual(['minimal', 'low', 'medium', 'high']);
+    expect(first[2]?.reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(first[3]?.reasoningEfforts).toEqual(['low', 'medium', 'high']);
 
     // Subsequent call hits 5-minute TTL cache
     await provider.listModels(new AbortController().signal);

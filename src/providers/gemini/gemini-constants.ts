@@ -66,7 +66,6 @@ export function reasoningProfileForModel(
   if (supportsMinimalThinkingLevel(normalized)) efforts.push('minimal');
   efforts.push('low', 'medium', 'high');
   if (XHIGH_THINKING_MODEL_PATTERN.test(normalized)) efforts.push('xhigh');
-  efforts.push('max');
   return { defaultEffort: 'medium', efforts };
 }
 
@@ -97,13 +96,12 @@ export function buildThinkingConfig(
   }
   if (effort === 'low') return { thinkingLevel: 'LOW', includeThoughts: true };
   if (effort === 'high') return { thinkingLevel: 'HIGH', includeThoughts: true };
-  if (effort === 'xhigh' || effort === 'extra_high') {
+  if (effort === 'xhigh' || effort === 'extra_high' || effort === 'max') {
     return {
       thinkingLevel: supportsXHighThinkingLevel(normalized) ? 'XHIGH' : 'HIGH',
       includeThoughts: true,
     };
   }
-  if (effort === 'max') return { thinkingLevel: 'MAX', includeThoughts: true };
   return { thinkingLevel: 'MEDIUM', includeThoughts: true };
 }
 
