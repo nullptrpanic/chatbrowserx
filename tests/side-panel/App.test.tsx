@@ -173,6 +173,39 @@ describe('App background connection', () => {
     expect(send.mock.calls.some(([message]) => message.type === 'chat.submit')).toBe(true);
   });
 
+  it('requires a manual API Key for providers without Sandbox sync even when Sandbox is configured', async () => {
+    const base = buildSnapshot();
+    const current: PanelSnapshot = {
+      ...base,
+      settings: {
+        ...base.settings,
+        providerId: 'gemini',
+        providers: [
+          {
+            id: 'gemini',
+            name: 'Gemini',
+            supportsSandboxSync: false,
+            credentialKind: 'api_key',
+            defaults: { model: 'gemini-3.5-flash', reasoningEffort: 'medium', authPath: '' },
+          },
+        ],
+        credentialSource: 'sandbox',
+        hasAccessToken: false,
+        sandboxServer: 'http://127.0.0.1:43130',
+        hasSandboxToken: true,
+      },
+    };
+    const send = vi.fn<RuntimePort['send']>(async (message) => ({
+      version: 1,
+      requestId: message.requestId,
+      ok: true,
+      data: message.type === 'panel.getSnapshot' ? current : { connected: true },
+    }));
+    render(<App runtimePort={{ send }} environment={environment} attachmentClient={attachments} />);
+    expect(await screen.findByText('先在设置中填写 API Key，聊天记录不会受影响。')).toBeVisible();
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+  });
+
   it('selects an assistant answer for reply and submits its stable identifiers', async () => {
     const base = buildSnapshot();
     const task = {

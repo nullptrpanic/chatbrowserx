@@ -12,7 +12,7 @@ import { SecretField } from './SecretField';
 export interface SettingsViewProps {
   readonly settings: PanelSettingsSnapshot;
   readonly t: Translator;
-  readonly onLoad: () => Promise<PanelEditableSettings>;
+  readonly onLoad: (providerId?: string) => Promise<PanelEditableSettings>;
   readonly onSave: (input: SavePanelSettingsInput) => Promise<unknown>;
   readonly onSyncToken: (selection: CredentialSyncSelection) => Promise<CredentialSyncStatus>;
 }
@@ -37,6 +37,7 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
   const [systemPrompt, setSystemPrompt] = useState(settings.systemPrompt);
   const [language, setLanguage] = useState(settings.language);
   const [accessToken, setAccessToken] = useState('');
+  const [hasStoredToken, setHasStoredToken] = useState(settings.hasAccessToken);
   const [credentialSource, setCredentialSource] = useState(settings.credentialSource ?? 'manual');
   const [authPath, setAuthPath] = useState(settings.authPath ?? '');
   const [models, setModels] = useState<NonNullable<PanelEditableSettings['models']>>([]);
@@ -50,15 +51,21 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     readonly snapshot?: PanelSettingsSnapshot;
   } | null>(null);
   const syncRequest = useRef(0);
+  const loadRequest = useRef(0);
   const accessTokenDirty = useRef(false);
   const sandboxTokenDirty = useRef(false);
   const mountedRef = useRef(true);
+  const selectedProvider = providers.find((provider) => provider.id === providerId);
+  const supportsSandboxSync = selectedProvider?.supportsSandboxSync ?? true;
+  const credentialKind = selectedProvider?.credentialKind ?? 'access_token';
+  const effectiveCredentialSource = supportsSandboxSync ? credentialSource : 'manual';
   const visibleModelIds = [
     ...new Set(models.filter((item) => !item.hidden).map((item) => item.id)),
   ];
   const customModel = editingCustomModel || !visibleModelIds.includes(model);
   const supportedEfforts = models.find((item) => item.id === model)?.reasoningEfforts;
   const savedCredential =
+    supportsSandboxSync &&
     settings.credentialSource === 'sandbox' &&
     providerId === (settings.providerId ?? '') &&
     authPath.trim() === (settings.authPath ?? '');
@@ -77,10 +84,12 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     setCredentialSource(settings.credentialSource ?? 'manual');
     setAuthPath(settings.authPath ?? '');
     setSandboxServer(settings.sandboxServer ?? '');
+    setHasStoredToken(settings.hasAccessToken);
   }, [
     settings.providerId,
     settings.credentialSource,
     settings.authPath,
+    settings.hasAccessToken,
     settings.language,
     settings.model,
     settings.reasoningEffort,
@@ -97,17 +106,19 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
 
   useEffect(() => {
     let active = true;
+    const request = ++loadRequest.current;
     void onLoad()
       .then((loaded) => {
-        if (!active) return;
+        if (!active || request !== loadRequest.current) return;
         setLoadFailed(false);
         if (!accessTokenDirty.current) setAccessToken(loaded.accessToken);
+        if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
         setModels(loaded.models ?? []);
         setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
         if (!sandboxTokenDirty.current) setSandboxToken(loaded.sandboxToken ?? '');
       })
       .catch(() => {
-        if (active) setLoadFailed(true);
+        if (active && request === loadRequest.current) setLoadFailed(true);
       });
     return () => {
       active = false;
@@ -142,13 +153,13 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
   async function save(): Promise<void> {
     const trimmedModel = model.trim();
     const trimmedReasoningEffort = reasoningEffort.trim();
-    const trimmedAuthPath = authPath.trim();
+    const trimmedAuthPath = supportsSandboxSync ? authPath.trim() : '';
     const trimmedSandboxServer = sandboxServer.trim();
 
     if (
       trimmedModel.length === 0 ||
       trimmedReasoningEffort.length === 0 ||
-      (credentialSource === 'sandbox' && trimmedAuthPath.length === 0)
+      (effectiveCredentialSource === 'sandbox' && trimmedAuthPath.length === 0)
     ) {
       setActiveTab('general');
       setStatus('error');
@@ -168,10 +179,10 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
       reasoningEffort: trimmedReasoningEffort,
       systemPrompt,
       language,
-      credentialSource: credentialSource,
+      credentialSource: effectiveCredentialSource,
       authPath: trimmedAuthPath,
       sandboxServer: trimmedSandboxServer,
-      ...(credentialSource !== 'manual' || accessToken.trim().length === 0
+      ...(effectiveCredentialSource !== 'manual' || accessToken.trim().length === 0
         ? {}
         : { accessToken: accessToken.trim() }),
       ...(sandboxToken.trim().length === 0 ? {} : { sandboxToken: sandboxToken.trim() }),
@@ -185,13 +196,15 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     if (!mountedRef.current) return;
     clearSyncResult();
     setStatus('saved');
+    const request = ++loadRequest.current;
     try {
       const loaded = await onLoad();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || request !== loadRequest.current) return;
+      if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
       setModels(loaded.models ?? []);
       setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
     } catch {
-      if (mountedRef.current) setModelDiscoveryFailed(true);
+      if (mountedRef.current && request === loadRequest.current) setModelDiscoveryFailed(true);
     }
   }
 
@@ -245,16 +258,55 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                       (provider) => provider.id === event.target.value,
                     );
                     if (!selected) return;
+                    const targetSupportsSandbox = selected.supportsSandboxSync ?? true;
+                    const matchesSaved = selected.id === (settings.providerId ?? '');
                     setProviderId(selected.id);
-                    setModel(selected.defaults.model);
+                    setModel(matchesSaved ? settings.model : selected.defaults.model);
                     setEditingCustomModel(false);
-                    setReasoningEffort(selected.defaults.reasoningEffort);
-                    setAuthPath(selected.defaults.authPath);
-                    setCredentialSource('manual');
-                    accessTokenDirty.current = true;
+                    setReasoningEffort(
+                      matchesSaved ? settings.reasoningEffort : selected.defaults.reasoningEffort,
+                    );
+                    setAuthPath(
+                      targetSupportsSandbox
+                        ? matchesSaved
+                          ? (settings.authPath ?? selected.defaults.authPath)
+                          : selected.defaults.authPath
+                        : '',
+                    );
+                    setCredentialSource(
+                      targetSupportsSandbox && matchesSaved
+                        ? (settings.credentialSource ?? 'manual')
+                        : 'manual',
+                    );
+                    accessTokenDirty.current = false;
                     setAccessToken('');
+                    setHasStoredToken(matchesSaved ? settings.hasAccessToken : false);
                     setModels([]);
+                    setModelDiscoveryFailed(false);
                     clearSyncResult();
+
+                    const request = ++loadRequest.current;
+                    void onLoad(selected.id)
+                      .then((loaded) => {
+                        if (!mountedRef.current || request !== loadRequest.current) return;
+                        if (loaded.providerId !== selected.id) return;
+                        setLoadFailed(false);
+                        if (!accessTokenDirty.current) setAccessToken(loaded.accessToken);
+                        if (loaded.hasAccessToken !== undefined) {
+                          setHasStoredToken(loaded.hasAccessToken);
+                        }
+                        setModels(loaded.models ?? []);
+                        const hasCredential =
+                          loaded.hasAccessToken === true || loaded.credentialSource === 'sandbox';
+                        setModelDiscoveryFailed(
+                          Boolean(loaded.modelDiscoveryFailed) && hasCredential,
+                        );
+                      })
+                      .catch(() => {
+                        if (mountedRef.current && request === loadRequest.current) {
+                          setModelDiscoveryFailed(false);
+                        }
+                      });
                   }}
                 >
                   {providers.map((provider) => (
@@ -265,34 +317,36 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                 </select>
               </label>
             ) : null}
-            <fieldset className="form-field credential-source">
-              <legend>{t('credentialSource')}</legend>
-              <label>
-                <input
-                  type="radio"
-                  name="credential-source"
-                  checked={credentialSource === 'sandbox'}
-                  onChange={() => {
-                    setCredentialSource('sandbox');
-                    clearSyncResult();
-                  }}
-                />
-                {t('credentialSandbox')}
-              </label>
-              <label>
-                <input
-                  type="radio"
-                  name="credential-source"
-                  checked={credentialSource === 'manual'}
-                  onChange={() => {
-                    setCredentialSource('manual');
-                    clearSyncResult();
-                  }}
-                />
-                {t('credentialManual')}
-              </label>
-            </fieldset>
-            {credentialSource === 'sandbox' ? (
+            {supportsSandboxSync ? (
+              <fieldset className="form-field credential-source">
+                <legend>{t('credentialSource')}</legend>
+                <label>
+                  <input
+                    type="radio"
+                    name="credential-source"
+                    checked={effectiveCredentialSource === 'sandbox'}
+                    onChange={() => {
+                      setCredentialSource('sandbox');
+                      clearSyncResult();
+                    }}
+                  />
+                  {t('credentialSandbox')}
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="credential-source"
+                    checked={effectiveCredentialSource === 'manual'}
+                    onChange={() => {
+                      setCredentialSource('manual');
+                      clearSyncResult();
+                    }}
+                  />
+                  {t('credentialManual')}
+                </label>
+              </fieldset>
+            ) : null}
+            {effectiveCredentialSource === 'sandbox' ? (
               <div className="form-field">
                 <label className="form-field" htmlFor="provider-auth-path">
                   <span>{t('credentialPath')}</span>
@@ -333,11 +387,11 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
             ) : (
               <SecretField
                 id="provider-access-token"
-                label={t('providerToken')}
+                label={t(credentialKind === 'api_key' ? 'providerApiKey' : 'providerToken')}
                 hint={
-                  settings.hasAccessToken && providerId === (settings.providerId ?? '')
+                  hasStoredToken
                     ? t('tokenStored')
-                    : t('providerToken')
+                    : t(credentialKind === 'api_key' ? 'providerApiKeyHint' : 'providerToken')
                 }
                 value={accessToken}
                 onChange={(value) => {

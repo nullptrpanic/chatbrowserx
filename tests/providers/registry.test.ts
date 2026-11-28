@@ -165,4 +165,117 @@ describe('provider registration and configuration', () => {
     expect(third.provider).not.toBe(first.provider);
     expect(vi.mocked(firstDefinition.create)).toHaveBeenCalledTimes(2);
   });
+
+  it('enforces manual credentials for providers without Sandbox sync and previews target providers', async () => {
+    let settings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      providerId: 'manual-only',
+      credentialSource: 'sandbox',
+      authPath: '/ignored/auth.json',
+    };
+    const credentials = new Map<string, string>([
+      ['syncable.secret', 'syncable-token'],
+      ['manual.secret', 'manual-api-key'],
+    ]);
+    const definitions: ProviderRegistration[] = [
+      {
+        id: 'syncable',
+        name: 'Syncable',
+        default: true,
+        supportsSandboxSync: true,
+        credentialKind: 'access_token',
+        credentialKey: 'syncable.secret',
+        defaults: { model: 'sync-model', reasoningEffort: 'medium', authPath: '~/.sync/auth.json' },
+        create: () => ({
+          getModel: async () => {
+            throw new Error('Unused');
+          },
+          listModels: async () => [
+            {
+              id: 'sync-model',
+              name: 'Sync Model',
+              contextWindow: 1000,
+              defaultReasoningEffort: 'medium',
+              reasoningEfforts: ['medium'],
+            },
+          ],
+          compact: async () => ({ items: [], usage: null }),
+        }),
+      },
+      {
+        id: 'manual-only',
+        name: 'Manual Only',
+        supportsSandboxSync: false,
+        credentialKind: 'api_key',
+        credentialKey: 'manual.secret',
+        defaults: { model: 'manual-model', reasoningEffort: 'low', authPath: '' },
+        create: () => ({
+          getModel: async () => {
+            throw new Error('Unused');
+          },
+          listModels: async () => [
+            {
+              id: 'manual-model',
+              name: 'Manual Model',
+              contextWindow: 2000,
+              defaultReasoningEffort: 'low',
+              reasoningEfforts: ['low', 'high'],
+            },
+          ],
+          compact: async () => ({ items: [], usage: null }),
+        }),
+      },
+    ];
+    const registry = new ProviderRegistry(definitions, {
+      settings: { get: async () => settings },
+      credentials: {
+        getProviderToken: async (key) => credentials.get(key),
+        setProviderToken: async (key, value) => {
+          credentials.set(key, value);
+        },
+      },
+      sandbox: {
+        configurationKey: async () => null,
+        readCredential: async () => {
+          throw new Error('Not used');
+        },
+      },
+    });
+
+    const resolved = await registry.resolve();
+    expect(resolved.settings).toMatchObject({
+      providerId: 'manual-only',
+      credentialSource: 'manual',
+      authPath: '',
+    });
+    expect(await registry.syncToken({ providerId: 'manual-only', authPath: '/x' })).toBe('idle');
+
+    const config = await registry.configuration();
+    expect(config.providers).toEqual([
+      expect.objectContaining({
+        id: 'syncable',
+        supportsSandboxSync: true,
+        credentialKind: 'access_token',
+      }),
+      expect.objectContaining({
+        id: 'manual-only',
+        supportsSandboxSync: false,
+        credentialKind: 'api_key',
+      }),
+    ]);
+
+    settings = { ...DEFAULT_APP_SETTINGS, providerId: 'syncable', credentialSource: 'sandbox' };
+    const previewConfig = await registry.configuration('manual-only');
+    expect(previewConfig).toMatchObject({
+      providerId: 'manual-only',
+      model: 'manual-model',
+      credentialSource: 'manual',
+      authPath: '',
+      hasAccessToken: true,
+    });
+    expect(await registry.readToken('manual-only')).toBe('manual-api-key');
+    expect((await registry.listModels(new AbortController().signal, 'manual-only'))[0]?.id).toBe(
+      'manual-model',
+    );
+  });
 });

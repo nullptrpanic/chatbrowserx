@@ -213,6 +213,8 @@ export const ja = {
   settingsSandboxTab: 'Sandbox',
   modelProvider: 'モデルプロバイダー',
   providerToken: 'Access Token',
+  providerApiKey: 'API Key',
+  providerApiKeyHint: '手動で入力してください（自動インポート非対応）',
   sandboxServer: 'Sandbox Server',
   sandboxServerHint: 'リモート接続には HTTPS、ローカル接続には HTTP も使用できます。',
   sandboxToken: 'Sandbox Token',
@@ -230,6 +232,7 @@ export const ja = {
   settingsLoadFailed: '認証情報を読み込めません。設定を開き直して再試行してください。',
   settingsSaveFailed: '設定を保存できません。入力を確認してください。',
   accessTokenMissing: '設定で Access Token を追加してください。会話は保持されます。',
+  apiKeyMissing: '設定で API Key を追加してください。会話は保持されます。',
   openSettings: '設定を開く',
   close: '閉じる',
 } satisfies Record<MessageKey, string>;

@@ -47,20 +47,27 @@ describe('production import boundaries', () => {
     expect(missingEntrypoints).toEqual([]);
   });
 
-  it('keeps concrete Codex composition in the Agent and background composition roots', async () => {
+  it('keeps concrete provider modules out of application layers outside composition roots', async () => {
+    const providersRoot = join(sourceRoot, 'providers');
+    const providerDirectories = (await readdir(providersRoot, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
     const violations: string[] = [];
     for (const file of await sourceFiles()) {
       const path = repositoryPath(file);
-      if (path.startsWith('src/providers/codex/')) continue;
       for (const specifier of imports(await readFile(file, 'utf8'))) {
-        if (!specifier.includes('providers/codex/')) continue;
-        // Region translation uses the same adapter without creating an Agent task.
+        const match = /providers\/([^/]+)\//.exec(specifier);
+        const provider = match?.[1];
+        if (!provider || !providerDirectories.includes(provider)) continue;
+        if (path.startsWith(`src/providers/${provider}/`)) continue;
         if (path !== 'src/agent/create-agent.ts' && path !== 'src/entries/background.ts') {
           violations.push(`${path} -> ${specifier}`);
         }
       }
     }
 
+    expect(providerDirectories.length).toBeGreaterThan(0);
     expect(violations).toEqual([]);
   });
 
@@ -89,9 +96,15 @@ describe('production import boundaries', () => {
   });
 
   it('prevents Provider adapters from importing concrete tool implementations', async () => {
+    const providersRoot = join(sourceRoot, 'providers');
+    const providerDirectories = (await readdir(providersRoot, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
     const violations: string[] = [];
     for (const file of (await sourceFiles()).filter((path) =>
-      repositoryPath(path).startsWith('src/providers/codex/'),
+      providerDirectories.some((provider) =>
+        repositoryPath(path).startsWith(`src/providers/${provider}/`),
+      ),
     )) {
       for (const specifier of imports(await readFile(file, 'utf8'))) {
         if (/agent\/tools|tools\//.test(specifier)) {

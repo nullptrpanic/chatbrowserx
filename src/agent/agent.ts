@@ -23,9 +23,9 @@ export type AgentStartInput =
 
 /** Public task lifecycle boundary used by every production adapter outside Agent composition. */
 export interface Agent extends ModelProviderPort {
-  listModels(signal: AbortSignal): Promise<readonly ProviderModel[]>;
-  getProviderConfiguration(): Promise<ProviderConfiguration>;
-  readProviderToken(): Promise<string | undefined>;
+  listModels(signal: AbortSignal, providerId?: string): Promise<readonly ProviderModel[]>;
+  getProviderConfiguration(providerId?: string): Promise<ProviderConfiguration>;
+  readProviderToken(providerId?: string): Promise<string | undefined>;
   saveProviderToken(token: string): Promise<void>;
   syncProviderToken(selection?: CredentialSyncSelection): Promise<CredentialSyncStatus>;
   start(input: AgentStartInput): Promise<TaskSnapshot>;
@@ -64,16 +64,16 @@ export class AgentFacade implements Agent {
     this.#dependencies = dependencies;
   }
 
-  listModels(signal: AbortSignal): Promise<readonly ProviderModel[]> {
-    return this.#dependencies.providers.listModels(signal);
+  listModels(signal: AbortSignal, providerId?: string): Promise<readonly ProviderModel[]> {
+    return this.#dependencies.providers.listModels(signal, providerId);
   }
 
-  getProviderConfiguration(): Promise<ProviderConfiguration> {
-    return this.#dependencies.providers.configuration();
+  getProviderConfiguration(providerId?: string): Promise<ProviderConfiguration> {
+    return this.#dependencies.providers.configuration(providerId);
   }
 
-  readProviderToken(): Promise<string | undefined> {
-    return this.#dependencies.providers.readToken();
+  readProviderToken(providerId?: string): Promise<string | undefined> {
+    return this.#dependencies.providers.readToken(providerId);
   }
 
   saveProviderToken(token: string): Promise<void> {

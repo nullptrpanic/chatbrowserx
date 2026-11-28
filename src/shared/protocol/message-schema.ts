@@ -70,7 +70,14 @@ export const extensionMessageSchema: z.ZodType<ExtensionMessage> = z.discriminat
   ),
   messageEnvelope('conversation.clear', z.object({ conversationId: identifierSchema }).strict()),
   messageEnvelope('sandbox.getConsole', emptyPayloadSchema),
-  messageEnvelope('settings.get', emptyPayloadSchema),
+  messageEnvelope(
+    'settings.get',
+    z
+      .object({
+        providerId: z.string().min(1).max(128).optional(),
+      })
+      .strict(),
+  ),
   messageEnvelope(
     'settings.syncProviderToken',
     z

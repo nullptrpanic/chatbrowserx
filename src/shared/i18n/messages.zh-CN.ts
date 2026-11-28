@@ -200,6 +200,8 @@ export const zhCN = {
   settingsSandboxTab: '沙箱',
   modelProvider: '模型服务',
   providerToken: 'Access Token',
+  providerApiKey: 'API Key',
+  providerApiKeyHint: '需手动填写，不支持自动导入',
   sandboxServer: 'Sandbox Server',
   sandboxServerHint: '远程地址需使用 HTTPS；本机地址可使用 HTTP。',
   sandboxToken: 'Sandbox Token',
@@ -217,6 +219,7 @@ export const zhCN = {
   settingsLoadFailed: '密钥读取失败，请重新打开设置重试。',
   settingsSaveFailed: '设置保存失败，请检查输入。',
   accessTokenMissing: '先在设置中填写 Access Token，聊天记录不会受影响。',
+  apiKeyMissing: '先在设置中填写 API Key，聊天记录不会受影响。',
   openSettings: '打开设置',
   close: '关闭',
 } as const;

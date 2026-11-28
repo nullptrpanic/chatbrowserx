@@ -3,9 +3,13 @@ import type { AppSettings, SettingsStore } from '../persistence/settings-store';
 import type { SandboxClient } from '../sandbox/sandbox-client';
 import type { CredentialSyncSelection, CredentialSyncStatus, Provider } from './provider';
 
+export type ProviderCredentialKind = 'access_token' | 'api_key';
+
 export interface ProviderDescriptor {
   readonly id: string;
   readonly name: string;
+  readonly supportsSandboxSync?: boolean;
+  readonly credentialKind?: ProviderCredentialKind;
   readonly defaults: {
     readonly model: string;
     readonly reasoningEffort: string;
@@ -89,7 +93,9 @@ export class ProviderRegistry {
           authPath: selection.authPath,
         }
       : settings;
-    if (selected.credentialSource !== 'sandbox') return 'idle';
+    const definition = this.definition(selected.providerId || undefined);
+    if (!this.supportsSandboxSync(definition) || selected.credentialSource !== 'sandbox')
+      return 'idle';
     const { provider } = this.resolveSettings(selected, selection !== undefined);
     return (await provider.credentialSync?.refresh()) ?? 'failed';
   }
@@ -103,13 +109,15 @@ export class ProviderRegistry {
     providerId: string;
   } {
     const definition = this.definition(settings.providerId);
+    const sandboxAllowed = this.supportsSandboxSync(definition);
+    const credentialSource = sandboxAllowed ? (settings.credentialSource ?? 'manual') : 'manual';
     const resolved: AppSettings = {
       ...settings,
       providerId: definition.id,
       model: settings.model || definition.defaults.model,
       reasoningEffort: settings.reasoningEffort || definition.defaults.reasoningEffort,
-      credentialSource: settings.credentialSource ?? 'manual',
-      authPath: settings.authPath || definition.defaults.authPath,
+      credentialSource,
+      authPath: sandboxAllowed ? settings.authPath || definition.defaults.authPath : '',
     };
     const identity = JSON.stringify([
       resolved.credentialSource,
@@ -152,10 +160,36 @@ export class ProviderRegistry {
     };
   }
 
-  async configuration(): Promise<ProviderConfiguration> {
-    const { provider, settings, providerId } = await this.resolve();
+  private async resolveForProvider(providerId?: string) {
+    const saved = await this.host.settings.get();
+    if (!providerId) return this.resolveSettings(saved);
+    const target = this.definition(providerId);
+    const savedMatches = saved.providerId
+      ? saved.providerId === target.id
+      : target.id === this.defaultProvider.id;
+    if (savedMatches) return this.resolveSettings(saved);
+    return this.resolveSettings(
+      {
+        ...saved,
+        providerId: target.id,
+        model: target.defaults.model,
+        reasoningEffort: target.defaults.reasoningEffort,
+        credentialSource: 'manual',
+        authPath: this.supportsSandboxSync(target) ? target.defaults.authPath : '',
+      },
+      true,
+    );
+  }
+
+  async configuration(providerId?: string): Promise<ProviderConfiguration> {
+    const {
+      provider,
+      settings,
+      providerId: resolvedId,
+    } = await this.resolveForProvider(providerId);
+    const definition = this.definition(resolvedId);
     return {
-      providerId,
+      providerId: resolvedId,
       model: settings.model,
       reasoningEffort: settings.reasoningEffort,
       credentialSource: settings.credentialSource ?? 'manual',
@@ -167,18 +201,21 @@ export class ProviderRegistry {
       authPath: settings.authPath ?? '',
       hasAccessToken:
         (await this.host.credentials
-          .getProviderToken(this.definition(providerId).credentialKey)
+          .getProviderToken(definition.credentialKey)
           .catch(() => undefined)) !== undefined,
-      providers: this.definitions.map(({ id, name, defaults }) => ({
-        id,
-        name,
-        defaults,
+      providers: this.definitions.map((candidate) => ({
+        id: candidate.id,
+        name: candidate.name,
+        supportsSandboxSync: this.supportsSandboxSync(candidate),
+        credentialKind: this.credentialKind(candidate),
+        defaults: candidate.defaults,
       })),
     };
   }
 
-  async readToken(): Promise<string | undefined> {
-    const definition = this.definition((await this.host.settings.get()).providerId);
+  async readToken(providerId?: string): Promise<string | undefined> {
+    const targetId = providerId || (await this.host.settings.get()).providerId;
+    const definition = this.definition(targetId);
     return this.host.credentials.getProviderToken(definition.credentialKey);
   }
 
@@ -187,8 +224,16 @@ export class ProviderRegistry {
     await this.host.credentials.setProviderToken(definition.credentialKey, value);
   }
 
-  async listModels(signal: AbortSignal) {
-    return (await this.resolve()).provider.listModels(signal);
+  async listModels(signal: AbortSignal, providerId?: string) {
+    return (await this.resolveForProvider(providerId)).provider.listModels(signal);
+  }
+
+  private supportsSandboxSync(definition: ProviderRegistration): boolean {
+    return definition.supportsSandboxSync ?? true;
+  }
+
+  private credentialKind(definition: ProviderRegistration): ProviderCredentialKind {
+    return definition.credentialKind ?? 'access_token';
   }
 
   private definition(id?: string): ProviderRegistration {

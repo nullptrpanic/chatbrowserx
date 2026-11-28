@@ -7,6 +7,8 @@ register({
   id: 'codex',
   name: 'Codex',
   default: true,
+  supportsSandboxSync: true,
+  credentialKind: 'access_token',
   credentialKey: 'codexAccessToken',
   defaults: {
     model: CODEX_MODEL,

@@ -337,4 +337,95 @@ describe('backend-driven settings', () => {
     expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText(/Could not save settings/)).toBeVisible();
   });
+
+  it('hides Sandbox sync controls and shows API Key for manual-only providers', async () => {
+    const user = userEvent.setup();
+    const providers = [
+      {
+        id: 'codex',
+        name: 'Codex',
+        supportsSandboxSync: true,
+        credentialKind: 'access_token' as const,
+        defaults: {
+          model: 'codex-default',
+          reasoningEffort: 'medium',
+          authPath: '~/.codex/auth.json',
+        },
+      },
+      {
+        id: 'gemini',
+        name: 'Gemini',
+        supportsSandboxSync: false,
+        credentialKind: 'api_key' as const,
+        defaults: {
+          model: 'gemini-3.5-flash',
+          reasoningEffort: 'medium',
+          authPath: '',
+        },
+      },
+    ];
+    const onLoad = vi.fn(async (targetProviderId?: string) =>
+      targetProviderId === 'gemini'
+        ? {
+            ...loaded,
+            providerId: 'gemini',
+            providers,
+            credentialSource: 'manual' as const,
+            authPath: '',
+            hasAccessToken: false,
+            accessToken: '',
+            models: [],
+            modelDiscoveryFailed: true,
+          }
+        : {
+            ...loaded,
+            providerId: 'codex',
+            providers,
+            credentialSource: 'sandbox' as const,
+            hasAccessToken: true,
+          },
+    );
+    const onSave = vi.fn<(input: SavePanelSettingsInput) => Promise<void>>(async () => undefined);
+
+    render(
+      <SettingsView
+        settings={{
+          ...settings,
+          providerId: 'codex',
+          credentialSource: 'sandbox',
+          providers,
+        }}
+        t={t}
+        onLoad={onLoad}
+        onSave={onSave}
+        onSyncToken={syncToken}
+      />,
+    );
+
+    expect(screen.getByRole('radio', { name: 'Sync from Sandbox' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Sync Token' })).toBeVisible();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Model provider' }), 'gemini');
+
+    expect(screen.queryByRole('radio', { name: 'Sync from Sandbox' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sync Token' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Sandbox authentication file')).not.toBeInTheDocument();
+    const apiKeyInput = screen.getByLabelText(/API Key/);
+    expect(apiKeyInput).toHaveValue('');
+    expect(screen.getByText(/automatic import is not supported/i)).toBeVisible();
+    await waitFor(() => expect(onLoad).toHaveBeenCalledWith('gemini'));
+    expect(screen.queryByText(/Model discovery failed/)).not.toBeInTheDocument();
+
+    await user.type(apiKeyInput, 'test-gemini-api-key');
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+      providerId: 'gemini',
+      model: 'gemini-3.5-flash',
+      credentialSource: 'manual',
+      authPath: '',
+      accessToken: 'test-gemini-api-key',
+    });
+  });
 });

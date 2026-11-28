@@ -200,7 +200,12 @@ async function routeMessage(
         url: await dependencies.sandboxConsole.getConsoleUrl(AbortSignal.timeout(5_000)),
       });
     case 'settings.get':
-      return successResponse(message.requestId, await dependencies.panel.getSettings());
+      return successResponse(
+        message.requestId,
+        message.payload.providerId === undefined
+          ? await dependencies.panel.getSettings()
+          : await dependencies.panel.getSettings(message.payload.providerId),
+      );
     case 'settings.syncProviderToken':
       return successResponse(
         message.requestId,

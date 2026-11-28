@@ -66,7 +66,10 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
         conversation.taskStatus !== null && !terminalStatuses.has(conversation.taskStatus),
     ) ??
       false);
-  const loadSettings = useCallback(() => client.getSettings(), [client]);
+  const loadSettings = useCallback(
+    (providerId?: string) => client.getSettings(providerId),
+    [client],
+  );
   const handleDraftTextChange = useCallback((value: string) => {
     draftTextRef.current = value;
   }, []);
@@ -97,8 +100,13 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
   const handleCancelReply = useCallback(() => setReplyTarget(null), []);
   const handleOpenSettings = useCallback(() => setView('settings'), []);
   const sandboxConfigured = (snapshot?.settings.sandboxServer?.trim().length ?? 0) > 0;
+  const activeProvider = snapshot?.settings.providers?.find(
+    (provider) => provider.id === snapshot.settings.providerId,
+  );
+  const activeSupportsSandboxSync = activeProvider?.supportsSandboxSync ?? true;
+  const activeCredentialKind = activeProvider?.credentialKind ?? 'access_token';
   const authenticationConfigured =
-    snapshot?.settings.credentialSource === 'sandbox'
+    activeSupportsSandboxSync && snapshot?.settings.credentialSource === 'sandbox'
       ? sandboxConfigured && snapshot.settings.hasSandboxToken === true
       : snapshot?.settings.hasAccessToken === true;
 
@@ -163,7 +171,9 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
               <section className="auth-card">
                 <KeyRound size={18} />
                 <div>
-                  <p>{t('accessTokenMissing')}</p>
+                  <p>
+                    {t(activeCredentialKind === 'api_key' ? 'apiKeyMissing' : 'accessTokenMissing')}
+                  </p>
                   <button type="button" onClick={() => setView('settings')}>
                     {t('openSettings')}
                   </button>

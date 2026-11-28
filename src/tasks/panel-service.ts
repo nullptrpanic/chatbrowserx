@@ -593,19 +593,27 @@ export class PanelService {
 
   /** Saves non-secret settings and only credential fields explicitly supplied by the trusted UI. */
   async saveSettings(input: SavePanelSettingsInput): Promise<PanelSettingsSnapshot> {
-    const current = await this.#dependencies.settings.get();
+    const [current, currentConfig] = await Promise.all([
+      this.#dependencies.settings.get(),
+      this.#dependencies.agent.getProviderConfiguration().catch(() => undefined),
+    ]);
     const currentSandboxServer = current.sandboxServer ?? '';
     const sandboxServer = input.sandboxServer ?? currentSandboxServer;
+    const providerId = input.providerId ?? current.providerId ?? '';
+    const targetProvider = currentConfig?.providers.find((provider) => provider.id === providerId);
+    const sandboxAllowed = targetProvider?.supportsSandboxSync !== false;
     await this.#dependencies.settings.save({
       ...current,
-      providerId: input.providerId ?? current.providerId ?? '',
+      providerId,
       model: input.model ?? current.model,
       reasoningEffort: input.reasoningEffort,
       systemPrompt: input.systemPrompt,
       language: input.language,
       sandboxServer,
-      credentialSource: input.credentialSource ?? current.credentialSource ?? 'manual',
-      authPath: input.authPath ?? current.authPath ?? '',
+      credentialSource: sandboxAllowed
+        ? (input.credentialSource ?? current.credentialSource ?? 'manual')
+        : 'manual',
+      authPath: sandboxAllowed ? (input.authPath ?? current.authPath ?? '') : '',
     });
     if (input.accessToken !== undefined) {
       await this.#dependencies.agent.saveProviderToken(input.accessToken);
@@ -618,17 +626,25 @@ export class PanelService {
   }
 
   /** Reads editable settings, including credentials, only for the explicit trusted UI query. */
-  async getSettings(): Promise<PanelEditableSettings> {
+  async getSettings(providerId?: string): Promise<PanelEditableSettings> {
+    const targetProviderId = providerId?.trim() || undefined;
     const [settings, accessToken, sandboxToken, catalog] = await Promise.all([
       this.#dependencies.settings.get(),
-      this.#dependencies.agent.readProviderToken(),
+      targetProviderId === undefined
+        ? this.#dependencies.agent.readProviderToken()
+        : this.#dependencies.agent.readProviderToken(targetProviderId),
       this.#dependencies.credentials.getSandboxToken(),
-      this.#dependencies.agent
-        .listModels(AbortSignal.timeout(15_000))
+      (targetProviderId === undefined
+        ? this.#dependencies.agent.listModels(AbortSignal.timeout(15_000))
+        : this.#dependencies.agent.listModels(AbortSignal.timeout(15_000), targetProviderId)
+      )
         .then((models) => ({ models, modelDiscoveryFailed: false }))
         .catch(() => ({ models: [], modelDiscoveryFailed: true })),
     ]);
-    const configuration = await this.#dependencies.agent.getProviderConfiguration();
+    const configuration =
+      targetProviderId === undefined
+        ? await this.#dependencies.agent.getProviderConfiguration()
+        : await this.#dependencies.agent.getProviderConfiguration(targetProviderId);
     return {
       ...settings,
       ...configuration,

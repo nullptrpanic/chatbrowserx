@@ -212,6 +212,8 @@ export const en = {
   settingsSandboxTab: 'Sandbox',
   modelProvider: 'Model provider',
   providerToken: 'Access Token',
+  providerApiKey: 'API Key',
+  providerApiKeyHint: 'Enter manually; automatic import is not supported',
   sandboxServer: 'Sandbox Server',
   sandboxServerHint: 'Use HTTPS remotely. HTTP is allowed only for local addresses.',
   sandboxToken: 'Sandbox Token',
@@ -229,6 +231,7 @@ export const en = {
   settingsLoadFailed: 'Could not load credentials. Reopen Settings to try again.',
   settingsSaveFailed: 'Could not save settings. Check the input.',
   accessTokenMissing: 'Add a Access Token in Settings. Your conversation will stay intact.',
+  apiKeyMissing: 'Add an API Key in Settings. Your conversation will stay intact.',
   openSettings: 'Open settings',
   close: 'Close',
 } satisfies Record<MessageKey, string>;

@@ -469,12 +469,12 @@ export class PanelClient {
   }
 
   /** Loads credential-bearing settings only when the trusted settings screen requests them. */
-  async getSettings(): Promise<PanelEditableSettings> {
+  async getSettings(providerId?: string): Promise<PanelEditableSettings> {
     const data = await this.#send({
       version: PROTOCOL_VERSION,
       requestId: requestId(),
       type: 'settings.get',
-      payload: {},
+      payload: providerId ? { providerId } : {},
     });
     return parsePanelEditableSettings(data);
   }
