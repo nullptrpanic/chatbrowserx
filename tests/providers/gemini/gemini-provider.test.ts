@@ -49,13 +49,45 @@ describe('GeminiProvider wire serialization and constants', () => {
     expect(parseDataUrl('data:text/plain,plain')).toBeNull();
   });
 
-  it('maps reasoning effort to thinkingLevel on Gemini 3+ and thinkingBudget on Gemini 2.5', () => {
+  it('maps reasoning effort to thinkingLevel on Gemini 3+/4 and thinkingBudget on Gemini 2.5', () => {
     expect(buildThinkingConfig('gemini-3.5-flash-lite', 'minimal')).toEqual({
       thinkingLevel: 'MINIMAL',
       includeThoughts: true,
     });
+    expect(buildThinkingConfig('gemini-3.5-flash-lite', 'xhigh')).toEqual({
+      thinkingLevel: 'HIGH',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-3.5-flash-lite', 'max')).toEqual({
+      thinkingLevel: 'MAX',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-3.8-flash', 'minimal')).toEqual({
+      thinkingLevel: 'LOW',
+      includeThoughts: true,
+    });
     expect(buildThinkingConfig('gemini-3.1-pro-preview', 'minimal')).toEqual({
       thinkingLevel: 'LOW',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-4-neon', 'minimal')).toEqual({
+      thinkingLevel: 'LOW',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-4-neon', 'xhigh')).toEqual({
+      thinkingLevel: 'XHIGH',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-4-hydrogen', 'xhigh')).toEqual({
+      thinkingLevel: 'XHIGH',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-4-neon', 'max')).toEqual({
+      thinkingLevel: 'MAX',
+      includeThoughts: true,
+    });
+    expect(buildThinkingConfig('gemini-4-argon', 'xhigh')).toEqual({
+      thinkingLevel: 'HIGH',
       includeThoughts: true,
     });
     expect(buildThinkingConfig('gemini-2.5-flash', 'none')).toEqual({ thinkingBudget: 0 });
@@ -487,6 +519,11 @@ describe('GeminiProvider streaming, catalog, compaction, and error handling', ()
                 supportedGenerationMethods: ['generateContent'],
               },
               {
+                name: 'models/gemini-omni-1.2-flash',
+                displayName: 'Gemini Omni 1.2 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
                 name: 'models/text-embedding-004',
                 displayName: 'Embedding',
                 supportedGenerationMethods: ['embedContent'],
@@ -503,6 +540,13 @@ describe('GeminiProvider streaming, catalog, compaction, and error handling', ()
             {
               name: 'models/gemini-3.5-flash',
               displayName: 'Gemini 3.5 Flash',
+              inputTokenLimit: 1048576,
+              supportedGenerationMethods: ['generateContent'],
+              thinking: true,
+            },
+            {
+              name: 'models/gemini-4-neon',
+              displayName: 'Gemini 4 Neon',
               inputTokenLimit: 1048576,
               supportedGenerationMethods: ['generateContent'],
               thinking: true,
@@ -531,9 +575,12 @@ describe('GeminiProvider streaming, catalog, compaction, and error handling', ()
     expect(first.map((m) => m.id)).toEqual([
       'gemini-3.5-flash',
       'gemini-3.5-flash-lite',
+      'gemini-4-neon',
       'gemini-3.1-pro-preview',
     ]);
-    expect(first[2]?.reasoningEfforts).toEqual(['low', 'medium', 'high']);
+    expect(first[1]?.reasoningEfforts).toEqual(['minimal', 'low', 'medium', 'high', 'max']);
+    expect(first[2]?.reasoningEfforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(first[3]?.reasoningEfforts).toEqual(['low', 'medium', 'high', 'max']);
 
     // Subsequent call hits 5-minute TTL cache
     await provider.listModels(new AbortController().signal);
