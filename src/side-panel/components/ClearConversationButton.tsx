@@ -79,7 +79,7 @@ export function ClearConversationButton({
           );
         }}
       >
-        <Trash2 size={16} />
+        <Trash2 size={16} strokeWidth={1.75} />
       </IconButton>
       {open ? (
         <section

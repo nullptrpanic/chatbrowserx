@@ -212,4 +212,45 @@ describe('HistoryView', () => {
     await user.click(screen.getByRole('button', { name: '再次点击确认清空' }));
     expect(onClear).toHaveBeenCalledExactlyOnceWith('conversation_b');
   });
+
+  it('dismisses row delete and clear confirmations on Escape or explicit cancel', async () => {
+    const onDelete = vi.fn(async () => undefined);
+    const onClear = vi.fn(async () => undefined);
+    const user = userEvent.setup();
+    render(
+      <HistoryView
+        conversations={[
+          {
+            id: 'conversation_a',
+            title: 'Conversation A',
+            tabId: 7,
+            createdAt: 900,
+            updatedAt: 1_100,
+            taskStatus: 'completed',
+          },
+        ]}
+        activeId="conversation_a"
+        conversationRevision={1}
+        t={createTranslator('zh-CN')}
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClear={onClear}
+        onDelete={onDelete}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '删除对话：Conversation A' }));
+    expect(screen.getByRole('button', { name: '确认删除：Conversation A' })).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByRole('button', { name: '确认删除：Conversation A' }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '清空当前对话' }));
+    expect(screen.getByRole('button', { name: '再次点击确认清空' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('button', { name: '再次点击确认清空' })).not.toBeInTheDocument();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(onClear).not.toHaveBeenCalled();
+  });
 });

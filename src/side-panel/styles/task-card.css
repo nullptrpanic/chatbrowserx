@@ -3,16 +3,16 @@
   padding: 11px 12px;
   border: 1px solid var(--cbx-divider);
   border-radius: var(--cbx-radius-md);
-  background: var(--cbx-raised);
+  background: var(--cbx-subtle);
 }
 
 .task-card.is-embedded {
-  margin: 8px -12px -10px;
+  margin: 0 0 10px;
   padding: 0;
-  border: 0;
-  border-top: 1px solid var(--cbx-divider);
-  border-radius: 0;
-  background: color-mix(in srgb, var(--cbx-subtle) 45%, transparent);
+  overflow: hidden;
+  border: 1px solid var(--cbx-divider);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cbx-subtle) 70%, var(--cbx-panel));
   box-shadow: none;
 }
 
@@ -20,13 +20,14 @@
   display: flex;
   width: 100%;
   align-items: center;
-  padding: 7px 10px 7px 12px;
+  padding: 7px 10px;
   border: 0;
   color: var(--cbx-text);
   background: transparent;
   cursor: pointer;
   gap: 7px;
   text-align: left;
+  transition: background-color 120ms ease;
 }
 
 .task-summary-toggle:hover {
@@ -46,7 +47,8 @@
   flex: 1;
   overflow: hidden;
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -58,7 +60,7 @@
 
 .task-card.is-embedded .task-status {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 .task-card.is-embedded .task-activity {
@@ -97,6 +99,7 @@
   min-width: 0;
   align-items: center;
   gap: 7px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -123,13 +126,14 @@
 .task-updated,
 .task-progress-row {
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .task-current-step {
-  margin: 7px 0 9px;
+  margin: 7px 10px 6px;
   overflow: hidden;
   color: var(--cbx-muted);
+  font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -137,17 +141,23 @@
 .task-details-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px;
+  gap: 4px;
+  padding: 3px 4px;
+  border-radius: 6px;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 11.5px;
+}
+
+.task-details-toggle:hover {
+  color: var(--cbx-text);
+  background: var(--cbx-hover);
 }
 
 .task-detail-content {
   display: grid;
-  gap: 9px;
+  gap: 8px;
   margin: 10px 0 0;
   padding: 10px 0 0;
   border-top: 1px solid var(--cbx-divider);
@@ -155,16 +165,16 @@
 
 .task-card.is-embedded .task-detail-content {
   margin: 0;
-  padding: 10px 12px 12px;
+  padding: 10px 10px 11px;
 }
 
 .task-card.is-embedded .task-error {
-  margin: 0 12px 10px;
+  margin: 0 10px 10px;
 }
 
 .task-event-list {
   display: grid;
-  gap: 7px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -177,26 +187,31 @@
   grid-template-columns: 18px minmax(0, 1fr) auto;
   gap: 6px;
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 .task-event-index {
   display: grid;
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   place-items: center;
   border-radius: 50%;
-  background: var(--cbx-subtle);
+  background: var(--cbx-hover);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .task-event-list time {
   color: var(--cbx-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .task-supplement-text {
   margin: 0;
   color: var(--cbx-text);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -209,17 +224,18 @@
 
 .task-error {
   margin: 9px 0 0;
-  padding: 7px 8px;
-  border-radius: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
   color: var(--cbx-danger);
   background: var(--cbx-danger-soft);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .task-detail-empty {
   margin: 0;
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 .task-event-tool-results {
@@ -229,7 +245,7 @@
 }
 
 .task-event-list li > .task-event-tool-results {
-  margin-top: 1px;
+  margin-top: 2px;
   grid-column: 2 / -1;
 }
 
@@ -238,11 +254,11 @@
   overflow: hidden;
   border: 1px solid var(--cbx-divider);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--cbx-subtle) 62%, transparent);
+  background: var(--cbx-panel);
 }
 
 .task-event-list li > .task-event-supplement {
-  margin-top: 1px;
+  margin-top: 2px;
   grid-column: 2 / -1;
 }
 
@@ -250,13 +266,13 @@
   display: flex;
   width: 100%;
   align-items: center;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border: 0;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
-  font-size: 10px;
-  gap: 5px;
+  font-size: 11.5px;
+  gap: 6px;
   text-align: left;
 }
 
@@ -267,7 +283,7 @@
 
 .task-supplement-state {
   flex: 0 0 auto;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -285,11 +301,14 @@
 }
 
 .task-supplement-content {
+  display: grid;
   max-height: 220px;
-  padding: 7px 8px;
+  gap: 7px;
+  padding: 8px 9px;
   overflow: auto;
   border-top: 1px solid var(--cbx-divider);
   color: var(--cbx-text);
+  font-size: 11.5px;
 }
 
 .task-supplement-toggle time {
@@ -297,93 +316,79 @@
   font-weight: 400;
 }
 
-.task-supplement-content {
-  display: grid;
-  gap: 7px;
-  font-size: 10px;
-}
-
 .terminal-result {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #293345;
+  border: 1px solid var(--cbx-code-border);
   border-radius: 9px;
-  color: #d7deea;
-  background: #111722;
-  box-shadow: 0 5px 14px rgba(3, 7, 14, 0.12);
+  color: var(--cbx-code-text);
+  background: var(--cbx-code-bg);
 }
 
 .terminal-titlebar {
   display: grid;
-  min-height: 30px;
+  min-height: 32px;
   align-items: center;
-  padding: 0 7px 0 9px;
-  border-bottom: 1px solid #293345;
-  background: #192130;
-  grid-template-columns: 42px minmax(0, 1fr) 24px;
-}
-
-.terminal-lights {
-  display: flex;
-  gap: 4px;
-}
-
-.terminal-lights i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #ff6b6b;
-}
-
-.terminal-lights i:nth-child(2) {
-  background: #f4bd50;
-}
-
-.terminal-lights i:nth-child(3) {
-  background: #52c788;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--cbx-code-border);
+  background: var(--cbx-code-header);
+  grid-template-columns: minmax(0, 1fr) 26px;
 }
 
 .terminal-title {
   display: inline-flex;
   min-width: 0;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
+  gap: 6px;
   overflow: hidden;
-  color: #9da9bd;
-  font-size: 10px;
+  color: var(--cbx-code-text);
+  font-size: 11.5px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.terminal-title > svg {
+  flex: none;
+  color: var(--cbx-code-muted);
+}
+
 .terminal-state {
-  padding-left: 5px;
-  border-left: 1px solid #394459;
-  color: #78d7a5;
-  font-size: 9px;
+  padding-left: 6px;
+  border-left: 1px solid var(--cbx-code-border);
+  color: var(--cbx-code-accent);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.terminal-tool-separator {
+  color: var(--cbx-code-muted);
 }
 
 .terminal-tool-name {
   overflow: hidden;
-  color: #c7d0df;
+  color: var(--cbx-code-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 400;
   text-overflow: ellipsis;
 }
 
 .terminal-titlebar button {
   display: grid;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   place-items: center;
-  border-radius: 5px;
-  color: #9da9bd;
+  border-radius: 6px;
+  color: var(--cbx-code-muted);
   background: transparent;
   cursor: pointer;
 }
 
 .terminal-titlebar button:hover {
-  color: #f6f8fc;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--cbx-code-text);
+  background: var(--cbx-hover);
 }
 
 .terminal-content {
@@ -401,23 +406,23 @@
 }
 
 .terminal-payload + .terminal-payload {
-  border-top: 1px solid #293345;
+  border-top: 1px solid var(--cbx-code-border);
 }
 
 .terminal-payload-header,
 .tool-result-payload-header {
   display: flex;
-  min-height: 27px;
+  min-height: 28px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 500;
 }
 
 .terminal-payload-header {
-  padding: 2px 7px 0 10px;
-  color: #8e9aae;
+  padding: 2px 6px 0 10px;
+  color: var(--cbx-code-muted);
 }
 
 .terminal-command {
@@ -429,9 +434,9 @@
   padding: 2px 10px 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  color: #78d7a5;
+  color: var(--cbx-code-accent);
   font:
-    10px/1.55 ui-monospace,
+    11.5px/1.55 ui-monospace,
     SFMono-Regular,
     Menlo,
     Consolas,
@@ -444,15 +449,15 @@
   min-width: 0;
   gap: 7px;
   margin: 0;
-  padding: 1px 10px 3px 24px;
-  color: #8e9aae;
-  font-size: 9px;
+  padding: 1px 10px 4px 22px;
+  color: var(--cbx-code-muted);
+  font-size: 11px;
 }
 
 .terminal-cwd code {
   min-width: 0;
   overflow-wrap: anywhere;
-  color: #c7d0df;
+  color: var(--cbx-code-text);
 }
 
 .terminal-output-heading {
@@ -464,8 +469,8 @@
 
 .terminal-output-heading > span + span {
   padding-left: 7px;
-  border-left: 1px solid #394459;
-  color: #c7d0df;
+  border-left: 1px solid var(--cbx-code-border);
+  color: var(--cbx-code-text);
   font-weight: 400;
 }
 
@@ -476,24 +481,26 @@
 }
 
 .terminal-stream + .terminal-stream {
-  border-top: 1px dashed #293345;
+  border-top: 1px dashed var(--cbx-code-border);
 }
 
 .terminal-stream-label {
   display: block;
-  padding: 1px 10px 1px 24px;
-  color: #77849a;
-  font-size: 8px;
+  padding: 2px 10px 1px 22px;
+  color: var(--cbx-code-muted);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
 .terminal-stream.is-stderr .terminal-output {
-  color: #f1a4a4;
+  color: var(--cbx-danger);
 }
 
 .terminal-command code {
   min-width: max-content;
   overflow-wrap: normal;
-  color: #e6edf7;
+  color: var(--cbx-code-text);
   white-space: pre;
 }
 
@@ -503,14 +510,14 @@
   min-width: 0;
   max-height: 220px;
   margin: 0;
-  padding: 2px 10px 10px 24px;
+  padding: 2px 10px 10px 22px;
   overflow-x: auto;
   overflow-y: auto;
   overflow-wrap: normal;
-  color: #aeb9ca;
+  color: var(--cbx-code-text);
   background: transparent;
   font:
-    10px/1.55 ui-monospace,
+    11.5px/1.55 ui-monospace,
     SFMono-Regular,
     Menlo,
     Consolas,
@@ -524,12 +531,12 @@
   overflow: hidden;
   border: 1px solid var(--cbx-divider);
   border-radius: 8px;
-  background: var(--cbx-raised);
+  background: var(--cbx-panel);
 }
 
 .process-message .message-markdown {
-  padding: 8px;
-  font-size: 11px;
+  padding: 8px 10px;
+  font-size: 12px;
 }
 
 .tool-result-title {
@@ -538,12 +545,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px;
+  padding: 8px 9px;
   border: 0;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
-  font-size: 10px;
+  font-size: 11.5px;
   text-align: left;
 }
 
@@ -565,20 +572,21 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 5px;
+  font-size: 11px;
 }
 
 .tool-result-summary {
-  margin: -2px 8px 8px;
+  margin: -2px 9px 8px;
   color: var(--cbx-faint);
-  font-size: 10px;
-  line-height: 1.4;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .tool-result-content {
   display: grid;
   min-width: 0;
   gap: 7px;
-  padding: 0 8px 8px;
+  padding: 0 9px 9px;
 }
 
 .tool-result-payload {
@@ -613,14 +621,15 @@
   min-width: 0;
   max-height: 180px;
   margin: 0;
-  padding: 7px;
+  padding: 8px 9px;
   overflow-x: auto;
   overflow-y: auto;
-  border-radius: 6px;
-  color: var(--cbx-muted);
-  background: var(--cbx-subtle);
+  border: 1px solid var(--cbx-code-border);
+  border-radius: 7px;
+  color: var(--cbx-code-text);
+  background: var(--cbx-code-bg);
   font:
-    10px/1.5 ui-monospace,
+    11.5px/1.5 ui-monospace,
     SFMono-Regular,
     Menlo,
     Consolas,
@@ -657,13 +666,13 @@
 
 .terminal-payload-header .tool-copy-action {
   border: 0;
-  color: #9da9bd;
+  color: var(--cbx-code-muted);
   background: transparent;
 }
 
 .terminal-payload-header .tool-copy-action:hover {
-  color: #f6f8fc;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--cbx-code-text);
+  background: var(--cbx-hover);
 }
 
 .task-controls {
@@ -673,11 +682,11 @@
 
 .task-card.is-embedded .task-controls {
   margin: 0;
-  padding: 0 12px 10px;
+  padding: 0 10px 10px;
 }
 
 .task-controls button {
   min-height: 30px;
-  padding: 0 9px;
-  font-size: 11px;
+  padding: 0 10px;
+  font-size: 11.5px;
 }

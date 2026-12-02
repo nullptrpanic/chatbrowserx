@@ -1,4 +1,4 @@
-import { Camera, ChevronDown, ImagePlus, Languages, Send, Square, X } from 'lucide-react';
+import { ArrowUp, Camera, ChevronDown, ImagePlus, Languages, Square, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -280,116 +280,118 @@ export function ChatComposer({
             }
           }}
         />
+        <div className="composer-toolbar">
+          <input
+            ref={fileInput}
+            className="visually-hidden"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            aria-label={t('addImage')}
+            disabled={busy || inputLocked}
+            onChange={(event) => {
+              const files = [...(event.currentTarget.files ?? [])];
+              event.currentTarget.value = '';
+              void draft.addFiles(files, 'file');
+            }}
+          />
+          <div className="composer-tools">
+            <button
+              type="button"
+              className="composer-tool"
+              disabled={busy || inputLocked}
+              aria-label={t('image')}
+              title={t('addImage')}
+              onClick={() => fileInput.current?.click()}
+            >
+              <ImagePlus size={16} strokeWidth={1.75} />
+              <span className="composer-tool-label">{t('image')}</span>
+            </button>
+            <div className="screenshot-control" ref={screenshotControlRef}>
+              <button
+                type="button"
+                className="composer-tool"
+                disabled={busy || inputLocked}
+                aria-label={t('screenshot')}
+                title={t('screenshot')}
+                aria-expanded={screenshotMenu}
+                onClick={() => setScreenshotMenu((value) => !value)}
+              >
+                <Camera size={16} strokeWidth={1.75} />
+                <span className="composer-tool-label">{t('screenshot')}</span>
+                <ChevronDown size={13} strokeWidth={1.75} />
+              </button>
+              {screenshotMenu && !inputLocked ? (
+                <div className="screenshot-menu" role="menu">
+                  <button type="button" role="menuitem" onClick={() => void capture('region')}>
+                    {t('regionScreenshot')}
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => void capture('viewport')}>
+                    {t('viewportScreenshot')}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="composer-tool"
+              disabled={busy}
+              aria-pressed={regionTranslationActive}
+              aria-label={t(
+                regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation',
+              )}
+              title={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
+              onClick={() => {
+                if (!hasToken && !regionTranslationActive) {
+                  onOpenSettings();
+                  return;
+                }
+                setBusy(true);
+                setError(null);
+                void client
+                  .toggleRegionTranslation()
+                  .catch((error: unknown) =>
+                    setError(
+                      error instanceof Error && error.message === 'INVALID_MESSAGE'
+                        ? 'translationReloadRequired'
+                        : 'translationError',
+                    ),
+                  )
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <Languages size={16} strokeWidth={1.75} />
+              <span className="composer-tool-label">{t('regionTranslation')}</span>
+            </button>
+          </div>
+          <div className="composer-actions">
+            {running ? (
+              <button
+                type="button"
+                className="composer-stop-action"
+                disabled={busy}
+                onClick={() => void client.cancelTask()}
+              >
+                <Square size={11} fill="currentColor" /> {t('stop')}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="primary-action"
+              disabled={!canSend || busy || inputLocked}
+              onClick={() => void submit()}
+            >
+              <ArrowUp size={15} strokeWidth={2} />
+              {busy ? t(running ? 'supplementing' : 'sending') : t(running ? 'supplement' : 'send')}
+            </button>
+          </div>
+        </div>
       </div>
       {draft.error === null && error === null ? null : (
         <p className="composer-error" role="alert">
           {t(error ?? attachmentErrorMessage(draft.error))}
         </p>
       )}
-      <div className="composer-toolbar">
-        <input
-          ref={fileInput}
-          className="visually-hidden"
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          aria-label={t('addImage')}
-          disabled={busy || inputLocked}
-          onChange={(event) => {
-            const files = [...(event.currentTarget.files ?? [])];
-            event.currentTarget.value = '';
-            void draft.addFiles(files, 'file');
-          }}
-        />
-        <div className="composer-tools">
-          <button
-            type="button"
-            className="composer-tool"
-            disabled={busy || inputLocked}
-            aria-label={t('image')}
-            title={t('addImage')}
-            onClick={() => fileInput.current?.click()}
-          >
-            <ImagePlus size={16} />
-            <span className="composer-tool-label">{t('image')}</span>
-          </button>
-          <div className="screenshot-control" ref={screenshotControlRef}>
-            <button
-              type="button"
-              className="composer-tool"
-              disabled={busy || inputLocked}
-              aria-label={t('screenshot')}
-              title={t('screenshot')}
-              aria-expanded={screenshotMenu}
-              onClick={() => setScreenshotMenu((value) => !value)}
-            >
-              <Camera size={16} />
-              <span className="composer-tool-label">{t('screenshot')}</span>
-              <ChevronDown size={13} />
-            </button>
-            {screenshotMenu && !inputLocked ? (
-              <div className="screenshot-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => void capture('region')}>
-                  {t('regionScreenshot')}
-                </button>
-                <button type="button" role="menuitem" onClick={() => void capture('viewport')}>
-                  {t('viewportScreenshot')}
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className="composer-tool"
-            disabled={busy}
-            aria-pressed={regionTranslationActive}
-            aria-label={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
-            title={t(regionTranslationActive ? 'stopRegionTranslation' : 'regionTranslation')}
-            onClick={() => {
-              if (!hasToken && !regionTranslationActive) {
-                onOpenSettings();
-                return;
-              }
-              setBusy(true);
-              setError(null);
-              void client
-                .toggleRegionTranslation()
-                .catch((error: unknown) =>
-                  setError(
-                    error instanceof Error && error.message === 'INVALID_MESSAGE'
-                      ? 'translationReloadRequired'
-                      : 'translationError',
-                  ),
-                )
-                .finally(() => setBusy(false));
-            }}
-          >
-            <Languages size={16} />
-            <span className="composer-tool-label">{t('regionTranslation')}</span>
-          </button>
-        </div>
-        <div className="composer-actions">
-          {running ? (
-            <button
-              type="button"
-              className="composer-stop-action"
-              disabled={busy}
-              onClick={() => void client.cancelTask()}
-            >
-              <Square size={12} fill="currentColor" /> {t('stop')}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="primary-action"
-            disabled={!canSend || busy || inputLocked}
-            onClick={() => void submit()}
-          >
-            <Send size={15} />
-            {busy ? t(running ? 'supplementing' : 'sending') : t(running ? 'supplement' : 'send')}
-          </button>
-        </div>
-      </div>
     </section>
   );
 }

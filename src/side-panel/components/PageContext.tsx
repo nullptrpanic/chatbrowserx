@@ -18,7 +18,7 @@ export function PageContext({ tab, t }: PageContextProps) {
   })();
   return (
     <section className="page-context" aria-label={t('pageContext')}>
-      <Globe2 size={15} aria-hidden="true" />
+      <Globe2 size={15} strokeWidth={1.75} aria-hidden="true" />
       <div className="page-context-copy">
         <span className="page-title" title={tab.title || tab.url}>
           {tab.title || host || t('pageUnsupported')}
@@ -31,7 +31,11 @@ export function PageContext({ tab, t }: PageContextProps) {
         className={`permission-indicator ${tab.hasPermission ? 'is-ready' : 'is-needed'}`}
         title={tab.hasPermission ? t('pageAccessReady') : t('pageAccessNeeded')}
       >
-        {tab.hasPermission ? <ShieldCheck size={14} /> : <ShieldQuestion size={14} />}
+        {tab.hasPermission ? (
+          <ShieldCheck size={14} strokeWidth={1.75} />
+        ) : (
+          <ShieldQuestion size={14} strokeWidth={1.75} />
+        )}
       </span>
     </section>
   );

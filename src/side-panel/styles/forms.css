@@ -1,18 +1,18 @@
 .history-view,
 .settings-view {
   height: 100%;
-  padding: 18px 14px;
+  padding: 14px 14px 20px;
   overflow-y: auto;
 }
 
 .history-list {
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 
 .history-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 30px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px;
 }
@@ -21,21 +21,26 @@
   display: grid;
   min-width: 0;
   gap: 3px;
-  padding: 10px 11px;
+  padding: 9px 11px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
   cursor: pointer;
   text-align: left;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .history-item:hover {
   background: var(--cbx-hover);
 }
+
 .history-item.is-active {
   border-color: var(--cbx-divider);
-  background: var(--cbx-raised);
+  background: var(--cbx-subtle);
 }
+
 .history-item-title-row {
   display: flex;
   min-width: 0;
@@ -46,6 +51,8 @@
 .history-item-title {
   min-width: 0;
   overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -62,28 +69,66 @@
     transform: rotate(360deg);
   }
 }
+
 .history-item-meta {
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11px;
+}
+
+.history-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 
 .history-delete {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 8px;
+  display: inline-flex;
+  min-width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 7px;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
+
 .history-delete:hover {
   color: var(--cbx-danger);
-  background: color-mix(in srgb, var(--cbx-danger) 9%, transparent);
+  background: var(--cbx-danger-soft);
 }
+
 .history-delete.is-confirming {
-  color: white;
+  padding: 0 8px;
+  color: #fff;
   background: var(--cbx-danger);
+}
+
+.history-delete.is-confirming:hover {
+  background: color-mix(in srgb, var(--cbx-danger) 88%, #000);
+}
+
+.history-cancel-confirm {
+  display: grid;
+  width: 26px;
+  height: 28px;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--cbx-muted);
+  background: var(--cbx-subtle);
+  cursor: pointer;
+}
+
+.history-cancel-confirm:hover {
+  color: var(--cbx-text);
+  background: var(--cbx-hover);
 }
 
 .view-empty {
@@ -93,7 +138,15 @@
   justify-items: center;
   gap: 8px;
   color: var(--cbx-muted);
+  font-size: 12.5px;
   text-align: center;
+}
+
+.history-clear-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 18px;
 }
 
 .clear-conversation-button {
@@ -101,24 +154,40 @@
   min-height: 32px;
   align-items: center;
   gap: 6px;
-  margin-top: 20px;
-  padding: 0 8px;
-  border-radius: 7px;
+  padding: 0 10px;
+  border-radius: var(--cbx-radius-sm);
   color: var(--cbx-danger);
   background: transparent;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.clear-conversation-button:hover {
+  background: var(--cbx-danger-soft);
+}
+
+.clear-conversation-button.is-confirming {
+  color: #fff;
+  background: var(--cbx-danger);
+}
+
+.clear-conversation-button.is-confirming:hover {
+  background: color-mix(in srgb, var(--cbx-danger) 88%, #000);
 }
 
 .history-action-error {
   margin: 12px 0 0;
   color: var(--cbx-danger);
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 .settings-form {
   display: grid;
-  gap: 15px;
+  gap: 14px;
 }
 
 .settings-tabs {
@@ -127,28 +196,36 @@
   gap: 3px;
   padding: 3px;
   border: 1px solid var(--cbx-divider);
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--cbx-subtle);
 }
 
 .settings-tabs button {
-  min-height: 31px;
-  border-radius: 6px;
+  min-height: 30px;
+  border-radius: 7px;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.settings-tabs button:hover {
+  color: var(--cbx-text);
 }
 
 .settings-tabs button.is-active {
   color: var(--cbx-text);
   background: var(--cbx-raised);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--cbx-text) 8%, transparent);
+  box-shadow: var(--cbx-shadow-sm);
 }
 
 .settings-tab-panel {
   display: grid;
-  gap: 15px;
+  gap: 14px;
 }
 
 .form-field {
@@ -157,45 +234,64 @@
 }
 
 .form-field > span {
+  font-size: 12.5px;
   font-weight: 500;
 }
+
 .credential-source {
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--cbx-divider);
-  border-radius: 8px;
-  gap: 10px;
+  border-radius: var(--cbx-radius-sm);
+  gap: 9px;
+  font-size: 12.5px;
 }
+
+.credential-source legend {
+  padding: 0 4px;
+  color: var(--cbx-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .credential-source label {
   display: flex;
   align-items: center;
   gap: 8px;
+  cursor: pointer;
 }
+
 .credential-source input[type='radio'] {
-  width: 16px;
-  min-height: 16px;
-  height: 16px;
+  width: 15px;
+  min-height: 15px;
+  height: 15px;
   margin: 0;
   padding: 0;
   accent-color: var(--cbx-accent);
 }
+
 .form-field small {
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
+
 .credential-sync-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
+
 .credential-sync-actions button:disabled {
-  opacity: 0.6;
+  opacity: 0.55;
   cursor: default;
 }
+
 .credential-sync-actions .is-failed {
   color: var(--cbx-danger);
 }
+
 .credential-sync-actions .is-synced {
   color: var(--cbx-success);
 }
@@ -205,26 +301,34 @@
 .form-field textarea {
   width: 100%;
   min-width: 0;
-  padding: 8px 9px;
+  padding: 7px 10px;
   border: 1px solid var(--cbx-divider);
-  border-radius: 8px;
+  border-radius: var(--cbx-radius-sm);
   outline: none;
   background: var(--cbx-raised);
+  font-size: 13px;
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
 }
 
 .form-field input,
 .form-field select {
-  min-height: 36px;
+  min-height: 34px;
 }
+
 .form-field textarea {
   resize: vertical;
   line-height: 1.5;
 }
+
 .form-field input:focus,
 .form-field select:focus,
 .form-field textarea:focus {
   border-color: var(--cbx-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cbx-accent) 12%, transparent);
 }
+
 .form-field input[readonly] {
   color: var(--cbx-muted);
   background: var(--cbx-subtle);
@@ -233,21 +337,28 @@
 .secret-input-wrap {
   position: relative;
 }
+
 .secret-input-wrap input {
-  padding-right: 38px;
+  padding-right: 36px;
 }
+
 .secret-input-wrap button {
   position: absolute;
   top: 3px;
   right: 3px;
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   place-items: center;
   border-radius: 6px;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
+}
+
+.secret-input-wrap button:hover {
+  color: var(--cbx-text);
+  background: var(--cbx-hover);
 }
 
 .settings-actions {
@@ -261,11 +372,13 @@
 .settings-save-status {
   margin-right: auto;
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11.5px;
 }
+
 .settings-save-status.is-error {
   color: var(--cbx-danger);
 }
+
 .settings-save-status.is-saved {
   color: var(--cbx-success);
 }

@@ -1,5 +1,5 @@
-import { LoaderCircle, MessageSquareText, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { LoaderCircle, MessageSquareText, Plus, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { PanelConversationSummary } from '../../shared/protocol/panel-types';
 import { taskStatusLabel } from '../tasks/TaskStatusLabel';
@@ -46,6 +46,8 @@ export function HistoryView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
+  const activeDeleteConfirmRef = useRef<HTMLDivElement>(null);
+  const clearConfirmRef = useRef<HTMLDivElement>(null);
 
   const confirmClear =
     activeId !== null &&
@@ -62,6 +64,33 @@ export function HistoryView({
       return null;
     });
   }, [activeId, conversationRevision]);
+
+  useEffect(() => {
+    if ((confirmDeleteId === null && !confirmClear) || deletingId !== null || clearing) return;
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape') {
+        setConfirmDeleteId(null);
+        setConfirmClearTarget(null);
+      }
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (confirmDeleteId !== null && !activeDeleteConfirmRef.current?.contains(target)) {
+        setConfirmDeleteId(null);
+      }
+      if (confirmClear && !clearConfirmRef.current?.contains(target)) {
+        setConfirmClearTarget(null);
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [clearing, confirmClear, confirmDeleteId, deletingId]);
+
   return (
     <section className="history-view" aria-labelledby="history-title">
       <div className="view-heading">
@@ -70,12 +99,12 @@ export function HistoryView({
           <h1 id="history-title">{t('historyTitle')}</h1>
         </div>
         <button type="button" className="secondary-button" onClick={onNew}>
-          <Plus size={15} /> {t('newTask')}
+          <Plus size={15} strokeWidth={1.75} /> {t('newTask')}
         </button>
       </div>
       {conversations.length === 0 ? (
         <div className="view-empty">
-          <MessageSquareText size={24} />
+          <MessageSquareText size={24} strokeWidth={1.6} />
           <p>{t('historyEmpty')}</p>
         </div>
       ) : (
@@ -109,33 +138,53 @@ export function HistoryView({
                       : ` · ${taskStatusLabel(conversation.taskStatus, t)}`}
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className={`history-delete ${confirming ? 'is-confirming' : ''}`}
-                  disabled={deleting || clearing}
-                  aria-label={t(confirming ? 'deleteConfirmTitle' : 'deleteConversationTitle', {
-                    title: conversation.title,
-                  })}
-                  title={t(confirming ? 'deleteConfirm' : 'deleteConversation')}
-                  onClick={() => {
-                    if (deleting) return;
-                    if (!confirming) {
-                      setActionFailed(false);
-                      setConfirmDeleteId(conversation.id);
-                      return;
-                    }
-                    setDeletingId(conversation.id);
-                    setActionFailed(false);
-                    void onDelete(conversation.id)
-                      .then(() => setConfirmDeleteId(null))
-                      .catch(() => setActionFailed(true))
-                      .finally(() =>
-                        setDeletingId((current) => (current === conversation.id ? null : current)),
-                      );
-                  }}
+                <div
+                  className="history-row-actions"
+                  ref={confirming ? activeDeleteConfirmRef : undefined}
                 >
-                  <Trash2 size={14} />
-                </button>
+                  {confirming ? (
+                    <button
+                      type="button"
+                      className="history-cancel-confirm"
+                      disabled={deleting || clearing}
+                      aria-label={t('cancelAction')}
+                      title={t('cancelAction')}
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      <X size={13} strokeWidth={1.75} />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`history-delete ${confirming ? 'is-confirming' : ''}`}
+                    disabled={deleting || clearing}
+                    aria-label={t(confirming ? 'deleteConfirmTitle' : 'deleteConversationTitle', {
+                      title: conversation.title,
+                    })}
+                    title={t(confirming ? 'deleteConfirm' : 'deleteConversation')}
+                    onClick={() => {
+                      if (deleting) return;
+                      if (!confirming) {
+                        setActionFailed(false);
+                        setConfirmClearTarget(null);
+                        setConfirmDeleteId(conversation.id);
+                        return;
+                      }
+                      setDeletingId(conversation.id);
+                      setActionFailed(false);
+                      void onDelete(conversation.id)
+                        .then(() => setConfirmDeleteId(null))
+                        .catch(() => setActionFailed(true))
+                        .finally(() =>
+                          setDeletingId((current) =>
+                            current === conversation.id ? null : current,
+                          ),
+                        );
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.75} />
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -147,28 +196,45 @@ export function HistoryView({
         </p>
       ) : null}
       {activeId === null ? null : (
-        <button
-          type="button"
-          className="clear-conversation-button"
-          disabled={clearing || deletingId !== null}
-          onClick={() => {
-            if (clearing) return;
-            if (!confirmClear || confirmClearTarget === null) {
+        <div className="history-clear-group" ref={clearConfirmRef}>
+          <button
+            type="button"
+            className={`clear-conversation-button ${confirmClear ? 'is-confirming' : ''}`}
+            disabled={clearing || deletingId !== null}
+            onClick={() => {
+              if (clearing) return;
+              if (!confirmClear || confirmClearTarget === null) {
+                setActionFailed(false);
+                setConfirmDeleteId(null);
+                setConfirmClearTarget({
+                  conversationId: activeId,
+                  revision: conversationRevision,
+                });
+                return;
+              }
+              const targetId = confirmClearTarget.conversationId;
+              setClearing(true);
               setActionFailed(false);
-              setConfirmClearTarget({ conversationId: activeId, revision: conversationRevision });
-              return;
-            }
-            const targetId = confirmClearTarget.conversationId;
-            setClearing(true);
-            setActionFailed(false);
-            void onClear(targetId)
-              .then(() => setConfirmClearTarget(null))
-              .catch(() => setActionFailed(true))
-              .finally(() => setClearing(false));
-          }}
-        >
-          <Trash2 size={14} /> {confirmClear ? t('clearConfirm') : t('clearConversation')}
-        </button>
+              void onClear(targetId)
+                .then(() => setConfirmClearTarget(null))
+                .catch(() => setActionFailed(true))
+                .finally(() => setClearing(false));
+            }}
+          >
+            <Trash2 size={14} strokeWidth={1.75} />{' '}
+            {confirmClear ? t('clearConfirm') : t('clearConversation')}
+          </button>
+          {confirmClear ? (
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={clearing || deletingId !== null}
+              onClick={() => setConfirmClearTarget(null)}
+            >
+              {t('cancelAction')}
+            </button>
+          ) : null}
+        </div>
       )}
     </section>
   );

@@ -50,7 +50,7 @@ describe('tool result copy actions', () => {
     expect(action.style.backgroundImage).toBe('none');
 
     expect(terminalAction.style.border).toBe('0px');
-    expect(terminalAction.style.color).toBe('rgb(157, 169, 189)');
+    expect(terminalAction.style.color).toBe('var(--cbx-code-muted)');
     expect(terminalAction.style.backgroundColor).toBe('transparent');
     expect(terminalAction.style.backgroundImage).toBe('none');
   });

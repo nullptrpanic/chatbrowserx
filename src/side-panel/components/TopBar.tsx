@@ -1,8 +1,9 @@
-import { ArrowLeft, History, Settings, Sparkles, SquarePen, Wrench, X } from 'lucide-react';
+import { ArrowLeft, History, Settings, SquarePen, SquareTerminal, X } from 'lucide-react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { PanelTabContext } from '../../shared/protocol/panel-types';
-import { IconButton } from './IconButton';
+import { BrandMark } from './BrandMark';
 import { ClearConversationButton } from './ClearConversationButton';
+import { IconButton } from './IconButton';
 import { PageContext } from './PageContext';
 
 export type PanelView = 'conversation' | 'history' | 'settings';
@@ -40,12 +41,23 @@ export function TopBar({
 }: TopBarProps) {
   return (
     <header className="top-bar" aria-label={t('brand')}>
-      {tab === null ? (
-        <span className="brand-mark" aria-hidden="true">
-          <Sparkles size={16} strokeWidth={1.8} />
-        </span>
+      {view === 'conversation' ? (
+        tab === null ? (
+          <span className="brand-mark" aria-hidden="true">
+            <BrandMark size={24} />
+          </span>
+        ) : (
+          <PageContext tab={tab} t={t} />
+        )
       ) : (
-        <PageContext tab={tab} t={t} />
+        <div className="top-bar-subview">
+          <IconButton label={t('back')} onClick={() => onViewChange('conversation')}>
+            <ArrowLeft size={16} strokeWidth={1.75} />
+          </IconButton>
+          <span className="top-bar-subview-title">
+            {t(view === 'history' ? 'historyTitle' : 'settingsTitle')}
+          </span>
+        </div>
       )}
       <div className="top-bar-actions">
         {view === 'conversation' &&
@@ -57,7 +69,7 @@ export function TopBar({
             onClick={() => void onOpenSandboxConsole()}
           >
             <span className="sandbox-console-icon" aria-hidden="true">
-              <Wrench size={17} />
+              <SquareTerminal size={16} strokeWidth={1.75} />
               {sandboxConsoleStatus === 'unavailable' ? (
                 <X className="sandbox-console-error-mark" size={9} strokeWidth={3} />
               ) : null}
@@ -75,20 +87,16 @@ export function TopBar({
               />
             ) : null}
             <IconButton label={t('newTask')} onClick={onNewTask}>
-              <SquarePen size={17} />
+              <SquarePen size={16} strokeWidth={1.75} />
             </IconButton>
             <IconButton label={t('history')} onClick={() => onViewChange('history')}>
-              <History size={17} />
+              <History size={16} strokeWidth={1.75} />
             </IconButton>
             <IconButton label={t('settings')} onClick={() => onViewChange('settings')}>
-              <Settings size={17} />
+              <Settings size={16} strokeWidth={1.75} />
             </IconButton>
           </>
-        ) : (
-          <IconButton label={t('back')} onClick={() => onViewChange('conversation')}>
-            <ArrowLeft size={18} />
-          </IconButton>
-        )}
+        ) : null}
         <span
           className={`connection-dot is-${connection}`}
           role="status"

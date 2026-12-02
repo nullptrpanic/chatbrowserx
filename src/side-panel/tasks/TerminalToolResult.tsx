@@ -106,11 +106,8 @@ export const TerminalToolResult = memo(function TerminalToolResult({
   return (
     <section className="terminal-result" aria-label={`${displayName}: ${t('toolCompleted')}`}>
       <div className="terminal-titlebar">
-        <span className="terminal-lights" aria-hidden="true">
-          <i /> <i /> <i />
-        </span>
         <span className="terminal-title">
-          <Terminal size={12} />
+          <Terminal size={13} strokeWidth={1.75} />
           <span>{displayName}</span>
           {displayName === result.toolName ? null : (
             <>
@@ -129,7 +126,11 @@ export const TerminalToolResult = memo(function TerminalToolResult({
           title={t(expanded ? 'collapseTerminalOutput' : 'expandTerminalOutput')}
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          {expanded ? (
+            <ChevronUp size={14} strokeWidth={1.75} />
+          ) : (
+            <ChevronDown size={14} strokeWidth={1.75} />
+          )}
         </button>
       </div>
       {expanded && invocation !== null && output !== null ? (

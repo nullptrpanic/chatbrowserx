@@ -974,4 +974,27 @@ describe('App background connection', () => {
       ),
     );
   });
+
+  it('places the back button on the left subview header when entering history or settings', async () => {
+    const send = vi.fn<RuntimePort['send']>(async (message) => ({
+      version: 1,
+      requestId: message.requestId,
+      ok: true,
+      data: message.type === 'panel.getSnapshot' ? buildSnapshot() : {},
+    }));
+    const user = userEvent.setup();
+
+    render(<App runtimePort={{ send }} environment={environment} attachmentClient={attachments} />);
+    await user.click(await screen.findByRole('button', { name: '历史记录' }));
+
+    const backButton = screen.getByRole('button', { name: '返回对话' });
+    const statusDot = screen.getByRole('status', { name: '已连接' });
+    expect(backButton.closest('.top-bar-subview')).not.toBeNull();
+    expect(
+      backButton.compareDocumentPosition(statusDot) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await user.click(backButton);
+    expect(screen.getByRole('button', { name: '历史记录' })).toBeVisible();
+  });
 });

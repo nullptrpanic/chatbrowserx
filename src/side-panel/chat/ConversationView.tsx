@@ -7,9 +7,10 @@ import type {
   PanelTask,
   PanelTaskRun,
 } from '../../shared/protocol/panel-types';
-import type { AttachmentDraftClient } from './use-image-draft';
-import { MessageItem } from './MessageItem';
+import { BrandMark } from '../components/BrandMark';
 import { TaskProgressCard } from '../tasks/TaskProgressCard';
+import { MessageItem } from './MessageItem';
+import type { AttachmentDraftClient } from './use-image-draft';
 
 export interface ConversationViewProps {
   readonly messages: readonly PanelMessage[];
@@ -138,19 +139,19 @@ export const ConversationView = memo(function ConversationView({
       {empty ? (
         <section className="conversation-empty">
           <div className="empty-orbit" aria-hidden="true">
-            ✦
+            <BrandMark size={44} />
           </div>
           <h1>{t('emptyTitle')}</h1>
           <p>{t('emptyBody')}</p>
           <div className="suggestion-grid">
             <button type="button" onClick={() => onSuggestion(t('suggestionSummarize'))}>
-              <FileText size={16} /> {t('suggestionSummarize')}
+              <FileText size={15} strokeWidth={1.75} /> {t('suggestionSummarize')}
             </button>
             <button type="button" onClick={() => onSuggestion(t('suggestionForm'))}>
-              <ListChecks size={16} /> {t('suggestionForm')}
+              <ListChecks size={15} strokeWidth={1.75} /> {t('suggestionForm')}
             </button>
             <button type="button" onClick={() => onSuggestion(t('suggestionCompare'))}>
-              <Search size={16} /> {t('suggestionCompare')}
+              <Search size={15} strokeWidth={1.75} /> {t('suggestionCompare')}
             </button>
           </div>
         </section>

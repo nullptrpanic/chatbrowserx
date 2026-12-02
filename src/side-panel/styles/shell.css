@@ -13,16 +13,34 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 8px 0 10px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--cbx-divider);
   background: var(--cbx-panel);
+}
+
+.top-bar-subview {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+}
+
+.top-bar-subview-title {
+  overflow: hidden;
+  color: var(--cbx-text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .top-bar-actions {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
 }
 
 .clear-conversation-control {
@@ -32,18 +50,18 @@
 .clear-conversation-trigger:hover,
 .clear-conversation-trigger[aria-expanded='true'] {
   color: var(--cbx-danger);
-  background: color-mix(in srgb, var(--cbx-danger) 9%, transparent);
+  background: var(--cbx-danger-soft);
 }
 
 .clear-conversation-popover {
   position: absolute;
   z-index: 30;
   top: calc(100% + 8px);
-  right: -38px;
-  width: min(270px, calc(100vw - 20px));
-  padding: 12px;
+  right: -34px;
+  width: min(272px, calc(100vw - 20px));
+  padding: 12px 13px;
   border: 1px solid var(--cbx-divider);
-  border-radius: 11px;
+  border-radius: var(--cbx-radius-md);
   background: var(--cbx-raised);
   box-shadow: var(--cbx-shadow);
 }
@@ -51,7 +69,7 @@
 .clear-conversation-popover::before {
   position: absolute;
   top: -5px;
-  right: 49px;
+  right: 43px;
   width: 9px;
   height: 9px;
   border-top: 1px solid var(--cbx-divider);
@@ -62,14 +80,15 @@
 }
 
 .clear-conversation-popover strong {
-  font-size: 12px;
+  display: block;
+  font-size: 12.5px;
   font-weight: 600;
 }
 
 .clear-conversation-popover p {
   margin: 5px 0 0;
   color: var(--cbx-muted);
-  font-size: 10px;
+  font-size: 11.5px;
   line-height: 1.5;
 }
 
@@ -80,23 +99,32 @@
 .clear-conversation-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 7px;
-  margin-top: 11px;
+  gap: 6px;
+  margin-top: 12px;
 }
 
 .clear-conversation-actions button {
-  min-height: 29px;
-  padding: 0 9px;
+  min-height: 30px;
+  padding: 0 10px;
   border-radius: 7px;
-  color: var(--cbx-muted);
+  color: var(--cbx-text);
   background: var(--cbx-subtle);
   cursor: pointer;
-  font-size: 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.clear-conversation-actions button:hover {
+  background: var(--cbx-hover);
 }
 
 .clear-conversation-actions .danger-button {
-  color: white;
+  color: #fff;
   background: var(--cbx-danger);
+}
+
+.clear-conversation-actions .danger-button:hover {
+  background: color-mix(in srgb, var(--cbx-danger) 88%, #000);
 }
 
 .clear-conversation-actions button:disabled {
@@ -105,24 +133,27 @@
 }
 
 .brand-mark {
-  display: grid;
+  display: inline-flex;
   width: 26px;
   height: 26px;
-  place-items: center;
-  border-radius: 9px;
-  color: #fff;
-  background: var(--cbx-accent);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
 }
 
 .icon-button {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   place-items: center;
-  border-radius: 8px;
+  border-radius: 7px;
   color: var(--cbx-muted);
   background: transparent;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 
 .icon-button:hover {
@@ -161,20 +192,21 @@
 }
 
 .connection-dot {
-  width: 8px;
-  height: 8px;
-  margin: 0 4px 0 3px;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px 0 4px;
   border-radius: 50%;
   background: var(--cbx-faint);
 }
 
 .connection-dot.is-ready {
   background: var(--cbx-success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cbx-success) 14%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cbx-success) 16%, transparent);
 }
 
 .connection-dot.is-error {
   background: var(--cbx-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cbx-danger) 16%, transparent);
 }
 
 .page-context {
@@ -207,12 +239,14 @@
 
 .page-title {
   color: var(--cbx-text);
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .page-origin {
-  margin-top: 2px;
-  font-size: 10px;
+  margin-top: 1px;
+  color: var(--cbx-faint);
+  font-size: 11px;
 }
 
 .permission-indicator {
@@ -251,8 +285,8 @@
 .connection-error h1 {
   margin: 0;
   color: var(--cbx-text);
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .loading-spinner {
@@ -273,12 +307,14 @@
 .unsupported-card,
 .auth-card {
   display: flex;
+  align-items: flex-start;
   gap: 10px;
   margin: 10px 12px 0;
-  padding: 11px 12px;
+  padding: 10px 12px;
   border: 1px solid var(--cbx-divider);
   border-radius: var(--cbx-radius-md);
-  background: var(--cbx-raised);
+  background: var(--cbx-subtle);
+  font-size: 12px;
 }
 
 .unsupported-card p,
@@ -293,11 +329,18 @@
 }
 
 .auth-card button {
-  margin-top: 5px;
+  margin-top: 6px;
   padding: 0;
   color: var(--cbx-accent);
   background: transparent;
   cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.auth-card button:hover {
+  color: var(--cbx-accent-hover);
+  text-decoration: underline;
 }
 
 .view-heading {
@@ -305,19 +348,20 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 .view-heading h1 {
   margin: 2px 0 0;
-  font-size: 20px;
-  font-weight: 500;
+  font-size: 17px;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
 .eyebrow {
-  color: var(--cbx-muted);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  color: var(--cbx-faint);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
 }

@@ -62,6 +62,7 @@ export const MessageItem = memo(function MessageItem({
   const [clearingContext, setClearingContext] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const contextConfirmRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -73,6 +74,25 @@ export const MessageItem = memo(function MessageItem({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!confirmingContextClear || clearingContext) return;
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape') setConfirmingContextClear(false);
+    }
+    function handlePointerDown(event: PointerEvent): void {
+      const target = event.target;
+      if (target instanceof Node && !contextConfirmRef.current?.contains(target)) {
+        setConfirmingContextClear(false);
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [clearingContext, confirmingContextClear]);
   const displayedAt =
     message.role === 'assistant' ? (run?.startedAt ?? message.createdAt) : message.createdAt;
   const sourcePage = message.role === 'user' ? message.sourcePage : undefined;
@@ -182,6 +202,23 @@ export const MessageItem = memo(function MessageItem({
             {messageTimeFormat.format(displayedAt)}
           </time>
         </header>
+        {task !== null ? (
+          <TaskProgressCard
+            task={task}
+            attachments={attachments}
+            t={t}
+            embedded
+            interactive={taskInteractive}
+            onOpenImagePreview={onOpenImagePreview}
+            onLoadTaskDetails={onLoadTaskDetails}
+            onPause={onPause}
+            onResume={onResume}
+            onRetry={onRetry}
+            onCancel={onCancel}
+          />
+        ) : run === null || message.role !== 'assistant' ? null : (
+          <TaskRunStatusCard run={run} t={t} />
+        )}
         {message.replyTo === undefined ? null : (
           <div className="message-reply-reference">
             <span>{t('assistantMessage')}</span>
@@ -292,11 +329,12 @@ export const MessageItem = memo(function MessageItem({
           </div>
         ) : null}
         {canClearTaskContext && task.contextCleared !== true && confirmingContextClear ? (
-          <div className="task-context-clear-confirmation" role="group">
+          <div className="task-context-clear-confirmation" role="group" ref={contextConfirmRef}>
             <p>{t('clearTaskContextDescription')}</p>
             <div>
               <button
                 type="button"
+                className="danger-button"
                 disabled={clearingContext}
                 onClick={() => {
                   setClearingContext(true);
@@ -310,6 +348,7 @@ export const MessageItem = memo(function MessageItem({
               </button>
               <button
                 type="button"
+                className="secondary-button"
                 disabled={clearingContext}
                 onClick={() => setConfirmingContextClear(false)}
               >
@@ -318,23 +357,6 @@ export const MessageItem = memo(function MessageItem({
             </div>
           </div>
         ) : null}
-        {task !== null ? (
-          <TaskProgressCard
-            task={task}
-            attachments={attachments}
-            t={t}
-            embedded
-            interactive={taskInteractive}
-            onOpenImagePreview={onOpenImagePreview}
-            onLoadTaskDetails={onLoadTaskDetails}
-            onPause={onPause}
-            onResume={onResume}
-            onRetry={onRetry}
-            onCancel={onCancel}
-          />
-        ) : run === null || message.role !== 'assistant' ? null : (
-          <TaskRunStatusCard run={run} t={t} />
-        )}
       </div>
     </article>
   );

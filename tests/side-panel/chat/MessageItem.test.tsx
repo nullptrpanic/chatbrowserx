@@ -715,4 +715,57 @@ describe('MessageItem', () => {
     );
     expect(focusSpy).not.toHaveBeenCalled();
   });
+
+  it('places the embedded execution strip above the answer prose and dismisses context-clear confirmation on Escape', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <MessageItem
+        message={{
+          id: 'assistant_order',
+          taskId: 'task_order',
+          role: 'assistant',
+          status: 'interrupted',
+          text: 'Final summary text',
+          attachmentIds: [],
+          createdAt: 1_000,
+          updatedAt: 1_200,
+        }}
+        task={{
+          id: 'task_order',
+          latestRunId: null,
+          runs: [],
+          detailLevel: 'full',
+          status: 'cancelled',
+          goal: 'Inspect page',
+          tabId: 7,
+          createdAt: 1_000,
+          updatedAt: 1_200,
+          sequence: 1,
+          detailItemCount: 1,
+          contextCleared: false,
+          lastError: null,
+          events: [],
+          toolResults: [],
+          supplements: [],
+        }}
+        taskInteractive
+        attachments={attachments}
+        t={t}
+      />,
+    );
+
+    const taskCard = container.querySelector('.task-card');
+    const answerSegment = container.querySelector('.message-answer-segment');
+    expect(taskCard).not.toBeNull();
+    expect(answerSegment).not.toBeNull();
+    expect(
+      (taskCard as HTMLElement).compareDocumentPosition(answerSegment as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: '清除任务上下文' }));
+    expect(screen.getByRole('button', { name: '确认清除' })).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: '确认清除' })).not.toBeInTheDocument();
+  });
 });
