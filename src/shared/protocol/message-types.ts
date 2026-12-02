@@ -48,6 +48,7 @@ export type ExtensionMessage =
         accessToken?: string | undefined;
         sandboxServer?: string | undefined;
         sandboxToken?: string | undefined;
+        clearSandboxToken?: boolean | undefined;
       }
     >
   | Message<'task.getSnapshot', { taskId: string }>

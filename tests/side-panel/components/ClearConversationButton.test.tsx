@@ -53,4 +53,38 @@ describe('ClearConversationButton', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
+
+  it('closes confirmation and never clears conversation B if active conversation changes from A to B', async () => {
+    const onClear = vi.fn(async () => undefined);
+    const user = userEvent.setup();
+    const t = createTranslator('zh-CN');
+    const { rerender } = render(
+      <ClearConversationButton
+        t={t}
+        conversationId="conversation_a"
+        conversationRevision={1}
+        onClear={onClear}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '清空当前对话' }));
+    expect(screen.getByRole('dialog', { name: '清空当前对话？' })).toBeVisible();
+
+    // Another window deletes A and refresh selects B.
+    rerender(
+      <ClearConversationButton
+        t={t}
+        conversationId="conversation_b"
+        conversationRevision={2}
+        onClear={onClear}
+      />,
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(onClear).not.toHaveBeenCalled();
+
+    // Explicit fresh confirmation on B passes conversation_b explicitly.
+    await user.click(screen.getByRole('button', { name: '清空当前对话' }));
+    await user.click(screen.getByRole('button', { name: '确认清空' }));
+    expect(onClear).toHaveBeenCalledExactlyOnceWith('conversation_b');
+  });
 });

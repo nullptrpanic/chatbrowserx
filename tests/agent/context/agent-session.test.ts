@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   admitSessionMessages,
   finishInterruptedCalls,
+  migrateSessionForProvider,
   restoreAgentSession,
   sessionToolResult,
   renderSessionItems,
@@ -296,5 +297,144 @@ describe('conversation model window', () => {
     const rendered = await renderSessionItems(items, { get });
     expect(get).not.toHaveBeenCalledWith('missing_old');
     expect(JSON.stringify(rendered)).toContain('IMAGE_BUDGET_EXCEEDED');
+  });
+
+  it('migrates sessions across providers by stripping vendor-private fields and items', () => {
+    const original: AgentSession = {
+      conversationId: 'conv',
+      taskId: 'task_1',
+      providerId: 'gemini',
+      lastInputTokens: 4_200,
+      admittedMessageIds: ['m1'],
+      items: [
+        {
+          type: 'compaction',
+          id: 'cmp_1',
+          encrypted_content: 'opaque-secret-blob',
+        },
+        {
+          type: 'message',
+          id: 'user_msg_1',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: 'Inspect page',
+              providerData: { vendorTag: 'x' },
+              promptCacheBreakpoint: { mode: 'explicit' },
+            },
+            {
+              type: 'input_image',
+              image: 'attachment://img_1',
+              detail: 'high',
+              providerData: { vendorTag: 'y' },
+            },
+          ],
+          providerData: { userVendor: true },
+        },
+        {
+          type: 'reasoning',
+          id: 'gemini_reasoning_0',
+          content: [{ type: 'input_text', text: 'Private thought' }],
+          providerData: { encrypted_content: 'secret-thought' },
+        },
+        {
+          type: 'hosted_tool_call',
+          id: 'gemini_search_1',
+          name: 'web_search_call',
+          status: 'completed',
+          providerData: { type: 'web_search_call' },
+        },
+        {
+          type: 'function_call',
+          id: 'gemini_call_1',
+          callId: 'call_1',
+          namespace: 'browser',
+          name: 'inspect',
+          arguments: '{}',
+          status: 'completed',
+          providerData: { geminiThoughtSignature: 'sig-1' },
+        },
+        {
+          type: 'function_call_result',
+          id: 'res_1',
+          callId: 'call_1',
+          namespace: 'browser',
+          name: 'inspect',
+          status: 'completed',
+          output: [
+            { type: 'input_text', text: 'Title: Demo', providerData: { extra: 1 } },
+            { type: 'input_image', image: 'attachment://shot_1', detail: 'original' },
+          ],
+          providerData: { extra: 2 },
+        },
+        {
+          type: 'message',
+          id: 'gemini_msg_1',
+          role: 'assistant',
+          phase: 'final_answer',
+          status: 'completed',
+          content: [{ type: 'output_text', text: 'Done.', providerData: { annotations: [] } }],
+          providerData: { geminiThoughtSignature: 'sig-end' },
+        },
+      ],
+    };
+
+    expect(migrateSessionForProvider(original, 'gemini')).toBe(original);
+
+    const migrated = migrateSessionForProvider(original, 'codex');
+    expect(migrated.providerId).toBe('codex');
+    expect(migrated.lastInputTokens).toBeNull();
+    expect(migrated.items).toEqual([
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: expect.stringContaining('compacted by a previous model provider'),
+          },
+        ],
+      },
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Inspect page' },
+          { type: 'input_image', image: 'attachment://img_1', detail: 'high' },
+        ],
+      },
+      {
+        type: 'function_call',
+        callId: 'call_1',
+        namespace: 'browser',
+        name: 'inspect',
+        arguments: '{}',
+        status: 'completed',
+      },
+      {
+        type: 'function_call_result',
+        callId: 'call_1',
+        namespace: 'browser',
+        name: 'inspect',
+        status: 'completed',
+        output: [
+          { type: 'input_text', text: 'Title: Demo' },
+          { type: 'input_image', image: 'attachment://shot_1', detail: 'original' },
+        ],
+      },
+      {
+        type: 'message',
+        role: 'assistant',
+        status: 'completed',
+        content: [{ type: 'output_text', text: 'Done.' }],
+      },
+    ]);
+    const serialized = JSON.stringify(migrated.items);
+    expect(serialized).not.toContain('geminiThoughtSignature');
+    expect(serialized).not.toContain('gemini_msg_1');
+    expect(serialized).not.toContain('gemini_reasoning_0');
+    expect(serialized).not.toContain('opaque-secret-blob');
+    expect(serialized).not.toContain('web_search_call');
   });
 });

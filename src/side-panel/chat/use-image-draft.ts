@@ -31,13 +31,20 @@ export interface UseImageDraftOptions {
   readonly urls?: ObjectUrlRegistry;
 }
 
+export interface PendingImageDraftResult {
+  readonly ok: boolean;
+  readonly attachmentIds: readonly string[];
+}
+
 export interface ImageDraftController {
   readonly items: readonly ImageDraftItem[];
   readonly attachmentIds: readonly string[];
+  readonly importing: boolean;
   readonly error: ImagePolicyErrorCode | 'ATTACHMENT_FAILED' | null;
   addFiles(files: readonly File[], source?: 'file' | 'paste'): Promise<void>;
   addExisting(id: string): Promise<void>;
   handlePaste(event: Pick<ClipboardEvent, 'clipboardData'>): void;
+  waitForPending(): Promise<PendingImageDraftResult>;
   remove(...ids: string[]): void;
   consume(...ids: string[]): void;
   clear(): void;
@@ -111,10 +118,12 @@ export function createSidePanelAttachmentClient(): AttachmentDraftClient {
 interface ImageDraft {
   items: readonly ImageDraftItem[];
   pending: Promise<void>;
+  pendingCount: number;
+  failureCount: number;
 }
 
 function emptyDraft(): ImageDraft {
-  return { items: [], pending: Promise.resolve() };
+  return { items: [], pending: Promise.resolve(), pendingCount: 0, failureCount: 0 };
 }
 
 /** Owns a bounded multi-image draft while keeping only Blob-backed object URLs in UI state. */
@@ -126,6 +135,7 @@ export function useImageDraft(options: UseImageDraftOptions = {}): ImageDraftCon
   const urls = useMemo(() => options.urls ?? new ObjectUrlRegistry(), [options.urls]);
   const active = useRef<ImageDraft | null>(null);
   const [items, setItems] = useState<readonly ImageDraftItem[]>([]);
+  const [importing, setImporting] = useState(false);
   const [error, setError] = useState<ImageDraftController['error']>(null);
   useLayoutEffect(() => {
     active.current = emptyDraft();
@@ -142,7 +152,9 @@ export function useImageDraft(options: UseImageDraftOptions = {}): ImageDraftCon
     ) => {
       const draft = active.current;
       if (!draft) return Promise.resolve();
-      draft.pending = draft.pending.then(async () => {
+      draft.pendingCount += 1;
+      setImporting(true);
+      const run = draft.pending.then(async () => {
         if (active.current !== draft) return;
         try {
           const records = await load(draft, {
@@ -161,26 +173,56 @@ export function useImageDraft(options: UseImageDraftOptions = {}): ImageDraftCon
           setItems(draft.items);
           setError(null);
         } catch (caught) {
-          if (active.current === draft)
+          if (active.current === draft) {
+            draft.failureCount += 1;
             setError(caught instanceof AttachmentPolicyError ? caught.code : 'ATTACHMENT_FAILED');
+          }
+        } finally {
+          draft.pendingCount = Math.max(0, draft.pendingCount - 1);
+          if (active.current === draft) {
+            setImporting(draft.pendingCount > 0);
+          }
         }
       });
-      return draft.pending;
+      draft.pending = run;
+      return run;
     },
     [urls],
   );
 
   /** Adds newly selected files after duplicate and complete-draft policy checks. */
   const addFiles = useCallback(
-    (files: readonly File[], source: 'file' | 'paste' = 'file') =>
-      append(async (draft, existing) => {
+    (files: readonly File[], source: 'file' | 'paste' = 'file') => {
+      if (files.length === 0) return Promise.resolve();
+      return append(async (draft, existing) => {
         const unique = [...new Set(files)].filter(
           (file) => !draft.items.some((item) => item.record.blob === file),
         );
         return unique.length === 0 ? [] : client.addFiles(unique, source, existing);
-      }),
+      });
+    },
     [append, client],
   );
+
+  /** Waits for any in-flight attachment imports to finish and reports whether all succeeded. */
+  const waitForPending = useCallback(async (): Promise<PendingImageDraftResult> => {
+    const draft = active.current;
+    if (!draft) return { ok: false, attachmentIds: [] };
+    if (draft.pendingCount === 0) {
+      return { ok: true, attachmentIds: draft.items.map((item) => item.id) };
+    }
+    const failuresBefore = draft.failureCount;
+    while (active.current === draft && draft.pendingCount > 0) {
+      await draft.pending;
+    }
+    if (active.current !== draft) {
+      return { ok: false, attachmentIds: [] };
+    }
+    return {
+      ok: draft.failureCount === failuresBefore,
+      attachmentIds: draft.items.map((item) => item.id),
+    };
+  }, []);
 
   /** Loads an already persisted screenshot into the same bounded draft strip. */
   const addExisting = useCallback(
@@ -242,6 +284,7 @@ export function useImageDraft(options: UseImageDraftOptions = {}): ImageDraftCon
     active.current = emptyDraft();
     urls.releaseAll();
     setItems([]);
+    setImporting(false);
     setError(null);
     if (ids.length > 0) {
       void client.deleteIfUnreferenced?.(ids).catch(() => undefined);
@@ -251,10 +294,12 @@ export function useImageDraft(options: UseImageDraftOptions = {}): ImageDraftCon
   return {
     items,
     attachmentIds: useMemo(() => items.map((item) => item.id), [items]),
+    importing,
     error,
     addFiles,
     addExisting,
     handlePaste,
+    waitForPending,
     remove,
     consume,
     clear,

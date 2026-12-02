@@ -62,6 +62,15 @@ const sandboxServerSchema = z
     const pathname = url.pathname === '/' ? '' : url.pathname.replace(/\/+$/, '');
     return `${url.origin}${pathname}`;
   });
+
+/** Validates and normalizes a Sandbox Server URL using the canonical storage policy. */
+export function normalizeSandboxServerUrl(value: string): string {
+  const parsed = sandboxServerSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error('Sandbox Server URL is not allowed.');
+  }
+  return parsed.data;
+}
 const storedAppSettingsSchema = z.object({
   providerId: z.string().max(128).default(''),
   model: z.string().trim().max(256),

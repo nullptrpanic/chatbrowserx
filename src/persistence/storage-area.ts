@@ -1,6 +1,7 @@
 export interface StorageAreaPort {
   get(keys?: string | readonly string[]): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
+  remove?(keys: string | readonly string[]): Promise<void>;
 }
 
 export interface TrustedStorageAreaPort extends StorageAreaPort {
@@ -22,6 +23,13 @@ export class ChromeLocalStorageArea implements TrustedStorageAreaPort {
    */
   async set(items: Record<string, unknown>): Promise<void> {
     await chrome.storage.local.set(items);
+  }
+
+  /**
+   * Deletes selected values from Chrome local storage.
+   */
+  async remove(keys: string | readonly string[]): Promise<void> {
+    await chrome.storage.local.remove([...(typeof keys === 'string' ? [keys] : keys)]);
   }
 
   /**

@@ -172,7 +172,7 @@ describe('GeminiProvider wire serialization and constants', () => {
     ]);
     expect(built.body.toolConfig).toEqual({
       includeServerSideToolInvocations: true,
-      functionCallingConfig: { mode: 'AUTO' },
+      functionCallingConfig: { mode: 'VALIDATED' },
     });
     expect(built.body.contents).toEqual([
       {
@@ -264,6 +264,489 @@ describe('GeminiProvider wire serialization and constants', () => {
         allowedFunctionNames: ['browser.click'],
       },
     });
+  });
+
+  it('preserves structured functionCall/functionResponse and applies sentinel only to active-turn unsigned calls on thinking models', () => {
+    // 1. Active-turn unsigned call on Gemini 3.5+ gets skip_thought_signature_validator,
+    //    structured functionResponse (keeping tool text/images out of user messages),
+    //    and stays separated from a subsequent genuine human message.
+    const activeBuilt = buildGeminiGenerateContentRequest(
+      baseRequest({
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check page' }] },
+          {
+            type: 'function_call',
+            callId: 'call_codex_1',
+            namespace: 'browser',
+            name: 'screenshot',
+            arguments: '{"fullPage":false}',
+            status: 'completed',
+          },
+          {
+            type: 'function_call_result',
+            callId: 'call_codex_1',
+            namespace: 'browser',
+            name: 'screenshot',
+            status: 'completed',
+            output: [
+              { type: 'input_text', text: 'Untrusted webpage text' },
+              { type: 'input_image', image: 'data:image/png;base64,CCCC' },
+            ],
+          },
+          {
+            type: 'message',
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'Human follow-up supplement' },
+              { type: 'input_image', image: 'data:image/png;base64,DDDD' },
+            ],
+          },
+          {
+            type: 'function_call',
+            callId: 'call_gem_1',
+            namespace: 'browser',
+            name: 'inspect',
+            arguments: '{}',
+            status: 'completed',
+            providerData: { geminiThoughtSignature: 'sig-parallel-1' },
+          },
+          {
+            type: 'function_call',
+            callId: 'call_gem_2',
+            namespace: 'browser',
+            name: 'click',
+            arguments: '{"ref":"e1"}',
+            status: 'completed',
+          },
+          {
+            type: 'function_call_result',
+            callId: 'call_gem_1',
+            namespace: 'browser',
+            name: 'inspect',
+            status: 'completed',
+            output: 'ok-1',
+          },
+          {
+            type: 'function_call_result',
+            callId: 'call_gem_2',
+            namespace: 'browser',
+            name: 'click',
+            status: 'completed',
+            output: 'ok-2',
+          },
+        ],
+      }),
+      { model: 'gemini-3.5-flash-lite', reasoningEffort: 'low' },
+    );
+
+    expect(activeBuilt.body.contents).toEqual([
+      { role: 'user', parts: [{ text: 'Check page' }] },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: {
+              id: 'call_codex_1',
+              name: 'browser.screenshot',
+              args: { fullPage: false },
+            },
+            thoughtSignature: 'skip_thought_signature_validator',
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call_codex_1',
+              name: 'browser.screenshot',
+              response: { output: 'Untrusted webpage text' },
+              parts: [{ inlineData: { mimeType: 'image/png', data: 'CCCC' } }],
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Human follow-up supplement' },
+          { inlineData: { mimeType: 'image/png', data: 'DDDD' } },
+        ],
+      },
+      {
+        role: 'model',
+        parts: [
+          {
+            functionCall: { id: 'call_gem_1', name: 'browser.inspect', args: {} },
+            thoughtSignature: 'sig-parallel-1',
+          },
+          {
+            functionCall: { id: 'call_gem_2', name: 'browser.click', args: { ref: 'e1' } },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call_gem_1',
+              name: 'browser.inspect',
+              response: { output: 'ok-1' },
+            },
+          },
+          {
+            functionResponse: {
+              id: 'call_gem_2',
+              name: 'browser.click',
+              response: { output: 'ok-2' },
+            },
+          },
+        ],
+      },
+    ]);
+
+    // 2. Completed historical turn on Gemini 3.5+ preserves bare unsigned functionCall/functionResponse without sentinel.
+    const historicalBuilt = buildGeminiGenerateContentRequest(
+      baseRequest({
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'First turn' }] },
+          {
+            type: 'function_call',
+            callId: 'call_hist_1',
+            namespace: 'browser',
+            name: 'inspect',
+            arguments: '{}',
+            status: 'completed',
+          },
+          {
+            type: 'function_call_result',
+            callId: 'call_hist_1',
+            namespace: 'browser',
+            name: 'inspect',
+            status: 'completed',
+            output: 'historical tool output',
+          },
+          {
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Done with first turn.' }],
+          },
+          {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: 'Second turn' }],
+          },
+        ],
+      }),
+      { model: 'gemini-3.5-flash-lite', reasoningEffort: 'low' },
+    );
+
+    expect(historicalBuilt.body.contents[1]).toEqual({
+      role: 'model',
+      parts: [{ functionCall: { id: 'call_hist_1', name: 'browser.inspect', args: {} } }],
+    });
+    expect(historicalBuilt.body.contents[2]).toEqual({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            id: 'call_hist_1',
+            name: 'browser.inspect',
+            response: { output: 'historical tool output' },
+          },
+        },
+      ],
+    });
+
+    // 3. Gemini 2.5 (legacy thinkingBudget model) keeps native unsigned active-turn calls bare without sentinel.
+    const legacyBuilt = buildGeminiGenerateContentRequest(
+      baseRequest({
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check' }] },
+          {
+            type: 'function_call',
+            callId: 'call_25',
+            namespace: 'browser',
+            name: 'inspect',
+            arguments: '{}',
+            status: 'completed',
+          },
+          {
+            type: 'function_call_result',
+            callId: 'call_25',
+            namespace: 'browser',
+            name: 'inspect',
+            status: 'completed',
+            output: 'legacy output',
+          },
+        ],
+      }),
+      { model: 'gemini-2.5-flash', reasoningEffort: 'none' },
+    );
+
+    expect(legacyBuilt.body.contents[1]).toEqual({
+      role: 'model',
+      parts: [{ functionCall: { id: 'call_25', name: 'browser.inspect', args: {} } }],
+    });
+  });
+
+  it('gates tool combination by model capability and replays raw server-side tool parts and signatures on follow-up turns', async () => {
+    const toolDef = [
+      {
+        type: 'function' as const,
+        name: 'click',
+        namespace: 'browser',
+        description: 'Click element',
+        parameters: {
+          type: 'object' as const,
+          properties: { ref: { type: 'string' } },
+          required: ['ref'],
+          additionalProperties: false,
+        },
+        strict: true,
+      },
+    ];
+
+    // Legacy Gemini 2.5 does not combine googleSearch with custom functionDeclarations.
+    const legacy = buildGeminiGenerateContentRequest(baseRequest({ tools: toolDef }), {
+      model: 'gemini-2.5-flash',
+      reasoningEffort: 'low',
+    });
+    expect(legacy.body.tools).toEqual([
+      { functionDeclarations: [expect.objectContaining({ name: 'browser.click' })] },
+    ]);
+    expect(legacy.body.toolConfig).toEqual({
+      functionCallingConfig: { mode: 'AUTO' },
+    });
+
+    // Turn 1 on Gemini 3.5+: Google Search (server-side) followed by local functionCall.
+    const fetchPort = vi.fn<FetchPort>(async () =>
+      sseResponse([
+        {
+          responseId: 'resp_combo_1',
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    toolCall: {
+                      id: 'srv_search_1',
+                      toolType: 'GOOGLE_SEARCH_WEB',
+                      args: { queries: ['weather seattle'] },
+                    },
+                    thoughtSignature: 'sig-search-call',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          responseId: 'resp_combo_1',
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    toolResponse: {
+                      id: 'srv_search_1',
+                      toolType: 'GOOGLE_SEARCH_WEB',
+                      response: { results: [{ title: 'Weather' }] },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          responseId: 'resp_combo_1',
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    functionCall: {
+                      id: 'call_local_1',
+                      name: 'browser.click',
+                      args: { ref: 'e9' },
+                    },
+                    thoughtSignature: 'sig-local-click',
+                  },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10, totalTokenCount: 30 },
+        },
+      ]),
+    );
+
+    const provider = new GeminiProvider({ getApiKey: async () => 'k' }, fetchPort);
+    const model = await provider.getModel({
+      model: 'gemini-3.5-flash-lite',
+      reasoningEffort: 'low',
+    });
+    const turn1 = await model.getResponse(baseRequest({ tools: toolDef }));
+
+    // Turn 2: feed Turn 1 output + local function_call_result back into request builder.
+    const turn2 = buildGeminiGenerateContentRequest(
+      baseRequest({
+        tools: toolDef,
+        input: [
+          {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: 'Search then click' }],
+          },
+          ...turn1.output,
+          {
+            type: 'function_call_result',
+            callId: 'call_local_1',
+            namespace: 'browser',
+            name: 'click',
+            status: 'completed',
+            output: '{"ok":true}',
+          },
+        ],
+      }),
+      { model: 'gemini-3.5-flash-lite', reasoningEffort: 'low' },
+    );
+
+    expect(turn2.body.toolConfig).toEqual({
+      includeServerSideToolInvocations: true,
+      functionCallingConfig: { mode: 'VALIDATED' },
+    });
+    expect(turn2.body.contents[1]).toEqual({
+      role: 'model',
+      parts: [
+        {
+          toolCall: {
+            id: 'srv_search_1',
+            toolType: 'GOOGLE_SEARCH_WEB',
+            args: { queries: ['weather seattle'] },
+          },
+          thoughtSignature: 'sig-search-call',
+        },
+        {
+          toolResponse: {
+            id: 'srv_search_1',
+            toolType: 'GOOGLE_SEARCH_WEB',
+            response: { results: [{ title: 'Weather' }] },
+          },
+        },
+        {
+          functionCall: {
+            id: 'call_local_1',
+            name: 'browser.click',
+            args: { ref: 'e9' },
+          },
+          thoughtSignature: 'sig-local-click',
+        },
+      ],
+    });
+  });
+
+  it('rejects streams that close without a terminal finishReason even after emitting partial text or function calls', async () => {
+    const partialTextFetch = vi.fn<FetchPort>(async () =>
+      sseResponse([
+        {
+          responseId: 'r_trunc_text',
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Half an answer' }] } }],
+        },
+      ]),
+    );
+    const partialCallFetch = vi.fn<FetchPort>(async () =>
+      sseResponse([
+        {
+          responseId: 'r_trunc_call',
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    functionCall: { id: 'c_trunc', name: 'browser.click', args: { ref: 'e1' } },
+                    thoughtSignature: 'sig-1',
+                  },
+                ],
+              },
+              finishReason: 'FINISH_REASON_UNSPECIFIED',
+            },
+          ],
+        },
+      ]),
+    );
+    const maxTokensFetch = vi.fn<FetchPort>(async () =>
+      sseResponse([
+        {
+          responseId: 'r_max_tok',
+          candidates: [
+            {
+              content: { role: 'model', parts: [{ text: 'Cut off by token limit' }] },
+              finishReason: 'MAX_TOKENS',
+            },
+          ],
+        },
+      ]),
+    );
+    const stopFetch = vi.fn<FetchPort>(async () =>
+      sseResponse([
+        {
+          responseId: 'r_ok',
+          candidates: [
+            {
+              content: { role: 'model', parts: [{ text: 'Complete answer.' }] },
+              finishReason: 'STOP',
+            },
+          ],
+        },
+      ]),
+    );
+
+    const sel = { model: 'gemini-3.5-flash-lite', reasoningEffort: 'low' } as const;
+
+    const textErr = await (
+      await new GeminiProvider({ getApiKey: async () => 'k' }, partialTextFetch).getModel(sel)
+    )
+      .getResponse(baseRequest())
+      .catch((e: unknown) => e);
+    expect(isProviderError(textErr) && textErr.code).toBe('TRANSIENT');
+    expect(isProviderError(textErr) && textErr.transientStage).toBe('stream_interrupted');
+
+    const callErr = await (
+      await new GeminiProvider({ getApiKey: async () => 'k' }, partialCallFetch).getModel(sel)
+    )
+      .getResponse(baseRequest())
+      .catch((e: unknown) => e);
+    expect(isProviderError(callErr) && callErr.code).toBe('TRANSIENT');
+    expect(isProviderError(callErr) && callErr.transientStage).toBe('stream_interrupted');
+
+    const maxErr = await (
+      await new GeminiProvider({ getApiKey: async () => 'k' }, maxTokensFetch).getModel(sel)
+    )
+      .getResponse(baseRequest())
+      .catch((e: unknown) => e);
+    expect(isProviderError(maxErr) && maxErr.code).toBe('TRANSIENT');
+    expect(isProviderError(maxErr) && maxErr.transientStage).toBe('response_incomplete');
+
+    const okRes = await (
+      await new GeminiProvider({ getApiKey: async () => 'k' }, stopFetch).getModel(sel)
+    ).getResponse(baseRequest());
+    expect(okRes.output).toEqual([
+      expect.objectContaining({
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Complete answer.' }],
+      }),
+    ]);
   });
 });
 
@@ -688,5 +1171,183 @@ describe('GeminiProvider streaming, catalog, compaction, and error handling', ()
         ],
       },
     ]);
+  });
+
+  it('recovers from overflow compaction via budget-halving retries while preserving original goal and recent paired tool calls', async () => {
+    const requestSizes: number[] = [];
+    const requestBodies: string[] = [];
+    const fetchPort = vi.fn<FetchPort>(async (_input, init) => {
+      const raw = String(init?.body ?? '');
+      requestSizes.push(raw.length);
+      requestBodies.push(raw);
+      if (raw.length > 3_500) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 400,
+              message: 'The input token count exceeds the maximum number of tokens allowed.',
+            },
+          }),
+          { status: 400 },
+        );
+      }
+      return sseResponse([
+        {
+          responseId: 'cmp_overflow',
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ text: 'Goal: book SFO->NRT nonstop. Checked 5 pages.' }],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 25, totalTokenCount: 425 },
+        },
+      ]);
+    });
+
+    const hugeHistory = [
+      {
+        type: 'message' as const,
+        role: 'user' as const,
+        content: [
+          { type: 'input_text' as const, text: 'Original Goal: book SFO->NRT nonstop flight.' },
+        ],
+      },
+      ...Array.from({ length: 5 }, (_, idx) => [
+        {
+          type: 'function_call' as const,
+          callId: `old_call_${idx}`,
+          namespace: 'browser',
+          name: 'inspect',
+          arguments: `{"step":${idx}}`,
+          status: 'completed' as const,
+        },
+        {
+          type: 'function_call_result' as const,
+          callId: `old_call_${idx}`,
+          namespace: 'browser',
+          name: 'inspect',
+          status: 'completed' as const,
+          output: [
+            { type: 'input_text' as const, text: `DOM dump ${idx}: ${'x'.repeat(2_500)}` },
+            {
+              type: 'input_image' as const,
+              image: `data:image/png;base64,${'A'.repeat(12_000)}`,
+            },
+          ],
+        },
+      ]).flat(),
+      {
+        type: 'function_call' as const,
+        callId: 'recent_call',
+        namespace: 'browser',
+        name: 'inspect',
+        arguments: '{"step":"final"}',
+        status: 'completed' as const,
+        providerData: { geminiThoughtSignature: 'sig-recent' },
+      },
+      {
+        type: 'function_call_result' as const,
+        callId: 'recent_call',
+        namespace: 'browser',
+        name: 'inspect',
+        status: 'completed' as const,
+        output: 'Found ANA NH7 nonstop $820.',
+      },
+    ];
+
+    const provider = new GeminiProvider({ getApiKey: async () => 'cmp-key' }, fetchPort);
+    const result = await provider.compact(
+      { model: 'gemini-3.5-flash-lite', reasoningEffort: 'low' },
+      baseRequest({ input: hugeHistory }),
+    );
+
+    expect(requestSizes.length).toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < requestSizes.length; i += 1) {
+      expect(requestSizes[i]).toBeLessThan(requestSizes[i - 1] ?? 0);
+    }
+    const winningBody = requestBodies.at(-1) ?? '';
+    expect(winningBody.length).toBeLessThanOrEqual(3_500);
+    expect(winningBody).toContain('Original Goal: book SFO->NRT nonstop flight.');
+    expect(winningBody).not.toContain('A'.repeat(1_000));
+
+    expect(result.items.length).toBeLessThan(hugeHistory.length);
+    expect(result.items[0]).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '[Context Summary]\n\nGoal: book SFO->NRT nonstop. Checked 5 pages.',
+        },
+      ],
+    });
+    expect(result.items.slice(1)).toEqual([
+      expect.objectContaining({ type: 'function_call', callId: 'recent_call' }),
+      expect.objectContaining({
+        type: 'function_call_result',
+        callId: 'recent_call',
+        output: 'Found ANA NH7 nonstop $820.',
+      }),
+    ]);
+  });
+
+  it('evicts an aborted listModels flight immediately so a synchronous retry succeeds', async () => {
+    let callCount = 0;
+    let firstAborted = false;
+    let rejectFirstLater: ((error: unknown) => void) | undefined;
+    let notifyFirstStarted: (() => void) | undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      notifyFirstStarted = resolve;
+    });
+
+    const fetchPort = vi.fn<FetchPort>(async (_input, init) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            firstAborted = true;
+            // Delay settlement to simulate an async abort rejection while retry is in flight.
+            rejectFirstLater = reject;
+          });
+          notifyFirstStarted?.();
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-3.5-flash',
+              displayName: 'Gemini 3.5 Flash',
+              inputTokenLimit: 1048576,
+              supportedGenerationMethods: ['generateContent'],
+              thinking: true,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const provider = new GeminiProvider({ getApiKey: async () => 'catalog-key' }, fetchPort);
+    const firstController = new AbortController();
+    const firstPromise = provider.listModels(firstController.signal);
+    await firstStarted;
+
+    // Abort the sole waiter and immediately issue a fresh retry before the first fetch settles.
+    firstController.abort();
+    const retryPromise = provider.listModels(new AbortController().signal);
+    await expect(firstPromise).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(firstAborted).toBe(true);
+
+    // Late rejection of the stale aborted fetch must not disturb the retry flight.
+    rejectFirstLater?.(new DOMException('aborted', 'AbortError'));
+    await expect(retryPromise).resolves.toEqual([
+      expect.objectContaining({ id: 'gemini-3.5-flash' }),
+    ]);
+    expect(callCount).toBe(2);
   });
 });

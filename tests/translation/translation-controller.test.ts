@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { TranslationController } from '../../src/translation/translation-controller';
-import { DEFAULT_APP_SETTINGS } from '../../src/persistence/settings-store';
+import { DEFAULT_APP_SETTINGS, type AppSettings } from '../../src/persistence/settings-store';
 import type { ModelRequest } from '../../src/agent/model/model-provider';
 
 beforeEach(() => {
@@ -112,9 +112,9 @@ describe('translation authorization', () => {
     expect(JSON.stringify(requests[0]?.input)).toContain(context);
     expect(requests[0]?.systemPrompt).not.toContain(context);
     expect(requests[0]).toMatchObject({
+      providerId: 'fixture',
       model: translationSettings.model,
       reasoningEffort: 'medium',
-      tools: [],
     });
   });
 
@@ -273,9 +273,9 @@ describe('translation authorization', () => {
       expect(capture).not.toHaveBeenCalled();
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({
+        providerId: 'fixture',
         model: 'custom-model',
         reasoningEffort,
-        tools: [],
         input: [
           {
             type: 'message',
@@ -415,5 +415,134 @@ describe('translation authorization', () => {
     authorize('before-navigation');
     await rejected;
     expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('pins providerId, model, reasoningEffort, and cacheKey when settings switch before dispatch', async () => {
+    const { AgentRuntime } = await import('../../src/agent/agent-runtime');
+    const { ProviderRegistry } = await import('../../src/providers/registry');
+    const codexCalls: Array<{ model: string; reasoningEffort: string }> = [];
+    const geminiCalls: Array<{ model: string; reasoningEffort: string }> = [];
+
+    let currentSettings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      providerId: 'codex',
+      model: 'gpt-5-codex',
+      reasoningEffort: 'high',
+      language: 'zh-CN',
+    };
+
+    const makeStreamModel = (text: string) => ({
+      async getResponse() {
+        throw new Error('unused');
+      },
+      async *getStreamedResponse() {
+        yield { type: 'output_text_delta' as const, delta: text };
+        yield {
+          type: 'response_done' as const,
+          response: {
+            id: 'resp_pin',
+            usage: { requests: 1, inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            output: [
+              {
+                type: 'message' as const,
+                role: 'assistant' as const,
+                status: 'completed' as const,
+                content: [{ type: 'output_text' as const, text }],
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    const registry = new ProviderRegistry(
+      [
+        {
+          id: 'codex',
+          name: 'Codex',
+          default: true,
+          credentialKey: 'codex.token',
+          defaults: {
+            model: 'gpt-5-codex',
+            reasoningEffort: 'medium',
+            authPath: '~/.codex/auth.json',
+          },
+          create: () => ({
+            getModel: async (sel) => {
+              codexCalls.push(sel);
+              return makeStreamModel('{"blocks":[{"id":"p","translation":"段落"}]}');
+            },
+            listModels: async () => [],
+            compact: async () => ({ items: [], usage: null }),
+          }),
+        },
+        {
+          id: 'gemini',
+          name: 'Gemini',
+          supportsSandboxSync: false,
+          credentialKey: 'gemini.key',
+          defaults: { model: 'gemini-3.5-flash', reasoningEffort: 'medium', authPath: '' },
+          create: () => ({
+            getModel: async (sel) => {
+              geminiCalls.push(sel);
+              return makeStreamModel('{"blocks":[{"id":"p","translation":"不应使用"}]}');
+            },
+            listModels: async () => [],
+            compact: async () => ({ items: [], usage: null }),
+          }),
+        },
+      ],
+      {
+        settings: { get: async () => currentSettings },
+        credentials: {
+          getProviderToken: async () => 'tok',
+          setProviderToken: async () => {},
+        },
+        sandbox: {
+          configurationKey: async () => null,
+          readCredential: async () => {
+            throw new Error('unused');
+          },
+        },
+      },
+    );
+
+    const runtime = new AgentRuntime({
+      providers: registry,
+      tools: {} as never,
+      tasks: {} as never,
+      conversations: {} as never,
+      attachments: {} as never,
+      clock: { now: () => 0 },
+      ids: { create: (prefix) => `${prefix}_1` },
+    });
+
+    const controller = new TranslationController({
+      getSession: async () => 's',
+      toggle: async () => false,
+      settings: {
+        get: async () => {
+          const snapshot = await registry.resolvedSettings();
+          // Simulate user switching providers immediately after translation snapshots settings.
+          currentSettings = {
+            ...DEFAULT_APP_SETTINGS,
+            providerId: 'gemini',
+            model: 'gemini-3.5-flash',
+            reasoningEffort: 'low',
+            language: 'en' as const,
+          };
+          return snapshot;
+        },
+      },
+      provider: runtime,
+    });
+
+    const result = await controller.read(7, { ...selection, sessionId: 's' });
+    expect(result).toEqual({
+      blocks: [{ id: 'p', translation: '段落' }],
+      cacheKey: '["codex","gpt-5-codex","high","zh-CN"]',
+    });
+    expect(codexCalls).toEqual([{ model: 'gpt-5-codex', reasoningEffort: 'high' }]);
+    expect(geminiCalls).toEqual([]);
   });
 });

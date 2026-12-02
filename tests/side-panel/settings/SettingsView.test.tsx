@@ -428,4 +428,104 @@ describe('backend-driven settings', () => {
       accessToken: 'test-gemini-api-key',
     });
   });
+
+  it('clears and reloads credentials when another window switches provider, and never submits unedited secrets', async () => {
+    const user = userEvent.setup();
+    const providers = [
+      {
+        id: 'codex',
+        name: 'Codex',
+        supportsSandboxSync: true,
+        credentialKind: 'access_token' as const,
+        defaults: {
+          model: 'codex-default',
+          reasoningEffort: 'medium',
+          authPath: '~/.codex/auth.json',
+        },
+      },
+      {
+        id: 'gemini',
+        name: 'Gemini',
+        supportsSandboxSync: false,
+        credentialKind: 'api_key' as const,
+        defaults: {
+          model: 'gemini-3.5-flash',
+          reasoningEffort: 'medium',
+          authPath: '',
+        },
+      },
+    ];
+    const onLoad = vi.fn(async (targetProviderId?: string) =>
+      targetProviderId === 'gemini'
+        ? {
+            ...loaded,
+            providerId: 'gemini',
+            providers,
+            model: 'gemini-3.5-flash',
+            credentialSource: 'manual' as const,
+            authPath: '',
+            hasAccessToken: false,
+            accessToken: '',
+            models: [],
+          }
+        : {
+            ...loaded,
+            providerId: 'codex',
+            providers,
+            model: 'codex-default',
+            credentialSource: 'manual' as const,
+            hasAccessToken: true,
+            accessToken: 'codex-secret-token',
+          },
+    );
+    const onSave = vi.fn<(input: SavePanelSettingsInput) => Promise<void>>(async () => undefined);
+
+    const { rerender } = render(
+      <SettingsView
+        settings={{
+          ...settings,
+          providerId: 'codex',
+          model: 'codex-default',
+          providers,
+        }}
+        t={t}
+        onLoad={onLoad}
+        onSave={onSave}
+        onSyncToken={syncToken}
+      />,
+    );
+
+    await screen.findByDisplayValue('codex-secret-token');
+
+    // Window B switches active provider to Gemini and triggers a snapshot refresh in Window A.
+    rerender(
+      <SettingsView
+        settings={{
+          ...settings,
+          providerId: 'gemini',
+          model: 'gemini-3.5-flash',
+          hasAccessToken: false,
+          providers,
+        }}
+        t={t}
+        onLoad={onLoad}
+        onSave={onSave}
+        onSyncToken={syncToken}
+      />,
+    );
+
+    await waitFor(() => expect(onLoad).toHaveBeenCalledWith('gemini'));
+    expect(screen.getByLabelText(/API Key/)).toHaveValue('');
+
+    // User in Window A changes only the language and clicks Save — must NOT send codex-secret-token!
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Language' }), 'ja');
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+      providerId: 'gemini',
+      language: 'ja',
+    });
+    expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('accessToken');
+  });
 });

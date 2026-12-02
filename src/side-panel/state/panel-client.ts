@@ -501,9 +501,9 @@ export class PanelClient {
     return parsePanelSettings(data);
   }
 
-  /** Clears the active conversation and returns to a clean local draft. */
-  async clearActiveConversation(): Promise<void> {
-    const conversationId = this.#state.snapshot?.conversation?.id;
+  /** Clears the active (or pinned) conversation and returns to a clean local draft. */
+  async clearActiveConversation(expectedConversationId?: string): Promise<void> {
+    const conversationId = expectedConversationId ?? this.#state.snapshot?.conversation?.id;
     if (conversationId === undefined) return;
     await this.deleteConversation(conversationId);
   }

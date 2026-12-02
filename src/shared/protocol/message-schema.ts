@@ -101,6 +101,7 @@ export const extensionMessageSchema: z.ZodType<ExtensionMessage> = z.discriminat
         accessToken: z.string().trim().min(1).max(20_000).optional(),
         sandboxServer: z.string().trim().max(2_048).optional(),
         sandboxToken: z.string().trim().min(1).max(20_000).optional(),
+        clearSandboxToken: z.boolean().optional(),
       })
       .strict(),
   ),

@@ -78,8 +78,47 @@ export class ProviderRegistry {
     this.defaultProvider = defaultProvider;
   }
 
-  async resolve() {
-    return this.resolveSettings(await this.host.settings.get());
+  async resolve(providerId?: string) {
+    const saved = await this.host.settings.get();
+    if (!providerId) return this.resolveSettings(saved);
+    const target = this.definition(providerId);
+    const savedMatches = saved.providerId
+      ? saved.providerId === target.id
+      : target.id === this.defaultProvider.id;
+    if (savedMatches) return this.resolveSettings(saved);
+    const cached = this.instances.get(target.id);
+    if (cached) {
+      return {
+        provider: cached.provider,
+        providerId: target.id,
+        settings: cached.liveSettings.current,
+      };
+    }
+    return this.resolveSettings(
+      {
+        ...saved,
+        providerId: target.id,
+        model: target.defaults.model,
+        reasoningEffort: target.defaults.reasoningEffort,
+        credentialSource: 'manual',
+        authPath: this.supportsSandboxSync(target) ? target.defaults.authPath : '',
+      },
+      true,
+    );
+  }
+
+  async resolvedSettings(): Promise<AppSettings> {
+    const saved = await this.host.settings.get();
+    const definition = this.definition(saved.providerId);
+    const sandboxAllowed = this.supportsSandboxSync(definition);
+    return {
+      ...saved,
+      providerId: definition.id,
+      model: saved.model || definition.defaults.model,
+      reasoningEffort: saved.reasoningEffort || definition.defaults.reasoningEffort,
+      credentialSource: sandboxAllowed ? (saved.credentialSource ?? 'manual') : 'manual',
+      authPath: sandboxAllowed ? saved.authPath || definition.defaults.authPath : '',
+    };
   }
 
   /** Refreshes saved Sandbox credentials, or tests settings before they are saved. */
@@ -219,8 +258,9 @@ export class ProviderRegistry {
     return this.host.credentials.getProviderToken(definition.credentialKey);
   }
 
-  async saveToken(value: string): Promise<void> {
-    const definition = this.definition((await this.host.settings.get()).providerId);
+  async saveToken(value: string, providerId?: string): Promise<void> {
+    const targetId = providerId || (await this.host.settings.get()).providerId;
+    const definition = this.definition(targetId);
     await this.host.credentials.setProviderToken(definition.credentialKey, value);
   }
 

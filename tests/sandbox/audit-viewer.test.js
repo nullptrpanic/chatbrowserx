@@ -48,13 +48,18 @@ class ViewerSocket {
   }
 }
 
-function openViewer(url) {
+function openViewer(url, persistedSessionStorage = null) {
   ViewerSocket.instances = [];
   const dom = new JSDOM(html, {
     pretendToBeVisual: true,
     runScripts: 'outside-only',
     url,
   });
+  if (persistedSessionStorage) {
+    for (const [key, value] of Object.entries(persistedSessionStorage)) {
+      dom.window.sessionStorage.setItem(key, value);
+    }
+  }
   Object.defineProperty(dom.window, 'WebSocket', {
     configurable: true,
     value: ViewerSocket,
@@ -95,22 +100,48 @@ describe('Sandbox audit viewer', () => {
     viewer.dom.window.close();
   });
 
-  it('retains the fragment token so a page refresh can authenticate again', () => {
-    const token = 'viewer-refresh-token';
-    const first = openViewer(`http://127.0.0.1:43130/#token=${token}`);
+  it('strips the fragment token from the address bar while retaining it for reload and reconnect', () => {
+    vi.useFakeTimers();
+    try {
+      const token = 'viewer-refresh-token';
+      const first = openViewer(`http://127.0.0.1:43130/#token=${token}`);
 
-    expect(first.dom.window.location.hash).toBe(`#token=${token}`);
-    expect(first.socket).toBeDefined();
-    first.socket?.open();
-    expect(first.socket?.sent).toEqual([JSON.stringify({ type: 'auth', token })]);
+      expect(first.dom.window.location.hash).toBe('');
+      expect(first.dom.window.location.href).not.toContain(token);
+      expect(first.socket).toBeDefined();
+      first.socket?.open();
+      expect(first.socket?.sent).toEqual([JSON.stringify({ type: 'auth', token })]);
 
-    const refreshed = openViewer(first.dom.window.location.href);
-    expect(refreshed.socket).toBeDefined();
-    refreshed.socket?.open();
-    expect(refreshed.socket?.sent).toEqual([JSON.stringify({ type: 'auth', token })]);
+      // In-tab reconnect after socket close still reuses the token without relying on location.hash.
+      first.socket?.close({ code: 1006 });
+      vi.advanceTimersByTime(1000);
+      const reconnected = ViewerSocket.instances[1];
+      expect(reconnected).toBeDefined();
+      reconnected?.open();
+      expect(reconnected?.sent).toEqual([JSON.stringify({ type: 'auth', token })]);
 
-    first.dom.window.close();
-    refreshed.dom.window.close();
+      // Same-tab reload preserves sessionStorage and authenticates even though URL fragment is gone.
+      const savedStorage = Object.fromEntries(
+        Object.keys(first.dom.window.sessionStorage).map((key) => [
+          key,
+          first.dom.window.sessionStorage.getItem(key),
+        ]),
+      );
+      const refreshed = openViewer(first.dom.window.location.href, savedStorage);
+      expect(refreshed.dom.window.location.hash).toBe('');
+      expect(refreshed.socket).toBeDefined();
+      refreshed.socket?.open();
+      expect(refreshed.socket?.sent).toEqual([JSON.stringify({ type: 'auth', token })]);
+
+      // An unauthorized close (4401) evicts the stale token from sessionStorage.
+      refreshed.socket?.close({ code: 4401 });
+      expect(refreshed.dom.window.sessionStorage.getItem('cbx_sandbox_viewer_token')).toBeNull();
+
+      first.dom.window.close();
+      refreshed.dom.window.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders the original command as the first timeline row at the execution start time', () => {

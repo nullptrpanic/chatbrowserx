@@ -124,6 +124,52 @@ describe('TabService', () => {
     ]);
   });
 
+  it('strips URL fragments, userinfo, and sensitive query parameters when listing tabs', async () => {
+    const api = tabsApi([
+      {
+        id: 11,
+        windowId: 1,
+        url: 'http://127.0.0.1:43130/#token=fake-console-viewer-secret',
+        title: 'Sandbox Audit',
+        active: false,
+        status: 'complete',
+      },
+      {
+        id: 12,
+        windowId: 1,
+        url: 'https://alice:fake-pass@app.example.com/report?api_key=fake-key&page=2#access_token=fake-oauth',
+        title: 'Private Report',
+        active: true,
+        status: 'complete',
+      },
+    ]);
+    const listed = await new TabService(api).list();
+
+    expect(listed).toEqual([
+      {
+        tabId: 11,
+        windowId: 1,
+        url: 'http://127.0.0.1:43130/',
+        title: 'Sandbox Audit',
+        active: false,
+        controllable: true,
+      },
+      {
+        tabId: 12,
+        windowId: 1,
+        url: 'https://app.example.com/report?api_key=%5Bredacted%5D&page=2',
+        title: 'Private Report',
+        active: true,
+        controllable: false,
+      },
+    ]);
+    const serialized = JSON.stringify(listed);
+    expect(serialized).not.toContain('fake-console-viewer-secret');
+    expect(serialized).not.toContain('fake-pass');
+    expect(serialized).not.toContain('fake-key');
+    expect(serialized).not.toContain('fake-oauth');
+  });
+
   it('opens, activates, and closes only explicit controllable tabs', async () => {
     const api = tabsApi([HTTP_TAB]);
     const service = new TabService(api);

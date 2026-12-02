@@ -14,6 +14,7 @@ import type {
 } from '@openai/agents-core';
 import { z } from 'zod';
 import type { Provider, ProviderCredentialSync, ProviderModel, ModelSelection } from '../provider';
+import { SharedCatalogFlight } from '../catalog-flight';
 import type { ModelActivity, ModelUsage } from '../model-events';
 import { isProviderError, providerErrorFromCode } from '../provider-error';
 import { isAbortFailure, retryAfterMs } from '../../shared/net/http-failure';
@@ -371,12 +372,7 @@ export class CodexProvider implements Provider {
     at: number;
     models: readonly ProviderModel[];
   } | null = null;
-  private pendingCatalog: {
-    token: string;
-    promise: Promise<readonly ProviderModel[]>;
-    waiters: number;
-    abort: () => void;
-  } | null = null;
+  private readonly catalogFlight = new SharedCatalogFlight<readonly ProviderModel[]>();
   constructor(
     private readonly credentials: {
       getAccessToken(signal?: AbortSignal): Promise<string | undefined>;
@@ -428,11 +424,11 @@ export class CodexProvider implements Provider {
       const token = await this.credentials.getAccessToken(signal);
       if (token && this.catalog?.token === token && Date.now() - this.catalog.at < 300_000)
         return this.catalog.models;
-      let entry = token && this.pendingCatalog?.token === token ? this.pendingCatalog : null;
-      if (entry === null) {
-        const controller = new AbortController();
-        const fetchSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
-        const load = (async () => {
+      return await this.catalogFlight.run(
+        token || undefined,
+        signal,
+        20_000,
+        async (fetchSignal) => {
           const data = await this.client(token).get<unknown>('/models', {
             query: { client_version: CODEX_CATALOG_CLIENT_VERSION },
             signal: fetchSignal,
@@ -445,58 +441,12 @@ export class CodexProvider implements Provider {
             reasoningEfforts: model.supported_reasoning_levels.map((level) => level.effort),
             contextWindow: model.context_window,
           }));
-          if (token) this.catalog = { token, at: Date.now(), models };
+          if (token && !fetchSignal.aborted) {
+            this.catalog = { token, at: Date.now(), models };
+          }
           return models;
-        })();
-        const created = {
-          token: token ?? '',
-          promise: load,
-          waiters: 0,
-          abort: () => controller.abort(),
-        };
-        if (token) {
-          this.pendingCatalog = created;
-          const cleanup = () => {
-            if (this.pendingCatalog === created) this.pendingCatalog = null;
-          };
-          void load.then(cleanup, cleanup);
-        }
-        entry = created;
-      }
-      entry.waiters += 1;
-      const activeEntry = entry;
-      return await new Promise<readonly ProviderModel[]>((resolve, reject) => {
-        let settled = false;
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener('abort', onAbort);
-          activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-          if (activeEntry.waiters === 0) activeEntry.abort();
-          reject(providerErrorFromCode('ABORTED'));
-        };
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-        activeEntry.promise.then(
-          (models) => {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-            resolve(models);
-          },
-          (error: unknown) => {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-            reject(error);
-          },
-        );
-      });
+        },
+      );
     } catch (error) {
       return normalizeError(error, signal);
     }

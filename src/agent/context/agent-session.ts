@@ -132,6 +132,7 @@ export function finishInterruptedCalls(items: readonly AgentInputItem[]): AgentI
             type: 'function_call_result',
             callId: item.callId,
             name: item.name,
+            ...(item.namespace ? { namespace: item.namespace } : {}),
             status: 'incomplete',
             output: JSON.stringify({
               ok: false,
@@ -144,16 +145,178 @@ export function finishInterruptedCalls(items: readonly AgentInputItem[]): AgentI
   );
 }
 
+const COMPACTION_MIGRATION_NOTICE =
+  '[Context notice: Earlier conversation turns were compacted by a previous model provider and cannot be decoded after switching providers.]';
+
+function sanitizeStructuredContentPart(
+  part: Extract<AgentInputItem, { role: 'user' }>['content'] extends string | (infer P)[]
+    ? P
+    : never,
+) {
+  if (part.type === 'input_text') {
+    return { type: 'input_text' as const, text: part.text };
+  }
+  if (part.type === 'input_image') {
+    return {
+      type: 'input_image' as const,
+      ...(part.image !== undefined ? { image: structuredClone(part.image) } : {}),
+      ...(part.detail !== undefined ? { detail: part.detail } : {}),
+    };
+  }
+  if (part.type === 'input_file') {
+    return {
+      type: 'input_file' as const,
+      ...(part.file !== undefined ? { file: structuredClone(part.file) } : {}),
+      ...(part.filename !== undefined ? { filename: part.filename } : {}),
+    };
+  }
+  return {
+    type: 'audio' as const,
+    audio: structuredClone(part.audio),
+    ...(part.format !== undefined ? { format: part.format } : {}),
+    ...(part.transcript !== undefined ? { transcript: part.transcript } : {}),
+  };
+}
+
+function sanitizeToolResultOutput(
+  output: Extract<AgentInputItem, { type: 'function_call_result' }>['output'],
+): Extract<AgentInputItem, { type: 'function_call_result' }>['output'] {
+  if (typeof output === 'string') return output;
+  if (Array.isArray(output)) {
+    return output.map((part) => {
+      if (part.type === 'input_text') {
+        return { type: 'input_text' as const, text: part.text };
+      }
+      if (part.type === 'input_image') {
+        return {
+          type: 'input_image' as const,
+          ...(part.image !== undefined ? { image: structuredClone(part.image) } : {}),
+          ...(part.detail !== undefined ? { detail: part.detail } : {}),
+        };
+      }
+      return {
+        type: 'input_file' as const,
+        ...(part.file !== undefined ? { file: structuredClone(part.file) } : {}),
+        ...(part.filename !== undefined ? { filename: part.filename } : {}),
+      };
+    });
+  }
+  if (output.type === 'text') {
+    return { type: 'text' as const, text: output.text };
+  }
+  if (output.type === 'image') {
+    return {
+      type: 'image' as const,
+      ...(output.image !== undefined ? { image: structuredClone(output.image) } : {}),
+      ...(output.detail !== undefined ? { detail: output.detail } : {}),
+    };
+  }
+  return { type: 'file' as const, file: structuredClone(output.file) };
+}
+
+/** Strips provider-private state so an existing conversation can continue on another provider. */
+export function migrateSessionForProvider(session: AgentSession, providerId: string): AgentSession {
+  if (session.providerId === providerId) return session;
+  const migrated: AgentInputItem[] = [];
+  let compactionNoticeInserted = false;
+
+  for (const item of session.items) {
+    if (item.type === 'message' || (!item.type && 'role' in item)) {
+      if (item.role === 'system') {
+        migrated.push({
+          type: 'message',
+          role: 'system',
+          content: item.content,
+        });
+        continue;
+      }
+      if (item.role === 'user') {
+        if (typeof item.content === 'string') {
+          migrated.push({ type: 'message', role: 'user', content: item.content });
+        } else {
+          const content = item.content.map(sanitizeStructuredContentPart);
+          if (content.length > 0) {
+            migrated.push({ type: 'message', role: 'user', content });
+          }
+        }
+        continue;
+      }
+      if (item.role === 'assistant') {
+        const content: Array<
+          { type: 'output_text'; text: string } | { type: 'refusal'; refusal: string }
+        > = [];
+        for (const part of item.content) {
+          if (part.type === 'output_text') {
+            content.push({ type: 'output_text', text: part.text });
+          } else if (part.type === 'refusal') {
+            content.push({ type: 'refusal', refusal: part.refusal });
+          }
+        }
+        if (content.length > 0) {
+          migrated.push({
+            type: 'message',
+            role: 'assistant',
+            status: item.status === 'completed' ? 'completed' : 'incomplete',
+            content,
+          });
+        }
+        continue;
+      }
+    }
+
+    if (item.type === 'function_call') {
+      migrated.push({
+        type: 'function_call',
+        callId: item.callId,
+        name: item.name,
+        ...(item.namespace ? { namespace: item.namespace } : {}),
+        arguments: item.arguments,
+        status: item.status === 'incomplete' ? 'incomplete' : 'completed',
+      });
+      continue;
+    }
+
+    if (item.type === 'function_call_result') {
+      migrated.push({
+        type: 'function_call_result',
+        callId: item.callId,
+        name: item.name,
+        ...(item.namespace ? { namespace: item.namespace } : {}),
+        status: item.status === 'incomplete' ? 'incomplete' : 'completed',
+        output: sanitizeToolResultOutput(item.output),
+      });
+      continue;
+    }
+
+    if (item.type === 'compaction' && !compactionNoticeInserted) {
+      compactionNoticeInserted = true;
+      migrated.push({
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: COMPACTION_MIGRATION_NOTICE }],
+      });
+    }
+  }
+
+  return {
+    ...session,
+    providerId,
+    items: migrated,
+    lastInputTokens: null,
+  };
+}
+
 /** Older records predate native session persistence; restore their recorded facts once. */
 export async function restoreAgentSession(
   task: Task,
   tasks: readonly Task[],
   messages: readonly MessageRecord[],
   repository: Pick<TaskRepository, 'getAgentSession' | 'listEvents' | 'listToolResults'>,
-  existing?: AgentSession,
+  existing?: AgentSession | null,
 ): Promise<AgentSession> {
-  existing ??= await repository.getAgentSession(task.conversationId);
-  if (existing?.taskId === task.id) {
+  const saved =
+    existing === undefined ? await repository.getAgentSession(task.conversationId) : existing;
+  if (saved?.taskId === task.id) {
     const interrupted = messages.filter(
       (message) =>
         message.taskId === task.id &&
@@ -161,7 +324,7 @@ export async function restoreAgentSession(
         message.status === 'interrupted' &&
         message.text.length > 0,
     );
-    return admitSessionMessages(existing, task, interrupted, messages, tasks);
+    return admitSessionMessages(saved, task, interrupted, messages, tasks);
   }
   const messagesById = new Map(messages.map((message) => [message.id, message]));
   const tasksById = new Map(tasks.map((entry) => [entry.id, entry]));
@@ -172,11 +335,11 @@ export async function restoreAgentSession(
       resolveReplyProjection(message, messagesById, tasksById, owner),
       historical,
     );
-  if (existing) {
-    const previous = tasksById.get(existing.taskId);
+  if (saved) {
+    const previous = tasksById.get(saved.taskId);
     if (!previous) throw new Error('Session owner is missing.');
-    const admitted = new Set(existing.admittedMessageIds);
-    const items = finishInterruptedCalls(existing.items);
+    const admitted = new Set(saved.admittedMessageIds);
+    const items = finishInterruptedCalls(saved.items);
     const assistantTexts = new Set(
       items.flatMap((item) => {
         if (!('role' in item) || item.role !== 'assistant' || !Array.isArray(item.content)) {
@@ -229,7 +392,7 @@ export async function restoreAgentSession(
       }
     }
     return {
-      ...existing,
+      ...saved,
       items: historicalImages(items),
       admittedMessageIds: [],
     };

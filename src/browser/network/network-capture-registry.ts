@@ -3,6 +3,7 @@ import { isAbortFailure, throwIfAborted as assertNotAborted } from '../../shared
 import type { IdGenerator } from '../../shared/ids';
 import type { Clock } from '../../shared/time';
 import { compactRef } from '../compact-ref';
+import { isSensitiveFieldName } from '../sanitize-url';
 import type { DebuggerSession, DebuggerTransport } from '../debugger/debugger-transport';
 import type {
   BrowserSessionSnapshot,
@@ -38,8 +39,6 @@ const CAPTURE_UNAVAILABLE_MESSAGE =
   'No active or frozen capture was available. Call network.capture with action=start to create a new capture.';
 const REQUESTS_LISTED_MESSAGE =
   'Frozen requests listed. network.get is available now for request IDs returned by this list.';
-const SENSITIVE_NAME =
-  /(?:^|[-_])(?:authorization|proxy[-_]?authorization|cookie|set[-_]?cookie|token|secret|password|passwd|api[-_]?key|credential|session)(?:$|[-_])/i;
 
 export type NetworkCaptureErrorCode =
   | 'NETWORK_CAPTURE_LOST'
@@ -274,18 +273,7 @@ function plainRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 }
 
 function sensitiveName(name: string): boolean {
-  // Field names occur in JSON, form paths and case-insensitive HTTP headers.
-  const normalized = name
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
-    .replace(/[^a-z0-9]+/gi, '_');
-  return (
-    SENSITIVE_NAME.test(normalized) ||
-    /(?:access|refresh|id)[-_]?token/i.test(name) ||
-    /(?:authorization|cookie|token|secret|password|passwd|apikey|credential|session(?:id)?)$/i.test(
-      name,
-    )
-  );
+  return isSensitiveFieldName(name);
 }
 
 function safeHttpUrl(value: unknown): string | null {

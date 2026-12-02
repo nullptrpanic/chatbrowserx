@@ -44,12 +44,12 @@ export type AgentEvent =
   | {
       readonly type: 'context.compaction';
       readonly phase: 'started' | 'completed' | 'failed';
-      readonly session: AgentSession;
+      readonly session?: AgentSession;
       readonly modelTurn?: AgentModelTurn;
     }
   | {
       readonly type: 'session.updated';
-      readonly session: AgentSession;
+      readonly session?: AgentSession;
       readonly reason: string;
       readonly modelTurn?: AgentModelTurn;
     }

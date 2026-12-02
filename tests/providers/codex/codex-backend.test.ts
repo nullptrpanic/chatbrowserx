@@ -821,4 +821,54 @@ describe('Codex backend SDK boundary', () => {
     );
     await expect(second).resolves.toEqual([expect.objectContaining({ id: 'gpt-5' })]);
   });
+
+  it('evicts an aborted listModels flight immediately so an immediate retry starts a fresh request', async () => {
+    let callCount = 0;
+    let firstAborted = false;
+    let rejectFirstLater: ((error: unknown) => void) | undefined;
+    let notifyFirstStarted: (() => void) | undefined;
+    const firstStarted = new Promise<void>((resolve) => {
+      notifyFirstStarted = resolve;
+    });
+
+    const backend = new CodexProvider({ getAccessToken: async () => token }, async (_url, init) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            firstAborted = true;
+            rejectFirstLater = reject;
+          });
+          notifyFirstStarted?.();
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gpt-5',
+              display_name: 'GPT-5',
+              default_reasoning_level: 'medium',
+              supported_reasoning_levels: [{ effort: 'medium' }],
+              context_window: 200_000,
+            },
+          ],
+        }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const firstController = new AbortController();
+    const first = backend.listModels(firstController.signal);
+    await firstStarted;
+
+    firstController.abort();
+    const retry = backend.listModels(new AbortController().signal);
+    await expect(first).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(firstAborted).toBe(true);
+
+    rejectFirstLater?.(new DOMException('aborted', 'AbortError'));
+    await expect(retry).resolves.toEqual([expect.objectContaining({ id: 'gpt-5' })]);
+    expect(callCount).toBe(2);
+  });
 });

@@ -385,14 +385,14 @@ export class TaskExecutor {
       return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'planning.retrying',
         reason: result.reason,
-        session: result.session,
+        ...(result.session ? { session: result.session } : {}),
         ...(result.modelTurn ? { modelTurn: taskModelTurnMetrics(result.modelTurn) } : {}),
       });
     if (result.type === 'context.compaction') {
       if (result.phase === 'completed') await this.#dependencies.tools.contextCompacted();
       const compactedItem =
         result.phase === 'completed'
-          ? result.session.items.find((item) => item.type === 'compaction')
+          ? result.session?.items.find((item) => item.type === 'compaction')
           : undefined;
       const compactionBoundary: ContinuationItem | null =
         result.phase === 'completed'
@@ -417,7 +417,7 @@ export class TaskExecutor {
       return this.#saveBoundary(snapshot, ownerId, signal, {
         type: result.phase === 'completed' ? 'task.context-compacted' : 'planning.retrying',
         reason: `context_compaction_${result.phase}`,
-        session: result.session,
+        ...(result.session ? { session: result.session } : {}),
         ...(compactionBoundary === null ? {} : { continuationItems: [compactionBoundary] }),
         ...(result.modelTurn ? { modelTurn: taskModelTurnMetrics(result.modelTurn) } : {}),
         ...(result.phase === 'completed' ? { lastModelInputTokens: null } : {}),

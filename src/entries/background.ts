@@ -192,18 +192,7 @@ async function createBackgroundServices(
   const translation = new TranslationController({
     provider: agent,
     settings: {
-      get: async () => {
-        const [stored, configuration] = await Promise.all([
-          settings.get(),
-          agent.getProviderConfiguration(),
-        ]);
-        return {
-          ...stored,
-          providerId: configuration.providerId,
-          model: configuration.model,
-          reasoningEffort: configuration.reasoningEffort,
-        };
-      },
+      get: () => agent.getResolvedSettings(),
     },
     toggle: (tabId, options) => translationPage.toggle(tabId, options),
     getSession: (tabId) => translationPage.getSession(tabId),

@@ -10,9 +10,16 @@ import {
 } from '@openai/agents-core';
 import { z } from 'zod';
 import type { ModelSelection, Provider, ProviderModel } from '../provider';
+import { SharedCatalogFlight } from '../catalog-flight';
 import type { ModelUsage } from '../model-events';
 import { isProviderError, providerErrorFromCode } from '../provider-error';
 import { isAbortFailure, retryAfterMs } from '../../shared/net/http-failure';
+import {
+  GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS,
+  MAX_COMPACTION_ATTEMPTS,
+  MIN_COMPACTION_BUDGET_CHARS,
+  planGeminiCompaction,
+} from './compaction';
 import {
   compareGeminiModels,
   GEMINI_API_BASE_URL,
@@ -34,11 +41,6 @@ export type FetchPort = (input: RequestInfo | URL, init?: RequestInit) => Promis
 
 const MAX_RETRY_AFTER_MS = 60_000;
 const MAX_CATALOG_PAGES = 5;
-
-const COMPACTION_PROMPT =
-  'Summarize the conversation above into a concise, factual continuation brief for resuming the task. ' +
-  'Preserve the user goal, constraints, completed actions, key findings (URLs, IDs, data), and pending next steps. ' +
-  'Output only the summary text without calling any tools.';
 
 const geminiCatalogPageSchema = z.object({
   models: z
@@ -308,12 +310,7 @@ export class GeminiProvider implements Provider {
     at: number;
     models: readonly ProviderModel[];
   } | null = null;
-  private pendingCatalog: {
-    apiKey: string;
-    promise: Promise<readonly ProviderModel[]>;
-    waiters: number;
-    abort: () => void;
-  } | null = null;
+  private readonly catalogFlight = new SharedCatalogFlight<readonly ProviderModel[]>();
 
   constructor(
     private readonly credentials: {
@@ -344,65 +341,18 @@ export class GeminiProvider implements Provider {
         return this.catalog.models;
       }
 
-      let entry = this.pendingCatalog?.apiKey === apiKey ? this.pendingCatalog : null;
-      if (entry === null) {
-        const controller = new AbortController();
-        const fetchSignal = AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(GEMINI_CATALOG_TIMEOUT_MS),
-        ]);
-        const load = this.fetchCatalog(apiKey, fetchSignal).then((models) => {
-          this.catalog = { apiKey, at: Date.now(), models };
+      return await this.catalogFlight.run(
+        apiKey,
+        signal,
+        GEMINI_CATALOG_TIMEOUT_MS,
+        async (fetchSignal) => {
+          const models = await this.fetchCatalog(apiKey, fetchSignal);
+          if (!fetchSignal.aborted) {
+            this.catalog = { apiKey, at: Date.now(), models };
+          }
           return models;
-        });
-        const created = {
-          apiKey,
-          promise: load,
-          waiters: 0,
-          abort: () => controller.abort(),
-        };
-        this.pendingCatalog = created;
-        const cleanup = () => {
-          if (this.pendingCatalog === created) this.pendingCatalog = null;
-        };
-        void load.then(cleanup, cleanup);
-        entry = created;
-      }
-
-      entry.waiters += 1;
-      const activeEntry = entry;
-      return await new Promise<readonly ProviderModel[]>((resolve, reject) => {
-        let settled = false;
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener('abort', onAbort);
-          activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-          if (activeEntry.waiters === 0) activeEntry.abort();
-          reject(providerErrorFromCode('ABORTED'));
-        };
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-        activeEntry.promise.then(
-          (models) => {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-            resolve(models);
-          },
-          (error: unknown) => {
-            if (settled) return;
-            settled = true;
-            signal.removeEventListener('abort', onAbort);
-            activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
-            reject(error);
-          },
-        );
-      });
+        },
+      );
     } catch (error) {
       return normalizeError(error, signal);
     }
@@ -487,50 +437,74 @@ export class GeminiProvider implements Provider {
               },
             ]
           : [...request.input];
-      const compactionInput: AgentInputItem[] = [
-        ...baseInput,
-        {
-          type: 'message',
-          role: 'user',
-          content: [{ type: 'input_text', text: COMPACTION_PROMPT }],
-        },
-      ];
-      const response = await model.getResponse({
-        ...request,
-        input: compactionInput,
-        tools: [],
-        handoffs: [],
-        outputType: 'text',
-        modelSettings: {
-          ...request.modelSettings,
-          toolChoice: 'none',
-        },
-      });
-      const usage = extractReportedUsage(response.rawUsage);
-      const summary = response.output
-        .flatMap((item) =>
-          item.type === 'message' && item.role === 'assistant'
-            ? item.content.flatMap((part) => (part.type === 'output_text' ? [part.text] : []))
-            : [],
-        )
-        .join('\n\n')
-        .trim();
-      if (!summary) {
-        throw providerErrorFromCode('INVALID_RESPONSE', {
-          invalidResponseStage: 'compaction_schema',
-          usage,
-        });
-      }
-      return {
-        items: [
-          {
+
+      const modelId = normalizeGeminiModelId(selection.model);
+      const contextWindow =
+        this.catalog?.models.find((entry) => entry.id === modelId)?.contextWindow ??
+        GEMINI_DEFAULT_CONTEXT_WINDOW;
+      let budgetChars = Math.max(MIN_COMPACTION_BUDGET_CHARS, Math.floor(contextWindow * 1.5));
+      let forceBounded = false;
+
+      for (let attempt = 0; attempt < MAX_COMPACTION_ATTEMPTS; attempt += 1) {
+        request.signal?.throwIfAborted();
+        const plan = planGeminiCompaction(baseInput, budgetChars, forceBounded);
+        try {
+          const response = await model.getResponse({
+            ...request,
+            systemInstructions: GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS,
+            input: plan.compactionInput,
+            tools: [],
+            handoffs: [],
+            outputType: 'text',
+            modelSettings: {
+              ...request.modelSettings,
+              toolChoice: 'none',
+            },
+          });
+          const usage = extractReportedUsage(response.rawUsage);
+          const summary = response.output
+            .flatMap((item) =>
+              item.type === 'message' && item.role === 'assistant'
+                ? item.content.flatMap((part) => (part.type === 'output_text' ? [part.text] : []))
+                : [],
+            )
+            .join('\n\n')
+            .trim();
+          if (!summary) {
+            throw providerErrorFromCode('INVALID_RESPONSE', {
+              invalidResponseStage: 'compaction_schema',
+              usage,
+            });
+          }
+          const summaryItem: AgentInputItem = {
             type: 'message',
             role: 'user',
             content: [{ type: 'input_text', text: `[Context Summary]\n\n${summary}` }],
-          },
-        ],
-        usage,
-      };
+          };
+          return {
+            items: [summaryItem, ...plan.preservedTail],
+            usage,
+          };
+        } catch (error) {
+          if (
+            isProviderError(error) &&
+            error.code === 'CONTEXT_LIMIT' &&
+            attempt + 1 < MAX_COMPACTION_ATTEMPTS
+          ) {
+            const nextBudgetChars = Math.max(
+              MIN_COMPACTION_BUDGET_CHARS,
+              Math.floor(Math.min(budgetChars, plan.estimatedRequestChars) * 0.5),
+            );
+            if (nextBudgetChars < plan.estimatedRequestChars) {
+              budgetChars = nextBudgetChars;
+              forceBounded = true;
+              continue;
+            }
+          }
+          throw error;
+        }
+      }
+      throw providerErrorFromCode('CONTEXT_LIMIT');
     } catch (error) {
       return normalizeError(error, request.signal);
     }

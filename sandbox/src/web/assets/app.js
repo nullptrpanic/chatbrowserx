@@ -106,8 +106,42 @@
   const empty = () =>
     document.querySelector('#empty-template').content.firstElementChild.cloneNode(true);
 
-  function tokenFromFragment() {
-    return new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  const VIEWER_TOKEN_STORAGE_KEY = 'cbx_sandbox_viewer_token';
+
+  function readStoredToken() {
+    try {
+      return window.sessionStorage.getItem(VIEWER_TOKEN_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function writeStoredToken(token) {
+    try {
+      if (token) window.sessionStorage.setItem(VIEWER_TOKEN_STORAGE_KEY, token);
+      else window.sessionStorage.removeItem(VIEWER_TOKEN_STORAGE_KEY);
+    } catch {
+      // sessionStorage may be restricted in hardened browser environments.
+    }
+  }
+
+  function consumeViewerToken() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const fragmentToken = params.get('token') || '';
+    if (fragmentToken) {
+      writeStoredToken(fragmentToken);
+      params.delete('token');
+      const remainingHash = params.toString();
+      const nextUrl =
+        location.pathname + location.search + (remainingHash ? '#' + remainingHash : '');
+      try {
+        window.history.replaceState(null, '', nextUrl);
+      } catch {
+        location.hash = remainingHash;
+      }
+      return fragmentToken;
+    }
+    return readStoredToken();
   }
 
   function setConnection(status, label) {
@@ -157,6 +191,7 @@
       state.socket = null;
       elements.clearExecutions.disabled = true;
       if (event?.code === AUTH_REJECTED_CLOSE_CODE) {
+        writeStoredToken('');
         setConnection('error', 'UNAUTHORIZED');
         return;
       }
@@ -1119,5 +1154,5 @@
     }
   }, 1000);
 
-  connect(tokenFromFragment());
+  connect(consumeViewerToken());
 })();

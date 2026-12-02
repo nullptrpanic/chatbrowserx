@@ -16,6 +16,7 @@ import type { BrowserActionPort, BrowserActionResult } from './actions/browser-a
 import type { NetworkCapturePort } from './network/network-capture-registry';
 import { readSelectionState } from './selection-state';
 import { compactBrowserModelOutput } from './browser-model-output';
+import { sanitizeBrowserOutputUrls } from './sanitize-url';
 import {
   TabObservationStateStore,
   type ScreenshotCoordinateScale,
@@ -372,7 +373,8 @@ function result(
   attachmentIds: readonly string[] = [],
   modelAttachmentIds?: readonly string[],
 ): BrowserToolExecutionResult {
-  const serialized = JSON.stringify(output);
+  const sanitizedOutput = sanitizeBrowserOutputUrls(output);
+  const serialized = JSON.stringify(sanitizedOutput);
   const compact = operation === 'scroll' ? compactBrowserModelOutput(serialized) : serialized;
   if (
     serialized.length <= MAX_OUTPUT_CHARACTERS ||

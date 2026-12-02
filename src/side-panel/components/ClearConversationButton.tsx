@@ -5,25 +5,51 @@ import { IconButton } from './IconButton';
 
 export interface ClearConversationButtonProps {
   readonly t: Translator;
-  readonly onClear: () => Promise<void>;
+  readonly conversationId?: string | null | undefined;
+  readonly conversationRevision?: number | undefined;
+  readonly onClear: (conversationId?: string) => Promise<void>;
 }
 
 /** Provides a compact destructive action with an anchored, reversible confirmation step. */
-export function ClearConversationButton({ t, onClear }: ClearConversationButtonProps) {
-  const [open, setOpen] = useState(false);
+export function ClearConversationButton({
+  t,
+  conversationId = null,
+  conversationRevision,
+  onClear,
+}: ClearConversationButtonProps) {
+  const [confirmTarget, setConfirmTarget] = useState<{
+    readonly conversationId: string | null;
+    readonly revision: number | undefined;
+  } | null>(null);
   const [clearing, setClearing] = useState(false);
   const [failed, setFailed] = useState(false);
   const controlRef = useRef<HTMLDivElement>(null);
 
+  const open =
+    confirmTarget !== null &&
+    confirmTarget.conversationId === conversationId &&
+    confirmTarget.revision === conversationRevision;
+
+  useEffect(() => {
+    setConfirmTarget((current) => {
+      if (current === null) return null;
+      if (current.conversationId === conversationId && current.revision === conversationRevision) {
+        return current;
+      }
+      return null;
+    });
+    setFailed(false);
+  }, [conversationId, conversationRevision]);
+
   useEffect(() => {
     if (!open || clearing) return;
     function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') setConfirmTarget(null);
     }
     function handlePointerDown(event: PointerEvent): void {
       const target = event.target;
       if (target instanceof Node && !controlRef.current?.contains(target)) {
-        setOpen(false);
+        setConfirmTarget(null);
       }
     }
     document.addEventListener('keydown', handleKeyDown);
@@ -44,7 +70,13 @@ export function ClearConversationButton({ t, onClear }: ClearConversationButtonP
         disabled={clearing}
         onClick={() => {
           setFailed(false);
-          setOpen((value) => !value);
+          setConfirmTarget((current) =>
+            current !== null &&
+            current.conversationId === conversationId &&
+            current.revision === conversationRevision
+              ? null
+              : { conversationId, revision: conversationRevision },
+          );
         }}
       >
         <Trash2 size={16} />
@@ -64,7 +96,7 @@ export function ClearConversationButton({ t, onClear }: ClearConversationButtonP
             </p>
           ) : null}
           <div className="clear-conversation-actions">
-            <button type="button" disabled={clearing} onClick={() => setOpen(false)}>
+            <button type="button" disabled={clearing} onClick={() => setConfirmTarget(null)}>
               {t('cancelAction')}
             </button>
             <button
@@ -72,10 +104,11 @@ export function ClearConversationButton({ t, onClear }: ClearConversationButtonP
               className="danger-button"
               disabled={clearing}
               onClick={() => {
+                const targetId = confirmTarget.conversationId;
                 setClearing(true);
                 setFailed(false);
-                void onClear()
-                  .then(() => setOpen(false))
+                void onClear(targetId ?? undefined)
+                  .then(() => setConfirmTarget(null))
                   .catch(() => setFailed(true))
                   .finally(() => setClearing(false));
               }}

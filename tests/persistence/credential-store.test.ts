@@ -40,6 +40,19 @@ describe('ChromeCredentialStore', () => {
     }
   });
 
+  it('binds Sandbox tokens to their normalized server URL and supports explicit clearing', async () => {
+    const storage = new MemoryStorageArea();
+    const store = new ChromeCredentialStore(storage);
+
+    await store.setSandboxToken('  tok-a  ', 'https://sandbox-a.example.com/');
+
+    await expect(store.getSandboxToken('https://sandbox-a.example.com')).resolves.toBe('tok-a');
+    await expect(store.getSandboxToken('https://sandbox-b.example.com')).resolves.toBeUndefined();
+
+    await store.clearSandboxToken();
+    await expect(store.getSandboxToken('https://sandbox-a.example.com')).resolves.toBeUndefined();
+  });
+
   it('redacts Sandbox token values from lower-level storage errors', async () => {
     const storage = new MemoryStorageArea();
     storage.failWrites = true;

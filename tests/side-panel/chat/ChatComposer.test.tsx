@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import type { AttachmentRecord } from '../../../src/attachments/attachment-types';
 import { createTranslator } from '../../../src/shared/i18n/i18n';
 import { ChatComposer } from '../../../src/side-panel/chat/ChatComposer';
 import type { PanelClient } from '../../../src/side-panel/state/panel-client';
@@ -496,5 +497,122 @@ describe('ChatComposer', () => {
 
     await user.upload(screen.getByLabelText('添加图片'), oversized);
     expect(await screen.findByRole('alert')).toHaveTextContent('单张图片不能超过 10 MB');
+  });
+
+  it('waits for an in-flight image import before submitting and leaves the next draft clean', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:delayed-image');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const file = new File(['png'], 'delayed.png', { type: 'image/png' });
+    let finishImport: ((records: readonly [AttachmentRecord]) => void) | undefined;
+    const submit = vi.fn(async () => undefined);
+    const onTextChange = vi.fn();
+    const client = {
+      submit,
+      captureScreenshot: vi.fn(async () => null),
+      cancelTask: vi.fn(async () => undefined),
+    } as unknown as PanelClient;
+    const user = userEvent.setup();
+
+    render(
+      <ChatComposer
+        client={client}
+        attachments={{
+          addFiles: vi.fn(
+            () =>
+              new Promise<readonly AttachmentRecord[]>((resolve) => {
+                finishImport = resolve;
+              }),
+          ),
+          get: vi.fn(async () => undefined),
+        }}
+        text="Check this screenshot"
+        running={false}
+        taskLocked={false}
+        hasToken
+        t={createTranslator('zh-CN')}
+        onTextChange={onTextChange}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText('添加图片') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => expect(finishImport).toBeDefined());
+
+    // Submit immediately while the image import is still pending.
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    expect(submit).not.toHaveBeenCalled();
+
+    finishImport?.([
+      {
+        id: 'attachment_delayed',
+        blob: file,
+        mimeType: file.type,
+        byteSize: file.size,
+        width: 10,
+        height: 10,
+        source: 'file',
+        createdAt: 1_000,
+        fileName: file.name,
+      },
+    ]);
+
+    await waitFor(() =>
+      expect(submit).toHaveBeenCalledWith(
+        'Check this screenshot',
+        ['attachment_delayed'],
+        undefined,
+      ),
+    );
+    expect(onTextChange).toHaveBeenCalledWith('');
+    expect(screen.queryByRole('img', { name: '待发送图片' })).not.toBeInTheDocument();
+  });
+
+  it('aborts submit and preserves the text draft when an in-flight image import fails', async () => {
+    const { AttachmentPolicyError } = await import('../../../src/attachments/attachment-service');
+    const file = new File(['png'], 'bad.png', { type: 'image/png' });
+    let rejectImport: ((reason?: unknown) => void) | undefined;
+    const submit = vi.fn(async () => undefined);
+    const onTextChange = vi.fn();
+    const client = {
+      submit,
+      captureScreenshot: vi.fn(async () => null),
+      cancelTask: vi.fn(async () => undefined),
+    } as unknown as PanelClient;
+    const user = userEvent.setup();
+
+    render(
+      <ChatComposer
+        client={client}
+        attachments={{
+          addFiles: vi.fn(
+            () =>
+              new Promise<readonly AttachmentRecord[]>((_resolve, reject) => {
+                rejectImport = reject;
+              }),
+          ),
+          get: vi.fn(async () => undefined),
+        }}
+        text="Keep my draft"
+        running={false}
+        taskLocked={false}
+        hasToken
+        t={createTranslator('zh-CN')}
+        onTextChange={onTextChange}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText('添加图片') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => expect(rejectImport).toBeDefined());
+
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    rejectImport?.(new AttachmentPolicyError('IMAGE_TOO_LARGE'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('单张图片不能超过 10 MB');
+    expect(submit).not.toHaveBeenCalled();
+    expect(onTextChange).not.toHaveBeenCalledWith('');
+    expect(screen.getByRole('textbox')).toHaveValue('Keep my draft');
   });
 });

@@ -1,5 +1,5 @@
 import { LoaderCircle, MessageSquareText, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { PanelConversationSummary } from '../../shared/protocol/panel-types';
 import { taskStatusLabel } from '../tasks/TaskStatusLabel';
@@ -19,10 +19,11 @@ const historyDateFormat = new Intl.DateTimeFormat(undefined, {
 export interface HistoryViewProps {
   readonly conversations: readonly PanelConversationSummary[];
   readonly activeId: string | null;
+  readonly conversationRevision?: number | undefined;
   readonly t: Translator;
   readonly onSelect: (id: string) => void;
   readonly onNew: () => void;
-  readonly onClear: () => Promise<void>;
+  readonly onClear: (conversationId: string) => Promise<void>;
   readonly onDelete: (id: string) => Promise<void>;
 }
 
@@ -30,17 +31,37 @@ export interface HistoryViewProps {
 export function HistoryView({
   conversations,
   activeId,
+  conversationRevision,
   t,
   onSelect,
   onNew,
   onClear,
   onDelete,
 }: HistoryViewProps) {
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmClearTarget, setConfirmClearTarget] = useState<{
+    readonly conversationId: string;
+    readonly revision: number | undefined;
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
+
+  const confirmClear =
+    activeId !== null &&
+    confirmClearTarget !== null &&
+    confirmClearTarget.conversationId === activeId &&
+    confirmClearTarget.revision === conversationRevision;
+
+  useEffect(() => {
+    setConfirmClearTarget((current) => {
+      if (current === null) return null;
+      if (current.conversationId === activeId && current.revision === conversationRevision) {
+        return current;
+      }
+      return null;
+    });
+  }, [activeId, conversationRevision]);
   return (
     <section className="history-view" aria-labelledby="history-title">
       <div className="view-heading">
@@ -132,15 +153,16 @@ export function HistoryView({
           disabled={clearing || deletingId !== null}
           onClick={() => {
             if (clearing) return;
-            if (!confirmClear) {
+            if (!confirmClear || confirmClearTarget === null) {
               setActionFailed(false);
-              setConfirmClear(true);
+              setConfirmClearTarget({ conversationId: activeId, revision: conversationRevision });
               return;
             }
+            const targetId = confirmClearTarget.conversationId;
             setClearing(true);
             setActionFailed(false);
-            void onClear()
-              .then(() => setConfirmClear(false))
+            void onClear(targetId)
+              .then(() => setConfirmClearTarget(null))
               .catch(() => setActionFailed(true))
               .finally(() => setClearing(false));
           }}

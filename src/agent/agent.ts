@@ -14,6 +14,7 @@ import type {
   CredentialSyncStatus,
   ProviderModel,
 } from '../providers/provider';
+import type { AppSettings } from '../persistence/settings-store';
 import type { ProviderConfiguration, ProviderRegistry } from '../providers/registry';
 import type { ModelProviderPort, ModelRequest } from './model/model-provider';
 
@@ -25,8 +26,9 @@ export type AgentStartInput =
 export interface Agent extends ModelProviderPort {
   listModels(signal: AbortSignal, providerId?: string): Promise<readonly ProviderModel[]>;
   getProviderConfiguration(providerId?: string): Promise<ProviderConfiguration>;
+  getResolvedSettings(): Promise<AppSettings>;
   readProviderToken(providerId?: string): Promise<string | undefined>;
-  saveProviderToken(token: string): Promise<void>;
+  saveProviderToken(token: string, providerId?: string): Promise<void>;
   syncProviderToken(selection?: CredentialSyncSelection): Promise<CredentialSyncStatus>;
   start(input: AgentStartInput): Promise<TaskSnapshot>;
   supplement(message: MessageRecord): Promise<void>;
@@ -45,7 +47,7 @@ export interface AgentFacadeDependencies {
   readonly generation: ModelProviderPort;
   readonly providers: Pick<
     ProviderRegistry,
-    'listModels' | 'configuration' | 'readToken' | 'saveToken' | 'syncToken'
+    'listModels' | 'configuration' | 'resolvedSettings' | 'readToken' | 'saveToken' | 'syncToken'
   >;
   readonly submissions: TaskSubmissionPort;
   readonly commands: Pick<TaskCommandPort, 'getSnapshot' | 'clearContext'>;
@@ -72,12 +74,16 @@ export class AgentFacade implements Agent {
     return this.#dependencies.providers.configuration(providerId);
   }
 
+  getResolvedSettings(): Promise<AppSettings> {
+    return this.#dependencies.providers.resolvedSettings();
+  }
+
   readProviderToken(providerId?: string): Promise<string | undefined> {
     return this.#dependencies.providers.readToken(providerId);
   }
 
-  saveProviderToken(token: string): Promise<void> {
-    return this.#dependencies.providers.saveToken(token);
+  saveProviderToken(token: string, providerId?: string): Promise<void> {
+    return this.#dependencies.providers.saveToken(token, providerId);
   }
 
   syncProviderToken(selection?: CredentialSyncSelection): Promise<CredentialSyncStatus> {

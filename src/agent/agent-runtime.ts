@@ -29,6 +29,7 @@ import type { IdGenerator } from '../shared/ids';
 import type { MessageRecord } from '../tasks/message-types';
 import {
   admitSessionMessages,
+  migrateSessionForProvider,
   renderSessionItems,
   restoreAgentSession,
   sessionToolResult,
@@ -142,9 +143,7 @@ export class AgentRuntime implements AgentRuntimePort {
 
   /** Tool-free generation uses the same backend transport without creating a task or history. */
   async *stream(request: GenerationRequest, signal: AbortSignal): AsyncGenerator<ModelStreamEvent> {
-    if (request.tools.length) throw new Error('Use the task runtime for tool execution.');
     const input: AgentInputItem[] = request.input.map((item) => {
-      if (item.type !== 'message') throw new Error('Single generation accepts messages only.');
       if (item.role === 'assistant')
         return {
           type: 'message',
@@ -170,7 +169,7 @@ export class AgentRuntime implements AgentRuntimePort {
           ),
       };
     });
-    const { provider, settings } = await this.dependencies.providers.resolve();
+    const { provider, settings } = await this.dependencies.providers.resolve(request.providerId);
     const model = await provider.getModel({
       model: request.model || settings.model,
       reasoningEffort: request.reasoningEffort || settings.reasoningEffort,
@@ -235,11 +234,18 @@ export class AgentRuntime implements AgentRuntimePort {
         d.tasks.getAgentSession(snapshot.task.conversationId),
       ]),
     );
-    const savedTask = savedSession
-      ? tasks.find((candidate) => candidate.id === savedSession.taskId)
-      : undefined;
+    const savedSessionIsForeign =
+      savedSession !== undefined &&
+      savedSession.providerId !== undefined &&
+      savedSession.providerId !== providerId;
+    const rebuildPortableHistory =
+      savedSessionIsForeign && savedSession.items.some((item) => item.type === 'compaction');
+    const savedTask =
+      savedSession && !rebuildPortableHistory
+        ? tasks.find((candidate) => candidate.id === savedSession.taskId)
+        : undefined;
     const loadedTasks = new Set(
-      savedSession
+      savedSession && !rebuildPortableHistory
         ? [
             snapshot.task.id,
             savedSession.taskId,
@@ -257,7 +263,7 @@ export class AgentRuntime implements AgentRuntimePort {
     );
     const messages = await prepareModelInput(
       'conversation_history',
-      savedSession
+      savedSession && !rebuildPortableHistory
         ? Promise.all([...loadedTasks].map((id) => d.conversations.listTaskMessages(id))).then(
             (messages) => messages.flat(),
           )
@@ -281,13 +287,20 @@ export class AgentRuntime implements AgentRuntimePort {
     messages.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     let session = await prepareModelInput(
       'conversation_history',
-      restoreAgentSession(snapshot.task, tasks, messages, d.tasks, savedSession),
+      restoreAgentSession(
+        snapshot.task,
+        tasks,
+        messages,
+        d.tasks,
+        rebuildPortableHistory ? null : savedSession,
+      ),
     );
-    if (session.providerId && session.providerId !== providerId)
-      throw providerErrorFromCode('PROVIDER_MISMATCH');
-    if (session.providerId !== providerId) {
+    if (savedSessionIsForeign || (session.providerId && session.providerId !== providerId)) {
+      session = migrateSessionForProvider(session, providerId);
+    } else if (session.providerId !== providerId) {
       session = { ...session, providerId };
     }
+    let pendingProviderMigration = savedSessionIsForeign;
     let lastPersistedSession: typeof session | null =
       savedSession !== undefined && savedSession === session ? session : null;
     const renderedAttachmentCache = new Map<string, RenderedAttachmentEntry>();
@@ -338,7 +351,7 @@ export class AgentRuntime implements AgentRuntimePort {
       const outcome = await hooks.observe({
         type: 'tool.call',
         call,
-        session,
+        ...(pendingProviderMigration ? {} : { session }),
         ...(pendingTurn?.commentary.length ? { commentary: pendingTurn.commentary } : {}),
         ...(pendingTurn ? { modelTurn: pendingTurn.metrics } : {}),
         ...(pendingTurn?.messageId
@@ -353,7 +366,7 @@ export class AgentRuntime implements AgentRuntimePort {
           : {}),
       });
       pendingTurn = null;
-      lastPersistedSession = session;
+      if (!pendingProviderMigration) lastPersistedSession = session;
       if (outcome.task.status !== 'planning' || !outcome.checkpoint)
         throw new Error('Task stopped at a tool boundary.');
       return appendToolResult({ ...outcome, checkpoint: outcome.checkpoint }, call.callId);
@@ -542,7 +555,7 @@ export class AgentRuntime implements AgentRuntimePort {
           await hooks.observe({
             type: 'context.compaction',
             phase: 'started',
-            session,
+            ...(pendingProviderMigration ? {} : { session }),
           });
           try {
             const compacted = await provider.compact(
@@ -566,6 +579,7 @@ export class AgentRuntime implements AgentRuntimePort {
               items: compacted.items,
               lastInputTokens: null,
             };
+            pendingProviderMigration = false;
             const compactedOutcome = await hooks.observe({
               type: 'context.compaction',
               phase: 'completed',
@@ -590,7 +604,7 @@ export class AgentRuntime implements AgentRuntimePort {
               await hooks.observe({
                 type: 'context.compaction',
                 phase: 'failed',
-                session,
+                ...(pendingProviderMigration ? {} : { session }),
                 modelTurn: {
                   kind: 'compaction',
                   inputItemCount,
@@ -715,6 +729,7 @@ export class AgentRuntime implements AgentRuntimePort {
             ) {
               await observeActivity(event.event as ModelActivity);
             } else if (event.type === 'response_done') {
+              pendingProviderMigration = false;
               const { output } = event.response;
               for (const item of output) {
                 if (item.type !== 'reasoning') continue;
@@ -802,11 +817,11 @@ export class AgentRuntime implements AgentRuntimePort {
           if (!signal.aborted) {
             const outcome = await hooks.observe({
               type: 'session.updated',
-              session,
+              ...(pendingProviderMigration ? {} : { session }),
               reason: 'model_request_failed',
               modelTurn: metrics(),
             });
-            lastPersistedSession = session;
+            if (!pendingProviderMigration) lastPersistedSession = session;
             if (outcome.checkpoint) snapshot = { ...outcome, checkpoint: outcome.checkpoint };
           }
           throw error;
@@ -907,7 +922,7 @@ export class AgentRuntime implements AgentRuntimePort {
             !known.has(item.callId),
         );
         if (additional.length) session = { ...session, items: [...session.items, ...additional] };
-        if (session !== lastPersistedSession) {
+        if (!pendingProviderMigration && session !== lastPersistedSession) {
           await hooks.observe({
             type: 'session.updated',
             session,

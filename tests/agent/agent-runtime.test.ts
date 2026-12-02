@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { ZodError } from 'zod';
-import type { Model, ModelRequest, ResponseStreamEvent } from '@openai/agents-core';
+import type { AgentInputItem, Model, ModelRequest, ResponseStreamEvent } from '@openai/agents-core';
 import { AgentRuntime } from '../../src/agent/agent-runtime';
 import { TaskExecutor } from '../../src/agent/task-executor';
 import { TaskCommandService } from '../../src/tasks/task-command-service';
@@ -749,21 +749,149 @@ describe('framework-backed agent runtime', () => {
     }
   });
 
-  it('does not replay a conversation native window to another provider', async () => {
+  it('migrates a conversation context cleanly when switching providers', async () => {
     let providerId = 'first';
-    const f = await fixture([[text('Saved fact.')]], {
-      providerId: () => providerId,
-    });
+    const f = await fixture(
+      [
+        [
+          {
+            type: 'reasoning',
+            id: 'rs_first',
+            content: [{ type: 'input_text', text: 'Private reasoning.' }],
+            providerData: { encrypted_content: 'opaque-reasoning' },
+          },
+          {
+            type: 'hosted_tool_call',
+            id: 'ws_first',
+            name: 'web_search_call',
+            status: 'completed',
+            providerData: { type: 'web_search_call' },
+          },
+          {
+            type: 'message',
+            id: 'msg_first',
+            role: 'assistant',
+            phase: 'final_answer',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Saved fact.' }],
+            providerData: { geminiThoughtSignature: 'vendor-sig' },
+          },
+        ],
+        [text('Continued on second provider.')],
+      ],
+      {
+        providerId: () => providerId,
+      },
+    );
     try {
       const first = await f.submit('Remember this fact.');
       await f.executor.run(first.task.id, new AbortController().signal);
       providerId = 'second';
       const next = await f.submit('Continue.');
       const result = await f.executor.run(next.task.id, new AbortController().signal);
-      expect(result.task.status).toBe('paused');
-      expect(result.run.error?.userMessage).toContain('another model provider');
-      expect(f.requests).toHaveLength(1);
-      expect((await f.tasks.getAgentSession(first.task.conversationId))?.providerId).toBe('first');
+      expect(result.task.status).toBe('completed');
+      expect(f.requests).toHaveLength(2);
+      const secondInput = JSON.stringify(required(f.requests[1]).input);
+      expect(secondInput).toContain('Remember this fact.');
+      expect(secondInput).toContain('Saved fact.');
+      expect(secondInput).toContain('Continue.');
+      expect(secondInput).not.toContain('opaque-reasoning');
+      expect(secondInput).not.toContain('vendor-sig');
+      expect(secondInput).not.toContain('msg_first');
+      expect(secondInput).not.toContain('web_search_call');
+      expect((await f.tasks.getAgentSession(first.task.conversationId))?.providerId).toBe('second');
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it('rebuilds portable goal and confirmed tool receipts when migrating a compacted session and preserves native session on first auth failure', async () => {
+    let providerId = 'codex';
+    const compactedItem: AgentInputItem = {
+      type: 'compaction',
+      id: 'cmp_codex_1',
+      encrypted_content: 'opaque-codex-blob',
+    };
+    const f = await fixture(
+      [
+        [call('call_before_compact')],
+        [text('Codex completed after compaction.')],
+        providerErrorFromCode('AUTH'),
+        [text('Recovered back on Codex.')],
+        [text('Succeeded on Gemini after rebuild.')],
+      ],
+      {
+        providerId: () => providerId,
+        backend: {
+          listModels: async () => [
+            {
+              id: DEFAULT_APP_SETTINGS.model,
+              name: 'Fixture',
+              contextWindow: 11,
+              defaultReasoningEffort: 'medium',
+              reasoningEfforts: ['medium'],
+            },
+          ],
+          compact: async () => ({
+            items: [compactedItem],
+            usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+          }),
+        },
+      },
+    );
+    try {
+      // Task 0: cancelled and context-cleared — must NEVER be resurrected after portable rebuild.
+      const cleared = await f.submit('Cleared secret goal.');
+      await f.commands.cancel(cleared.task.id);
+      await f.commands.clearContext(cleared.task.id);
+
+      // Task 1: runs a tool, compacts on Codex into an opaque compaction item, and completes.
+      const primary = await f.submit('Original task goal to preserve.');
+      const done = await f.executor.run(primary.task.id, new AbortController().signal);
+      expect(done.task.status).toBe('completed');
+      const nativeSession = await f.tasks.getAgentSession(primary.task.conversationId);
+      expect(nativeSession?.providerId).toBe('codex');
+      expect(nativeSession?.items).toContainEqual(compactedItem);
+
+      // Switch to Gemini; first request fails with AUTH — native Codex session must remain untouched!
+      providerId = 'gemini';
+      const switched = await f.submit('Follow-up after switch.');
+      const authFailed = await f.executor.run(switched.task.id, new AbortController().signal);
+      expect(authFailed.task.status).toBe('waiting_for_auth');
+
+      const sessionAfterAuthFail = await f.tasks.getAgentSession(primary.task.conversationId);
+      expect(sessionAfterAuthFail?.providerId).toBe('codex');
+      expect(sessionAfterAuthFail?.items).toContainEqual(compactedItem);
+
+      // Inspect what Gemini received on its failed attempt: portable rebuild must contain
+      // the original goal and confirmed tool receipt, NOT the cleared task!
+      const geminiAttemptInput = JSON.stringify(required(f.requests[2]).input);
+      expect(geminiAttemptInput).toContain('Original task goal to preserve.');
+      expect(geminiAttemptInput).toContain('call_before_compact');
+      expect(geminiAttemptInput).toContain('Follow-up after switch.');
+      expect(geminiAttemptInput).not.toContain('Cleared secret goal.');
+      expect(geminiAttemptInput).not.toContain('opaque-codex-blob');
+
+      // Switch back to Codex and resume — original compacted Codex window is still intact!
+      providerId = 'codex';
+      await f.commands.resume(switched.task.id);
+      const codexResumed = await f.executor.run(switched.task.id, new AbortController().signal);
+      expect(codexResumed.task.status).toBe('completed');
+      expect(required(f.requests[3]).input).toContainEqual(compactedItem);
+
+      // Now switch to Gemini with valid credentials and succeed — session commits to Gemini.
+      providerId = 'gemini';
+      const finalTask = await f.submit('Final question on Gemini.');
+      const geminiSucceeded = await f.executor.run(finalTask.task.id, new AbortController().signal);
+      expect(geminiSucceeded.task.status).toBe('completed');
+      const finalInput = JSON.stringify(required(f.requests[4]).input);
+      expect(finalInput).toContain('Original task goal to preserve.');
+      expect(finalInput).toContain('call_before_compact');
+      expect(finalInput).toContain('Final question on Gemini.');
+      expect(finalInput).not.toContain('Cleared secret goal.');
+      expect((await f.tasks.getAgentSession(primary.task.conversationId))?.providerId).toBe(
+        'gemini',
+      );
     } finally {
       f.db.close();
     }

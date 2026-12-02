@@ -44,6 +44,9 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
   const [modelDiscoveryFailed, setModelDiscoveryFailed] = useState(false);
   const [sandboxServer, setSandboxServer] = useState(settings.sandboxServer ?? '');
   const [sandboxToken, setSandboxToken] = useState('');
+  const [hasStoredSandboxToken, setHasStoredSandboxToken] = useState(
+    settings.hasSandboxToken ?? false,
+  );
   const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [loadFailed, setLoadFailed] = useState(false);
   const [syncResult, setSyncResult] = useState<{
@@ -54,6 +57,8 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
   const loadRequest = useRef(0);
   const accessTokenDirty = useRef(false);
   const sandboxTokenDirty = useRef(false);
+  const prevSettingsProviderId = useRef(settings.providerId ?? '');
+  const prevSettingsSandboxServer = useRef(settings.sandboxServer ?? '');
   const mountedRef = useRef(true);
   const selectedProvider = providers.find((provider) => provider.id === providerId);
   const supportsSandboxSync = selectedProvider?.supportsSandboxSync ?? true;
@@ -75,7 +80,14 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     localSyncStatus ?? (savedCredential ? settings.credentialSyncStatus : undefined) ?? 'idle';
 
   useEffect(() => {
-    setProviderId(settings.providerId ?? '');
+    const nextProviderId = settings.providerId ?? '';
+    const nextSandboxServer = settings.sandboxServer ?? '';
+    const providerChanged = nextProviderId !== prevSettingsProviderId.current;
+    const sandboxServerChanged = nextSandboxServer !== prevSettingsSandboxServer.current;
+    prevSettingsProviderId.current = nextProviderId;
+    prevSettingsSandboxServer.current = nextSandboxServer;
+
+    setProviderId(nextProviderId);
     setModel(settings.model);
     setEditingCustomModel(false);
     setReasoningEffort(settings.reasoningEffort);
@@ -83,13 +95,44 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     setLanguage(settings.language);
     setCredentialSource(settings.credentialSource ?? 'manual');
     setAuthPath(settings.authPath ?? '');
-    setSandboxServer(settings.sandboxServer ?? '');
+    setSandboxServer(nextSandboxServer);
     setHasStoredToken(settings.hasAccessToken);
+    setHasStoredSandboxToken(settings.hasSandboxToken ?? false);
+
+    if (sandboxServerChanged) {
+      sandboxTokenDirty.current = false;
+      setSandboxToken('');
+    }
+    if (providerChanged) {
+      accessTokenDirty.current = false;
+      setAccessToken('');
+      setModels([]);
+      setModelDiscoveryFailed(false);
+      syncRequest.current++;
+      setSyncResult(null);
+      const request = ++loadRequest.current;
+      void onLoad(nextProviderId || undefined)
+        .then((loaded) => {
+          if (!mountedRef.current || request !== loadRequest.current) return;
+          if (nextProviderId && loaded.providerId && loaded.providerId !== nextProviderId) return;
+          setLoadFailed(false);
+          if (!accessTokenDirty.current) setAccessToken(loaded.accessToken);
+          if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
+          setModels(loaded.models ?? []);
+          setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
+          if (!sandboxTokenDirty.current) setSandboxToken(loaded.sandboxToken ?? '');
+        })
+        .catch(() => {
+          if (mountedRef.current && request === loadRequest.current) setLoadFailed(true);
+        });
+    }
   }, [
+    onLoad,
     settings.providerId,
     settings.credentialSource,
     settings.authPath,
     settings.hasAccessToken,
+    settings.hasSandboxToken,
     settings.language,
     settings.model,
     settings.reasoningEffort,
@@ -173,6 +216,8 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
 
     setLoadFailed(false);
     setStatus('saving');
+    const trimmedAccessToken = accessToken.trim();
+    const trimmedSandboxToken = sandboxToken.trim();
     const input: SavePanelSettingsInput = {
       ...(providerId ? { providerId } : {}),
       model: trimmedModel,
@@ -182,10 +227,18 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
       credentialSource: effectiveCredentialSource,
       authPath: trimmedAuthPath,
       sandboxServer: trimmedSandboxServer,
-      ...(effectiveCredentialSource !== 'manual' || accessToken.trim().length === 0
-        ? {}
-        : { accessToken: accessToken.trim() }),
-      ...(sandboxToken.trim().length === 0 ? {} : { sandboxToken: sandboxToken.trim() }),
+      ...(effectiveCredentialSource === 'manual' &&
+      accessTokenDirty.current &&
+      trimmedAccessToken.length > 0
+        ? { accessToken: trimmedAccessToken }
+        : {}),
+      ...(sandboxTokenDirty.current && trimmedSandboxToken.length > 0
+        ? { sandboxToken: trimmedSandboxToken }
+        : sandboxTokenDirty.current &&
+            trimmedSandboxToken.length === 0 &&
+            (settings.hasSandboxToken === true || hasStoredSandboxToken)
+          ? { clearSandboxToken: true }
+          : {}),
     };
     try {
       await onSave(input);
@@ -194,13 +247,18 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
       return;
     }
     if (!mountedRef.current) return;
+    accessTokenDirty.current = false;
+    sandboxTokenDirty.current = false;
     clearSyncResult();
     setStatus('saved');
     const request = ++loadRequest.current;
     try {
-      const loaded = await onLoad();
+      const loaded = await onLoad(providerId || undefined);
       if (!mountedRef.current || request !== loadRequest.current) return;
       if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
+      if (loaded.sandboxToken !== undefined) {
+        setHasStoredSandboxToken(loaded.sandboxToken.trim().length > 0);
+      }
       setModels(loaded.models ?? []);
       setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
     } catch {
@@ -506,14 +564,24 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                 value={sandboxServer}
                 placeholder="https://sandbox.example.com"
                 spellCheck={false}
-                onChange={(event) => setSandboxServer(event.target.value)}
+                onChange={(event) => {
+                  const nextServer = event.target.value;
+                  setSandboxServer(nextServer);
+                  if (
+                    nextServer.trim() !== (settings.sandboxServer ?? '').trim() &&
+                    !sandboxTokenDirty.current
+                  ) {
+                    setSandboxToken('');
+                    setHasStoredSandboxToken(false);
+                  }
+                }}
               />
               <small>{t('sandboxServerHint')}</small>
             </label>
             <SecretField
               id="sandbox-token"
               label={t('sandboxToken')}
-              hint={settings.hasSandboxToken ? t('tokenStored') : t('sandboxToken')}
+              hint={hasStoredSandboxToken ? t('tokenStored') : t('sandboxToken')}
               value={sandboxToken}
               onChange={(value) => {
                 sandboxTokenDirty.current = true;

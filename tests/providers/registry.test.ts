@@ -95,6 +95,11 @@ describe('provider registration and configuration', () => {
     await f.registry.saveToken('changed-second');
     expect(f.credentials.get('first.secret')).toBe('first-token');
     expect(await f.registry.readToken()).toBe('changed-second');
+
+    // Explicit providerId writes strictly to that provider's slot even if active settings point elsewhere.
+    await f.registry.saveToken('explicit-first', 'first');
+    expect(f.credentials.get('first.secret')).toBe('explicit-first');
+    expect(f.credentials.get('second.secret')).toBe('changed-second');
   });
 
   it('does not silently replace an unavailable configured provider with the default', async () => {

@@ -2,7 +2,12 @@ import type { AttachmentRepository } from '../persistence/attachment-repository'
 import { IMAGE_POLICY } from '../attachments/attachment-policy';
 import type { ConversationRepository } from '../persistence/conversation-repository';
 import type { CredentialStore } from '../persistence/credential-store';
-import type { SettingsStore, AppLanguage, ReasoningEffort } from '../persistence/settings-store';
+import {
+  normalizeSandboxServerUrl,
+  type SettingsStore,
+  type AppLanguage,
+  type ReasoningEffort,
+} from '../persistence/settings-store';
 import type {
   PersistedTaskDetailWindow,
   PersistedTaskTimeline,
@@ -59,7 +64,10 @@ export interface PanelServiceDependencies {
     'get' | 'deleteUnreferenced' | 'deleteIfUnreferenced'
   >;
   readonly settings: Pick<SettingsStore, 'get' | 'save'>;
-  readonly credentials: Pick<CredentialStore, 'getSandboxToken' | 'setSandboxToken'>;
+  readonly credentials: Pick<
+    CredentialStore,
+    'getSandboxToken' | 'setSandboxToken' | 'clearSandboxToken'
+  >;
   readonly agent: Pick<
     Agent,
     | 'start'
@@ -118,10 +126,12 @@ export interface SavePanelSettingsInput {
   readonly accessToken?: string | undefined;
   readonly sandboxServer?: string | undefined;
   readonly sandboxToken?: string | undefined;
+  readonly clearSandboxToken?: boolean | undefined;
 }
 
 export class PanelService {
   readonly #dependencies: PanelServiceDependencies;
+  #settingsSaveChain: Promise<void> = Promise.resolve();
 
   /** Creates the sanitized Side Panel query and command boundary. */
   constructor(dependencies: PanelServiceDependencies) {
@@ -593,15 +603,52 @@ export class PanelService {
 
   /** Saves non-secret settings and only credential fields explicitly supplied by the trusted UI. */
   async saveSettings(input: SavePanelSettingsInput): Promise<PanelSettingsSnapshot> {
+    const previous = this.#settingsSaveChain;
+    let release!: () => void;
+    this.#settingsSaveChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await this.#saveSettingsSerialized(input);
+    } finally {
+      release();
+    }
+  }
+
+  async #saveSettingsSerialized(input: SavePanelSettingsInput): Promise<PanelSettingsSnapshot> {
     const [current, currentConfig] = await Promise.all([
       this.#dependencies.settings.get(),
       this.#dependencies.agent.getProviderConfiguration().catch(() => undefined),
     ]);
-    const currentSandboxServer = current.sandboxServer ?? '';
-    const sandboxServer = input.sandboxServer ?? currentSandboxServer;
+    let currentSandboxServer = current.sandboxServer ?? '';
+    try {
+      currentSandboxServer = normalizeSandboxServerUrl(currentSandboxServer);
+    } catch {
+      currentSandboxServer = current.sandboxServer ?? '';
+    }
+    const sandboxServer = normalizeSandboxServerUrl(input.sandboxServer ?? currentSandboxServer);
+    const sandboxServerChanged = sandboxServer !== currentSandboxServer;
     const providerId = input.providerId ?? current.providerId ?? '';
     const targetProvider = currentConfig?.providers.find((provider) => provider.id === providerId);
     const sandboxAllowed = targetProvider?.supportsSandboxSync !== false;
+
+    // Update or unbind the Sandbox token before updating sandboxServer so no concurrent
+    // probe can pair a new origin with an old token (or vice versa).
+    if (sandboxServer.length === 0) {
+      if (sandboxServerChanged || input.clearSandboxToken === true) {
+        await this.#dependencies.credentials.clearSandboxToken();
+      }
+    } else if (input.sandboxToken !== undefined) {
+      await this.#dependencies.credentials.setSandboxToken(input.sandboxToken, sandboxServer);
+    } else if (sandboxServerChanged || input.clearSandboxToken === true) {
+      await this.#dependencies.credentials.clearSandboxToken();
+    }
+
+    if (input.accessToken !== undefined) {
+      await this.#dependencies.agent.saveProviderToken(input.accessToken, providerId || undefined);
+    }
+
     await this.#dependencies.settings.save({
       ...current,
       providerId,
@@ -615,12 +662,6 @@ export class PanelService {
         : 'manual',
       authPath: sandboxAllowed ? (input.authPath ?? current.authPath ?? '') : '',
     });
-    if (input.accessToken !== undefined) {
-      await this.#dependencies.agent.saveProviderToken(input.accessToken);
-    }
-    if (input.sandboxToken !== undefined) {
-      await this.#dependencies.credentials.setSandboxToken(input.sandboxToken);
-    }
     this.#dependencies.stateVersion.changed();
     return this.#readSettings();
   }
@@ -628,12 +669,13 @@ export class PanelService {
   /** Reads editable settings, including credentials, only for the explicit trusted UI query. */
   async getSettings(providerId?: string): Promise<PanelEditableSettings> {
     const targetProviderId = providerId?.trim() || undefined;
-    const [settings, accessToken, sandboxToken, catalog] = await Promise.all([
-      this.#dependencies.settings.get(),
+    const settings = await this.#dependencies.settings.get();
+    const sandboxServer = settings.sandboxServer ?? '';
+    const [accessToken, sandboxToken, catalog] = await Promise.all([
       targetProviderId === undefined
         ? this.#dependencies.agent.readProviderToken()
         : this.#dependencies.agent.readProviderToken(targetProviderId),
-      this.#dependencies.credentials.getSandboxToken(),
+      this.#dependencies.credentials.getSandboxToken(sandboxServer || undefined),
       (targetProviderId === undefined
         ? this.#dependencies.agent.listModels(AbortSignal.timeout(15_000))
         : this.#dependencies.agent.listModels(AbortSignal.timeout(15_000), targetProviderId)
@@ -649,7 +691,7 @@ export class PanelService {
       ...settings,
       ...configuration,
       ...catalog,
-      sandboxServer: settings.sandboxServer ?? '',
+      sandboxServer,
       accessToken: accessToken ?? '',
       sandboxToken: sandboxToken ?? '',
     };
@@ -673,15 +715,18 @@ export class PanelService {
 
   /** Reads persisted app settings plus credential-presence booleans without exposing their values. */
   async #readSettings(): Promise<PanelSettingsSnapshot> {
-    const [settings, configuration, sandboxToken] = await Promise.all([
-      this.#dependencies.settings.get(),
+    const settings = await this.#dependencies.settings.get();
+    const sandboxServer = settings.sandboxServer ?? '';
+    const [configuration, sandboxToken] = await Promise.all([
       this.#dependencies.agent.getProviderConfiguration(),
-      this.#dependencies.credentials.getSandboxToken().catch(() => undefined),
+      this.#dependencies.credentials
+        .getSandboxToken(sandboxServer || undefined)
+        .catch(() => undefined),
     ]);
     return {
       ...settings,
       ...configuration,
-      sandboxServer: settings.sandboxServer ?? '',
+      sandboxServer,
       hasSandboxToken: sandboxToken !== undefined,
     };
   }

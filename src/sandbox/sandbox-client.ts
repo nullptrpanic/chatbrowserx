@@ -550,7 +550,7 @@ export class SandboxClient implements SandboxClientPort, SandboxConsoleClientPor
 
     let token: string | undefined;
     try {
-      token = await this.#credentials.getSandboxToken();
+      token = await this.#credentials.getSandboxToken(server);
     } catch {
       throw clientError('AUTH', 'definitely_not_dispatched');
     }

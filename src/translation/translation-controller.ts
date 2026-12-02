@@ -90,6 +90,7 @@ export class TranslationController {
         settings.reasoningEffort,
         language,
         signal,
+        settings.providerId,
       ),
       language,
       languageName: createTranslator(language)(languageLabels[language]),
@@ -174,6 +175,7 @@ export class TranslationController {
         signal,
         report,
         selection.context,
+        settings.providerId,
       );
       return { ...result, cacheKey: key };
     } catch (error) {

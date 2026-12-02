@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { AppSettings } from '../../src/persistence/settings-store';
 import type { PersistedTaskDetailWindow } from '../../src/persistence/task-repository';
 import { PanelService } from '../../src/tasks/panel-service';
 import { parsePanelSnapshot } from '../../src/side-panel/state/panel-state';
@@ -149,11 +150,12 @@ function buildFixture() {
         language: 'zh-CN' as const,
         sandboxServer: '',
       })),
-      save: vi.fn(async () => undefined),
+      save: vi.fn<(next: AppSettings) => Promise<void>>(async () => undefined),
     },
     credentials: {
       getSandboxToken: vi.fn(async (): Promise<string | undefined> => undefined),
       setSandboxToken: vi.fn(async () => undefined),
+      clearSandboxToken: vi.fn(async () => undefined),
     },
     agent: {
       getProviderConfiguration: vi.fn(async () => ({
@@ -166,7 +168,9 @@ function buildFixture() {
         providers: [],
       })),
       readProviderToken: vi.fn(async () => 'secret-token'),
-      saveProviderToken: vi.fn(async () => undefined),
+      saveProviderToken: vi.fn<(token: string, providerId?: string) => Promise<void>>(
+        async () => undefined,
+      ),
       syncProviderToken: vi.fn(async () => 'idle' as const),
       listModels: vi.fn(async () => []),
       start: vi.fn(async () => ({
@@ -1485,7 +1489,10 @@ describe('PanelService', () => {
     });
     await service.clearConversation(fixture.conversation.id);
 
-    expect(fixture.dependencies.agent.saveProviderToken).toHaveBeenCalledWith('new-token');
+    expect(fixture.dependencies.agent.saveProviderToken).toHaveBeenCalledWith(
+      'new-token',
+      undefined,
+    );
     expect(fixture.dependencies.settings.save).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'custom-model-id' }),
     );
@@ -1525,7 +1532,148 @@ describe('PanelService', () => {
     );
     expect(fixture.dependencies.credentials.setSandboxToken).toHaveBeenCalledWith(
       'new-sandbox-token',
+      'https://new-sandbox.example.com/root',
     );
+  });
+
+  it('writes provider credentials to explicit providerId slots even when two saves interleave', async () => {
+    const fixture = buildFixture();
+    let activeProviderId = 'codex';
+    const order: string[] = [];
+    fixture.dependencies.settings.get.mockImplementation(async () => ({
+      providerId: activeProviderId,
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      sandboxServer: '',
+    }));
+    fixture.dependencies.settings.save.mockImplementation(async (next) => {
+      activeProviderId = next.providerId ?? '';
+      order.push(`settings:${activeProviderId}`);
+    });
+    const savedByProvider = new Map<string, string>();
+    fixture.dependencies.agent.saveProviderToken.mockImplementation(async (token, targetId) => {
+      await Promise.resolve();
+      savedByProvider.set(targetId ?? activeProviderId, token);
+      order.push(`token:${targetId ?? activeProviderId}`);
+    });
+    const service = new PanelService(fixture.dependencies);
+
+    await Promise.all([
+      service.saveSettings({
+        providerId: 'codex',
+        model: 'gpt-5.6-terra',
+        reasoningEffort: 'medium',
+        systemPrompt: '',
+        language: 'zh-CN',
+        accessToken: 'codex-secret',
+      }),
+      service.saveSettings({
+        providerId: 'gemini',
+        model: 'gemini-3.5-flash',
+        reasoningEffort: 'medium',
+        systemPrompt: '',
+        language: 'zh-CN',
+        accessToken: 'gemini-secret',
+      }),
+    ]);
+
+    expect(savedByProvider.get('codex')).toBe('codex-secret');
+    expect(savedByProvider.get('gemini')).toBe('gemini-secret');
+    expect(order).toEqual(['token:codex', 'settings:codex', 'token:gemini', 'settings:gemini']);
+  });
+
+  it('unbinds old Sandbox tokens on server change and prevents concurrent probes from sending stale tokens to a new origin', async () => {
+    const { MemoryStorageArea } = await import('../persistence/test-helpers');
+    const { ChromeSettingsStore } = await import('../../src/persistence/settings-store');
+    const { ChromeCredentialStore } = await import('../../src/persistence/credential-store');
+    const { SandboxClient } = await import('../../src/sandbox/sandbox-client');
+
+    const storage = new MemoryStorageArea();
+    const settingsStore = new ChromeSettingsStore(storage);
+    const credentialStore = new ChromeCredentialStore(storage);
+    await settingsStore.save({
+      providerId: 'codex',
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      sandboxServer: 'https://old-sandbox.example.com',
+      credentialSource: 'manual',
+      authPath: '',
+    });
+    await credentialStore.setSandboxToken('old-secret-token', 'https://old-sandbox.example.com');
+
+    const sentRequests: Array<{ url: string; auth: string | null }> = [];
+    const sandboxClient = new SandboxClient(settingsStore, credentialStore, async (input, init) => {
+      sentRequests.push({
+        url: String(input),
+        auth: new Headers(init?.headers).get('Authorization'),
+      });
+      return new Response(
+        JSON.stringify({ code: 0, url: 'http://127.0.0.1:43130/#token=viewer' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const fixture = buildFixture();
+    const service = new PanelService({
+      ...fixture.dependencies,
+      settings: settingsStore,
+      credentials: credentialStore,
+    });
+
+    // 1. Changing only the Sandbox URL must unbind the old token; a probe must NOT send old-secret-token to new origin.
+    const afterUrlOnlyChange = await service.saveSettings({
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      sandboxServer: 'https://new-sandbox.example.com',
+    });
+    expect(afterUrlOnlyChange.hasSandboxToken).toBe(false);
+    await expect(sandboxClient.getConsoleUrl(new AbortController().signal)).rejects.toMatchObject({
+      code: 'AUTH',
+    });
+    expect(sentRequests).toHaveLength(0);
+
+    // 2. Restore old binding, then race a console probe right between credential update and settings.save.
+    await service.saveSettings({
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      sandboxServer: 'https://old-sandbox.example.com',
+      sandboxToken: 'old-secret-token',
+    });
+    let probeDuringSave: Promise<unknown> | undefined;
+    const realSave = settingsStore.save.bind(settingsStore);
+    vi.spyOn(settingsStore, 'save').mockImplementationOnce(async (next) => {
+      probeDuringSave = sandboxClient.getConsoleUrl(new AbortController().signal).catch((e) => e);
+      await probeDuringSave;
+      return realSave(next);
+    });
+    await service.saveSettings({
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'zh-CN',
+      sandboxServer: 'https://rotated-sandbox.example.com',
+      sandboxToken: 'rotated-secret-token',
+    });
+
+    // The racing probe must fail closed rather than sending old-secret-token to rotated origin or rotated-secret-token to old origin.
+    expect(await probeDuringSave).toMatchObject({ code: 'AUTH' });
+    expect(sentRequests).toHaveLength(0);
+
+    // After save completes, the new origin receives only the new token.
+    await expect(sandboxClient.getConsoleUrl(new AbortController().signal)).resolves.toBe(
+      'http://127.0.0.1:43130/#token=viewer',
+    );
+    expect(sentRequests).toEqual([
+      {
+        url: 'https://rotated-sandbox.example.com/console',
+        auth: 'Bearer rotated-secret-token',
+      },
+    ]);
   });
 
   it('cancels unfinished work before deleting the complete conversation aggregate', async () => {

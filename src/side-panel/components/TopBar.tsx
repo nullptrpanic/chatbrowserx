@@ -17,7 +17,9 @@ export interface TopBarProps {
   readonly sandboxConsoleStatus: SandboxConsoleStatus;
   readonly onOpenSandboxConsole: () => Promise<void>;
   readonly canClearConversation: boolean;
-  readonly onClearConversation: () => Promise<void>;
+  readonly activeConversationId?: string | null | undefined;
+  readonly conversationRevision?: number | undefined;
+  readonly onClearConversation: (conversationId?: string) => Promise<void>;
   readonly onViewChange: (view: PanelView) => void;
 }
 
@@ -31,6 +33,8 @@ export function TopBar({
   sandboxConsoleStatus,
   onOpenSandboxConsole,
   canClearConversation,
+  activeConversationId = null,
+  conversationRevision,
   onClearConversation,
   onViewChange,
 }: TopBarProps) {
@@ -63,7 +67,12 @@ export function TopBar({
         {view === 'conversation' ? (
           <>
             {canClearConversation ? (
-              <ClearConversationButton t={t} onClear={onClearConversation} />
+              <ClearConversationButton
+                t={t}
+                conversationId={activeConversationId}
+                conversationRevision={conversationRevision}
+                onClear={onClearConversation}
+              />
             ) : null}
             <IconButton label={t('newTask')} onClick={onNewTask}>
               <SquarePen size={17} />

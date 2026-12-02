@@ -123,10 +123,11 @@ export function ChatComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const textInput = useRef<HTMLTextAreaElement>(null);
   const screenshotControlRef = useRef<HTMLDivElement>(null);
+  const submittingRef = useRef(false);
   const [screenshotMenu, setScreenshotMenu] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
-  const canSend = text.trim().length > 0 || draft.items.length > 0;
+  const canSend = text.trim().length > 0 || draft.items.length > 0 || draft.importing;
   const inputLocked = taskLocked && !running;
 
   useEffect(() => {
@@ -159,17 +160,21 @@ export function ChatComposer({
 
   /** Sends the current draft only after authentication and preserves it after any failure. */
   async function submit(): Promise<void> {
-    if (!canSend || busy || inputLocked) return;
+    if (!canSend || busy || submittingRef.current || inputLocked) return;
     if (!hasToken) {
       onOpenSettings();
       return;
     }
     const sentRevision = draftRevisionRef.current;
     const sentText = text;
-    const sentAttachmentIds = draft.attachmentIds;
+    submittingRef.current = true;
     setBusy(true);
     setError(null);
     try {
+      const pending = await draft.waitForPending();
+      if (!pending.ok) return;
+      const sentAttachmentIds = pending.attachmentIds;
+      if (sentText.trim().length === 0 && sentAttachmentIds.length === 0) return;
       if (running) {
         await client.supplement(sentText, sentAttachmentIds);
       } else {
@@ -200,6 +205,7 @@ export function ChatComposer({
             : 'sendError',
       );
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }

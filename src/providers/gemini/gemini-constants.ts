@@ -35,6 +35,14 @@ export function isLegacyBudgetModel(modelId: string): boolean {
   return LEGACY_BUDGET_MODEL_PATTERN.test(normalizeGeminiModelId(modelId));
 }
 
+export function requiresThoughtSignatureForFunctionCalls(modelId: string): boolean {
+  return !isLegacyBudgetModel(modelId);
+}
+
+export function supportsGeminiToolCombination(modelId: string): boolean {
+  return /^gemini-(?:3(?:\.|-)|4-)/i.test(normalizeGeminiModelId(modelId));
+}
+
 export function isProTierModel(modelId: string): boolean {
   return PRO_TIER_MODEL_PATTERN.test(normalizeGeminiModelId(modelId));
 }

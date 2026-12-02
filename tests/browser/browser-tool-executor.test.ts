@@ -113,6 +113,70 @@ describe('BrowserToolExecutor', () => {
     expect(result.modelOutput).toBeUndefined();
   });
 
+  it('sanitizes fragments, userinfo, and sensitive query parameters across model-visible browser receipts', async () => {
+    const tabs = tabPort({
+      list: vi.fn(async () => [
+        {
+          tabId: 11,
+          windowId: 1,
+          url: 'http://127.0.0.1:43130/#token=fake-viewer-token',
+          title: 'Sandbox Console',
+          active: false,
+          controllable: true,
+        },
+        {
+          tabId: 12,
+          windowId: 1,
+          url: 'https://user:fake-pwd@portal.example.com/item?token=fake-query-token&tab=overview#secret=fake-frag',
+          title: 'Portal',
+          active: true,
+          controllable: true,
+        },
+      ]),
+      get: vi.fn(async () => ({
+        tabId: 11,
+        url: 'http://127.0.0.1:43130/#token=fake-viewer-token',
+        title: 'Sandbox Console',
+        active: true,
+      })),
+    });
+    const executor = new BrowserToolExecutor({ tabs });
+
+    const listResult = await executor.execute(
+      call('browser_list_tabs', {}),
+      new AbortController().signal,
+      { currentTabId: 12 },
+    );
+    expect(listResult.output).not.toContain('fake-viewer-token');
+    expect(listResult.output).not.toContain('fake-pwd');
+    expect(listResult.output).not.toContain('fake-query-token');
+    expect(listResult.output).not.toContain('fake-frag');
+    expect(JSON.parse(listResult.output)).toMatchObject({
+      ok: true,
+      data: {
+        tabs: [
+          expect.objectContaining({ tabId: 11, url: 'http://127.0.0.1:43130/' }),
+          expect.objectContaining({
+            tabId: 12,
+            url: 'https://portal.example.com/item?token=%5Bredacted%5D&tab=overview',
+          }),
+        ],
+      },
+    });
+
+    const switchResult = await executor.execute(
+      call('browser_switch_tab', { tabId: 11 }),
+      new AbortController().signal,
+      { currentTabId: 12 },
+    );
+    expect(switchResult.output).not.toContain('fake-viewer-token');
+    expect(JSON.parse(switchResult.output)).toMatchObject({
+      ok: true,
+      tabId: 11,
+      url: 'http://127.0.0.1:43130/',
+    });
+  });
+
   it('inspects an explicitly selected background tab without activating it', async () => {
     const observer = {
       inspect: vi.fn(async () => ({

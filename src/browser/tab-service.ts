@@ -1,3 +1,5 @@
+import { sanitizeModelVisibleUrl } from './sanitize-url';
+
 const MAX_TAB_ID = 2_147_483_647;
 const MAX_LISTED_TABS = 80;
 const MAX_TITLE_CHARACTERS = 500;
@@ -172,7 +174,10 @@ export class TabService implements BrowserTabPort {
               tab.windowId !== undefined && Number.isSafeInteger(tab.windowId)
                 ? tab.windowId
                 : null,
-            url: rawUrl === undefined ? null : bounded(rawUrl, MAX_LIST_URL_CHARACTERS),
+            url:
+              rawUrl === undefined
+                ? null
+                : sanitizeModelVisibleUrl(rawUrl, MAX_LIST_URL_CHARACTERS),
             title: bounded(tab.title, MAX_TITLE_CHARACTERS),
             active: tab.active === true,
             controllable: isControllableBrowserUrl(rawUrl),

@@ -12,7 +12,9 @@ export interface AppShellProps {
   readonly sandboxConsoleStatus: SandboxConsoleStatus;
   readonly onOpenSandboxConsole: () => Promise<void>;
   readonly canClearConversation: boolean;
-  readonly onClearConversation: () => Promise<void>;
+  readonly activeConversationId?: string | null | undefined;
+  readonly conversationRevision?: number | undefined;
+  readonly onClearConversation: (conversationId?: string) => Promise<void>;
   readonly onViewChange: (view: PanelView) => void;
   readonly children: ReactNode;
 }
@@ -27,6 +29,8 @@ export function AppShell({
   sandboxConsoleStatus,
   onOpenSandboxConsole,
   canClearConversation,
+  activeConversationId = null,
+  conversationRevision,
   onClearConversation,
   onViewChange,
   children,
@@ -42,6 +46,8 @@ export function AppShell({
         sandboxConsoleStatus={sandboxConsoleStatus}
         onOpenSandboxConsole={onOpenSandboxConsole}
         canClearConversation={canClearConversation}
+        activeConversationId={activeConversationId}
+        conversationRevision={conversationRevision}
         onClearConversation={onClearConversation}
         onViewChange={onViewChange}
       />

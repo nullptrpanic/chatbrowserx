@@ -137,9 +137,11 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
       sandboxConsoleStatus={sandboxConfigured ? state.sandboxConsoleStatus : 'hidden'}
       onOpenSandboxConsole={() => client.openSandboxConsole()}
       canClearConversation={snapshot?.conversation !== null && snapshot?.conversation !== undefined}
-      onClearConversation={() => {
+      activeConversationId={snapshot?.conversation?.id ?? null}
+      conversationRevision={state.conversationRevision}
+      onClearConversation={(conversationId) => {
         setReplyTarget(null);
-        return client.clearActiveConversation();
+        return client.clearActiveConversation(conversationId);
       }}
       onViewChange={setView}
     >
@@ -225,15 +227,16 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
         <HistoryView
           conversations={snapshot.conversations}
           activeId={snapshot.conversation?.id ?? null}
+          conversationRevision={state.conversationRevision}
           t={t}
           onSelect={(id) => {
             setReplyTarget(null);
             void client.selectConversation(id).then(() => setView('conversation'));
           }}
           onNew={newTask}
-          onClear={() => {
+          onClear={(conversationId) => {
             setReplyTarget(null);
-            return client.clearActiveConversation();
+            return client.clearActiveConversation(conversationId);
           }}
           onDelete={(id) => client.deleteConversation(id)}
         />

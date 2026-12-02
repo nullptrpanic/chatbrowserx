@@ -1,8 +1,5 @@
 import type { ReasoningEffort } from '../../shared/reasoning-effort';
-import type { ModelToolChoice, ModelToolDefinition } from '../../tools/model-tool';
 import type { ModelStreamEvent } from '../../providers/model-events';
-
-export type { ModelToolChoice, ModelToolDefinition } from '../../tools/model-tool';
 
 export type ModelReasoningEffort = ReasoningEffort;
 
@@ -50,13 +47,14 @@ export type ModelInputItem =
       readonly encryptedContent: string;
     };
 
+export type ModelMessageItem = Extract<ModelInputItem, { readonly type: 'message' }>;
+
 export interface ModelRequest {
+  readonly providerId?: string | undefined;
   readonly model: string;
   readonly reasoningEffort: ModelReasoningEffort;
   readonly systemPrompt: string;
-  readonly input: readonly ModelInputItem[];
-  readonly tools: readonly ModelToolDefinition[];
-  readonly toolChoice?: ModelToolChoice;
+  readonly input: readonly ModelMessageItem[];
 }
 
 export interface ModelProviderPort {

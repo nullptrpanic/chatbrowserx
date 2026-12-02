@@ -150,4 +150,66 @@ describe('HistoryView', () => {
     finishDelete();
     await vi.waitFor(() => expect(confirmButton).not.toBeDisabled());
   });
+
+  it('resets clear confirmation when active conversation switches from A to B so B is never accidentally cleared', async () => {
+    const onClear = vi.fn(async () => undefined);
+    const user = userEvent.setup();
+    const t = createTranslator('zh-CN');
+    const conversations = [
+      {
+        id: 'conversation_a',
+        title: 'Conversation A',
+        tabId: 7,
+        createdAt: 900,
+        updatedAt: 1_100,
+        taskStatus: 'completed' as const,
+      },
+      {
+        id: 'conversation_b',
+        title: 'Conversation B',
+        tabId: 7,
+        createdAt: 800,
+        updatedAt: 1_000,
+        taskStatus: 'completed' as const,
+      },
+    ];
+    const { rerender } = render(
+      <HistoryView
+        conversations={conversations}
+        activeId="conversation_a"
+        conversationRevision={1}
+        t={t}
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClear={onClear}
+        onDelete={vi.fn(async () => undefined)}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: '清空当前对话' }));
+    expect(screen.getByRole('button', { name: '再次点击确认清空' })).toBeVisible();
+
+    // Another window deletes A; refresh switches activeId to B.
+    rerender(
+      <HistoryView
+        conversations={conversations.slice(1)}
+        activeId="conversation_b"
+        conversationRevision={2}
+        t={t}
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClear={onClear}
+        onDelete={vi.fn(async () => undefined)}
+      />,
+    );
+
+    // Confirmation state must have been reset; clicking once must NOT clear B!
+    expect(screen.queryByRole('button', { name: '再次点击确认清空' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '清空当前对话' }));
+    expect(onClear).not.toHaveBeenCalled();
+
+    // Only a fresh second click bound to B clears B.
+    await user.click(screen.getByRole('button', { name: '再次点击确认清空' }));
+    expect(onClear).toHaveBeenCalledExactlyOnceWith('conversation_b');
+  });
 });

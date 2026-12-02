@@ -1,14 +1,32 @@
+import { normalizeSandboxServerUrl } from './settings-store';
 import { ChromeLocalStorageArea, type TrustedStorageAreaPort } from './storage-area';
 
 export interface CredentialStore {
   initialize(): Promise<void>;
   getProviderToken(key: string): Promise<string | undefined>;
   setProviderToken(key: string, value: string): Promise<void>;
-  getSandboxToken(): Promise<string | undefined>;
-  setSandboxToken(value: string): Promise<void>;
+  getSandboxToken(expectedServer?: string): Promise<string | undefined>;
+  setSandboxToken(value: string, server?: string): Promise<void>;
+  clearSandboxToken(): Promise<void>;
 }
 
 const SANDBOX_TOKEN_KEY = 'credentials.sandboxToken';
+
+interface BoundSandboxTokenRecord {
+  readonly server: string;
+  readonly token: string;
+}
+
+function isBoundSandboxTokenRecord(value: unknown): value is BoundSandboxTokenRecord {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.server === 'string' &&
+    record.server.length > 0 &&
+    typeof record.token === 'string' &&
+    record.token.trim().length > 0
+  );
+}
 
 export class ChromeCredentialStore implements CredentialStore {
   readonly #storage: TrustedStorageAreaPort;
@@ -41,14 +59,64 @@ export class ChromeCredentialStore implements CredentialStore {
     await this.#writeCredential(`credentials.${key}`, value, 'Provider Access Token');
   }
 
-  /** Reads the Sandbox Token only for trusted extension services. */
-  async getSandboxToken(): Promise<string | undefined> {
-    return this.#readCredential(SANDBOX_TOKEN_KEY, 'Sandbox Token');
+  /** Reads the Sandbox Token only when it matches the expected Sandbox server binding. */
+  async getSandboxToken(expectedServer?: string): Promise<string | undefined> {
+    try {
+      const value = (await this.#storage.get(SANDBOX_TOKEN_KEY))[SANDBOX_TOKEN_KEY];
+      if (value === undefined) return undefined;
+      if (typeof value === 'string') {
+        if (value.trim().length === 0) throw new Error('Invalid stored value.');
+        return value;
+      }
+      if (isBoundSandboxTokenRecord(value)) {
+        if (expectedServer !== undefined) {
+          let normalizedExpected: string;
+          try {
+            normalizedExpected = normalizeSandboxServerUrl(expectedServer);
+          } catch {
+            return undefined;
+          }
+          if (!normalizedExpected || value.server !== normalizedExpected) {
+            return undefined;
+          }
+        }
+        return value.token;
+      }
+      throw new Error('Invalid stored value.');
+    } catch {
+      throw new Error('Unable to read Sandbox Token.');
+    }
   }
 
-  /** Saves a nonblank Sandbox Token and redacts any lower-level storage failure. */
-  async setSandboxToken(value: string): Promise<void> {
-    await this.#writeCredential(SANDBOX_TOKEN_KEY, value, 'Sandbox Token');
+  /** Saves a nonblank Sandbox Token, optionally bound to a normalized Sandbox server URL. */
+  async setSandboxToken(value: string, server?: string): Promise<void> {
+    const normalized = value.trim();
+    if (normalized.length === 0) {
+      throw new Error('Sandbox Token must not be blank.');
+    }
+    const normalizedServer = server === undefined ? undefined : normalizeSandboxServerUrl(server);
+    const storedValue: string | BoundSandboxTokenRecord =
+      normalizedServer && normalizedServer.length > 0
+        ? { server: normalizedServer, token: normalized }
+        : normalized;
+    try {
+      await this.#storage.set({ [SANDBOX_TOKEN_KEY]: storedValue });
+    } catch {
+      throw new Error('Unable to store Sandbox Token.');
+    }
+  }
+
+  /** Unbinds and deletes the stored Sandbox Token. */
+  async clearSandboxToken(): Promise<void> {
+    try {
+      if (this.#storage.remove) {
+        await this.#storage.remove(SANDBOX_TOKEN_KEY);
+      } else {
+        await this.#storage.set({ [SANDBOX_TOKEN_KEY]: undefined });
+      }
+    } catch {
+      throw new Error('Unable to clear Sandbox Token.');
+    }
   }
 
   /**
