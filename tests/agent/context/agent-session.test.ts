@@ -437,6 +437,24 @@ describe('conversation model window', () => {
     expect(serialized).not.toContain('gemini_reasoning_0');
     expect(serialized).not.toContain('opaque-secret-blob');
     expect(serialized).not.toContain('web_search_call');
+
+    // Same-provider model switch also strips model-private signatures and encrypted reasoning.
+    const withModel: AgentSession = { ...original, modelId: 'gemini-3.5-flash' };
+    expect(migrateSessionForProvider(withModel, 'gemini', 'gemini-3.5-flash')).toBe(withModel);
+    const legacyStamped = migrateSessionForProvider(original, 'gemini', 'gemini-3.5-flash');
+    expect(legacyStamped).toEqual({ ...original, modelId: 'gemini-3.5-flash' });
+    const switchedModel = migrateSessionForProvider(withModel, 'gemini', 'gemini-4-neon');
+    expect(switchedModel.providerId).toBe('gemini');
+    expect(switchedModel.modelId).toBe('gemini-4-neon');
+    expect(switchedModel.lastInputTokens).toBeNull();
+    const switchedSerialized = JSON.stringify(switchedModel.items);
+    expect(switchedSerialized).toContain('Inspect page');
+    expect(switchedSerialized).toContain('Title: Demo');
+    expect(switchedSerialized).toContain('Done.');
+    expect(switchedSerialized).not.toContain('geminiThoughtSignature');
+    expect(switchedSerialized).not.toContain('secret-thought');
+    expect(switchedSerialized).not.toContain('opaque-secret-blob');
+    expect(switchedSerialized).not.toContain('web_search_call');
   });
 
   it('inserts a single <turn_aborted> boundary on user cancellation and strips stale Task page context across all restore paths', async () => {

@@ -293,9 +293,18 @@ function sanitizeToolResultOutput(
   return { type: 'file' as const, file: structuredClone(output.file) };
 }
 
-/** Strips provider-private state so an existing conversation can continue on another provider. */
-export function migrateSessionForProvider(session: AgentSession, providerId: string): AgentSession {
-  if (session.providerId === providerId) return session;
+/** Strips provider/model-private state so a conversation can continue on another provider or model. */
+export function migrateSessionForProvider(
+  session: AgentSession,
+  providerId: string,
+  modelId?: string,
+): AgentSession {
+  const sameProvider = session.providerId === providerId;
+  const sameModel =
+    modelId === undefined || session.modelId === undefined || session.modelId === modelId;
+  if (sameProvider && sameModel) {
+    return modelId !== undefined && session.modelId !== modelId ? { ...session, modelId } : session;
+  }
   const migrated: AgentInputItem[] = [];
   let compactionNoticeInserted = false;
 
@@ -380,6 +389,7 @@ export function migrateSessionForProvider(session: AgentSession, providerId: str
   return {
     ...session,
     providerId,
+    ...(modelId === undefined ? {} : { modelId }),
     items: migrated,
     lastInputTokens: null,
   };

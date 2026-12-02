@@ -51,6 +51,7 @@ async function fixture(
   options: {
     emitText?: boolean;
     providerId?: () => string;
+    modelId?: () => string;
     backend?: Partial<Provider>;
     partialError?: string;
     activities?: readonly ResponseStreamEvent[];
@@ -148,7 +149,10 @@ async function fixture(
     providers: {
       resolve: async () => ({
         providerId: options.providerId?.() ?? 'fixture',
-        settings: DEFAULT_APP_SETTINGS,
+        settings:
+          options.modelId === undefined
+            ? DEFAULT_APP_SETTINGS
+            : { ...DEFAULT_APP_SETTINGS, model: options.modelId() },
         provider: {
           getModel,
           listModels: async () => [],
@@ -800,6 +804,71 @@ describe('framework-backed agent runtime', () => {
       expect(secondInput).not.toContain('msg_first');
       expect(secondInput).not.toContain('web_search_call');
       expect((await f.tasks.getAgentSession(first.task.conversationId))?.providerId).toBe('second');
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it('migrates model-private signatures when switching models within the same provider and preserves prior session on first failure', async () => {
+    let modelId = 'gemini-3.5-flash';
+    const f = await fixture(
+      [
+        [
+          {
+            type: 'reasoning',
+            id: 'rs_flash',
+            content: [{ type: 'input_text', text: 'Flash reasoning.' }],
+            providerData: { encrypted_content: 'flash-encrypted-reasoning' },
+          },
+          {
+            type: 'message',
+            id: 'msg_flash',
+            role: 'assistant',
+            phase: 'final_answer',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Saved flash fact.' }],
+            providerData: { geminiThoughtSignature: 'flash-sig-1' },
+          },
+        ],
+        providerErrorFromCode('AUTH'),
+        [text('Continued seamlessly on neon.')],
+      ],
+      {
+        providerId: () => 'gemini',
+        modelId: () => modelId,
+      },
+    );
+    try {
+      const first = await f.submit('Remember flash fact.');
+      await f.executor.run(first.task.id, new AbortController().signal);
+      const afterFirst = await f.tasks.getAgentSession(first.task.conversationId);
+      expect(afterFirst?.providerId).toBe('gemini');
+      expect(afterFirst?.modelId).toBe('gemini-3.5-flash');
+
+      // Switch to another model within the same provider; first attempt fails -> old session preserved.
+      modelId = 'gemini-4-neon';
+      const failedNext = await f.submit('Continue with neon.');
+      const failedResult = await f.executor.run(failedNext.task.id, new AbortController().signal);
+      expect(failedResult.task.status).toBe('waiting_for_auth');
+      const afterFail = await f.tasks.getAgentSession(first.task.conversationId);
+      expect(afterFail?.modelId).toBe('gemini-3.5-flash');
+      expect(JSON.stringify(afterFail?.items)).toContain('flash-sig-1');
+
+      // Resume succeeds on gemini-4-neon with flash signatures stripped and conversation preserved.
+      await f.commands.resume(failedNext.task.id);
+      const retried = await f.executor.run(failedNext.task.id, new AbortController().signal);
+      expect(retried.task.status).toBe('completed');
+      const neonInput = JSON.stringify(required(f.requests.at(-1)).input);
+      expect(neonInput).toContain('Remember flash fact.');
+      expect(neonInput).toContain('Saved flash fact.');
+      expect(neonInput).toContain('Continue with neon.');
+      expect(neonInput).not.toContain('flash-sig-1');
+      expect(neonInput).not.toContain('flash-encrypted-reasoning');
+      expect(neonInput).not.toContain('msg_flash');
+
+      const afterSuccess = await f.tasks.getAgentSession(first.task.conversationId);
+      expect(afterSuccess?.providerId).toBe('gemini');
+      expect(afterSuccess?.modelId).toBe('gemini-4-neon');
     } finally {
       f.db.close();
     }

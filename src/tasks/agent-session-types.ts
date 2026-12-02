@@ -4,6 +4,7 @@ import type { ConversationId, MessageId, TaskId } from '../shared/ids';
 /** Model window, independent of the visible transcript and a task's recovery checkpoint. */
 export interface AgentSession {
   readonly providerId?: string;
+  readonly modelId?: string;
   readonly conversationId: ConversationId;
   readonly taskId: TaskId;
   readonly items: readonly AgentInputItem[];

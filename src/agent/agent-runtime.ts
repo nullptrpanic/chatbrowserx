@@ -234,10 +234,11 @@ export class AgentRuntime implements AgentRuntimePort {
         d.tasks.getAgentSession(snapshot.task.conversationId),
       ]),
     );
+    const modelId = settings.model;
     const savedSessionIsForeign =
       savedSession !== undefined &&
-      savedSession.providerId !== undefined &&
-      savedSession.providerId !== providerId;
+      ((savedSession.providerId !== undefined && savedSession.providerId !== providerId) ||
+        (savedSession.modelId !== undefined && savedSession.modelId !== modelId));
     const rebuildPortableHistory =
       savedSessionIsForeign && savedSession.items.some((item) => item.type === 'compaction');
     const savedTask =
@@ -295,10 +296,14 @@ export class AgentRuntime implements AgentRuntimePort {
         rebuildPortableHistory ? null : savedSession,
       ),
     );
-    if (savedSessionIsForeign || (session.providerId && session.providerId !== providerId)) {
-      session = migrateSessionForProvider(session, providerId);
-    } else if (session.providerId !== providerId) {
-      session = { ...session, providerId };
+    if (
+      savedSessionIsForeign ||
+      (session.providerId !== undefined && session.providerId !== providerId) ||
+      (session.modelId !== undefined && session.modelId !== modelId)
+    ) {
+      session = migrateSessionForProvider(session, providerId, modelId);
+    } else if (session.providerId !== providerId || session.modelId !== modelId) {
+      session = { ...session, providerId, modelId };
     }
     let pendingProviderMigration = savedSessionIsForeign;
     let lastPersistedSession: typeof session | null =
