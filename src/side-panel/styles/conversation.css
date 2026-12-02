@@ -14,6 +14,7 @@
   display: grid;
   overflow: hidden;
   grid-template-rows: auto auto auto minmax(0, 1fr);
+  background: var(--cbx-bg);
 }
 
 .conversation-scroller {
@@ -96,8 +97,8 @@
 .message-list {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 16px 14px 22px;
+  gap: 14px;
+  padding: 14px 12px 20px;
 }
 
 .message-item {
@@ -128,36 +129,46 @@
   border: 1px solid var(--cbx-user-border);
   border-radius: 14px 14px 4px 14px;
   background: var(--cbx-user-surface);
+  box-shadow: var(--cbx-card-shadow);
 }
 
 .message-assistant .message-bubble {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  padding: 11px 13px 10px;
+  overflow: hidden;
+  border: 1px solid var(--cbx-card-border);
+  border-radius: 14px;
+  background: var(--cbx-raised);
+  box-shadow: var(--cbx-card-shadow);
 }
 
 .message-system .message-bubble {
   padding: 9px 12px;
-  border: 1px solid var(--cbx-divider);
-  border-radius: var(--cbx-radius-md);
+  border: 1px solid var(--cbx-card-border);
+  border-radius: 14px;
   background: var(--cbx-subtle);
+  box-shadow: var(--cbx-card-shadow);
 }
 
 .message-reply-reference {
-  margin: 6px 0 8px;
+  margin: 4px 0 8px;
   padding: 6px 9px;
   overflow: hidden;
-  border-left: 2px solid var(--cbx-accent);
-  border-radius: 0 6px 6px 0;
+  border-left: 2.5px solid var(--cbx-accent);
+  border-radius: 0 7px 7px 0;
   color: var(--cbx-muted);
-  background: color-mix(in srgb, var(--cbx-subtle) 85%, transparent);
+  background: var(--cbx-reply-bg);
 }
 
-.message-reply-reference span,
+.message-reply-reference span {
+  display: block;
+  color: var(--cbx-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .message-reply-reference small {
   display: block;
+  margin-top: 2px;
   color: var(--cbx-faint);
   font-size: 11px;
 }
@@ -205,7 +216,7 @@
   border: 1px solid var(--cbx-divider);
   border-radius: 6px;
   color: var(--cbx-muted);
-  background: var(--cbx-panel);
+  background: var(--cbx-raised);
   cursor: pointer;
   font: inherit;
 }
@@ -481,6 +492,12 @@
 .message-actions button:hover {
   color: var(--cbx-text);
   background: var(--cbx-hover);
+}
+
+.message-actions button[aria-pressed='true'] {
+  color: var(--cbx-accent);
+  background: var(--cbx-accent-soft);
+  font-weight: 500;
 }
 
 .message-actions button:disabled {

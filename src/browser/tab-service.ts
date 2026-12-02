@@ -1,3 +1,4 @@
+import { throwIfAborted } from '../shared/abort';
 import { sanitizeModelVisibleUrl } from './sanitize-url';
 
 const MAX_TAB_ID = 2_147_483_647;
@@ -80,11 +81,11 @@ export interface BrowserTabState {
 }
 
 export interface BrowserTabPort {
-  list(): Promise<readonly BrowserTabSummary[]>;
+  list(priorityTabId?: number | null): Promise<readonly BrowserTabSummary[]>;
   get(tabId: number): Promise<BrowserTabState>;
   open(url: string, activate: boolean): Promise<BrowserTabState>;
   activate(tabId: number): Promise<BrowserTabState>;
-  close(tabId: number): Promise<void>;
+  close(tabId: number, signal?: AbortSignal): Promise<void>;
   navigate(tabId: number, url: string, signal?: AbortSignal): Promise<BrowserTabState>;
   reload(tabId: number, signal?: AbortSignal): Promise<BrowserTabState>;
 }
@@ -156,35 +157,42 @@ export class TabService implements BrowserTabPort {
     this.#loadTimeoutMs = timeout;
   }
 
-  async list(): Promise<readonly BrowserTabSummary[]> {
+  async list(priorityTabId?: number | null): Promise<readonly BrowserTabSummary[]> {
     let tabs: readonly BrowserTabLike[];
     try {
       tabs = await this.#api.query({});
     } catch {
       throw new BrowserTabError('BROWSER_OPERATION_FAILED', 'Browser tabs could not be listed.');
     }
-    return tabs
-      .flatMap((tab): BrowserTabSummary[] => {
-        if (tab.id === undefined || !validTabId(tab.id)) return [];
-        const rawUrl = tab.url ?? tab.pendingUrl;
-        return [
-          {
-            tabId: tab.id,
-            windowId:
-              tab.windowId !== undefined && Number.isSafeInteger(tab.windowId)
-                ? tab.windowId
-                : null,
-            url:
-              rawUrl === undefined
-                ? null
-                : sanitizeModelVisibleUrl(rawUrl, MAX_LIST_URL_CHARACTERS),
-            title: bounded(tab.title, MAX_TITLE_CHARACTERS),
-            active: tab.active === true,
-            controllable: isControllableBrowserUrl(rawUrl),
-          },
-        ];
-      })
-      .slice(0, MAX_LISTED_TABS);
+    const allTabs = tabs.flatMap((tab): BrowserTabSummary[] => {
+      if (tab.id === undefined || !validTabId(tab.id)) return [];
+      const rawUrl = tab.url ?? tab.pendingUrl;
+      return [
+        {
+          tabId: tab.id,
+          windowId:
+            tab.windowId !== undefined && Number.isSafeInteger(tab.windowId) ? tab.windowId : null,
+          url:
+            rawUrl === undefined ? null : sanitizeModelVisibleUrl(rawUrl, MAX_LIST_URL_CHARACTERS),
+          title: bounded(tab.title, MAX_TITLE_CHARACTERS),
+          active: tab.active === true,
+          controllable: isControllableBrowserUrl(rawUrl),
+        },
+      ];
+    });
+    if (allTabs.length <= MAX_LISTED_TABS) return allTabs;
+    const listed = allTabs.slice(0, MAX_LISTED_TABS);
+    if (
+      priorityTabId !== undefined &&
+      priorityTabId !== null &&
+      !listed.some((tab) => tab.tabId === priorityTabId)
+    ) {
+      const priorityTab = allTabs.find((tab) => tab.tabId === priorityTabId);
+      if (priorityTab !== undefined) {
+        return [...listed.slice(0, MAX_LISTED_TABS - 1), priorityTab];
+      }
+    }
+    return listed;
   }
 
   /** Reads one exact controllable tab without relying on window-level active state. */
@@ -214,8 +222,10 @@ export class TabService implements BrowserTabPort {
     }
   }
 
-  async close(tabId: number): Promise<void> {
+  async close(tabId: number, signal?: AbortSignal): Promise<void> {
+    if (signal) throwIfAborted(signal);
     await this.#getControllable(tabId);
+    if (signal) throwIfAborted(signal);
     try {
       await this.#api.remove(tabId);
     } catch {

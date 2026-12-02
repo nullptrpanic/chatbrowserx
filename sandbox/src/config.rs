@@ -120,6 +120,7 @@ pub(crate) enum ExecutionModeSettings {
 pub(crate) struct ExecutionSettings {
     mode: ExecutionModeSettings,
     bypass: Vec<PathBuf>,
+    resolved_targets: Vec<PathBuf>,
 }
 
 impl ExecutionSettings {
@@ -129,6 +130,10 @@ impl ExecutionSettings {
 
     pub(crate) fn bypass(&self) -> &[PathBuf] {
         &self.bypass
+    }
+
+    pub(crate) fn resolved_targets(&self) -> &[PathBuf] {
+        &self.resolved_targets
     }
 }
 
@@ -343,10 +348,51 @@ fn resolve_execution(stored: StoredExecutionSettings) -> Result<ExecutionSetting
         .collect::<Result<Vec<_>>>()?;
     bypass.sort();
     bypass.dedup();
+    let mut resolved_targets = bypass
+        .iter()
+        .map(|executable| canonicalize_with_missing(executable))
+        .collect::<Result<Vec<_>>>()?;
+    resolved_targets.sort();
+    resolved_targets.dedup();
     Ok(ExecutionSettings {
         mode: stored.mode,
         bypass,
+        resolved_targets,
     })
+}
+
+fn canonicalize_with_missing(path: &Path) -> Result<PathBuf> {
+    let normalized = normalize_absolute_path(path)?;
+    let mut missing = Vec::new();
+    let mut ancestor = normalized.as_path();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(mut resolved) => {
+                for component in missing.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                let name = ancestor.file_name().with_context(|| {
+                    format!("failed to resolve sandbox path {}", path.display())
+                })?;
+                missing.push(name.to_os_string());
+                ancestor = ancestor.parent().with_context(|| {
+                    format!("failed to resolve sandbox path {}", path.display())
+                })?;
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to resolve sandbox path {}", path.display()));
+            }
+        }
+    }
 }
 
 fn normalize_absolute_path(path: &Path) -> Result<PathBuf> {

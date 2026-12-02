@@ -2842,4 +2842,159 @@ describe('PageObserver', () => {
     expect(sessionPort.ensure).not.toHaveBeenCalled();
     expect(transport.send).not.toHaveBeenCalled();
   });
+
+  it('falls back to a full snapshot instead of returning unchanged when sibling items reorder', async () => {
+    const snapshot: BrowserSessionSnapshot = {
+      tabId: 7,
+      generation: 1,
+      root: { tabId: 7 },
+      children: new Map(),
+    };
+    let order = ['item_a', 'item_b', 'item_c'];
+    const labels: Record<string, string> = {
+      item_a: 'Alpha',
+      item_b: 'Beta',
+      item_c: 'Gamma',
+    };
+    const backendIds: Record<string, number> = {
+      item_a: 101,
+      item_b: 102,
+      item_c: 103,
+    };
+    const transport = debuggerTransport((_session, method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            {
+              nodeId: 'root',
+              ignored: false,
+              role: { value: 'RootWebArea' },
+              name: { value: 'List' },
+              childIds: order,
+            },
+            ...order.map((id) => ({
+              nodeId: id,
+              parentId: 'root',
+              backendDOMNodeId: backendIds[id],
+              ignored: false,
+              role: { value: 'button' },
+              name: { value: labels[id] },
+            })),
+          ],
+        };
+      }
+      if (method === 'DOMSnapshot.captureSnapshot') return buttonDomSnapshot();
+      if (method === 'Page.getFrameTree') return mainFrameTree();
+      if (method === 'Page.getLayoutMetrics') return {};
+      if (method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [] };
+      return {};
+    });
+    let nextRef = 0;
+    const observer = new PageObserver({
+      sessions: sessions(snapshot),
+      transport,
+      content: CONTENT,
+      refs: new ElementRefStore({
+        create: () => {
+          nextRef += 1;
+          return `ref_${String(nextRef)}`;
+        },
+      }),
+    });
+
+    const first = await observer.inspect(7, 'interactive', new AbortController().signal);
+    expect((first.data.elements as Array<{ n: string }>).map((e) => e.n)).toEqual([
+      'Alpha',
+      'Beta',
+      'Gamma',
+    ]);
+
+    order = ['item_b', 'item_a', 'item_c'];
+    const reordered = await observer.inspect(7, 'interactive', new AbortController().signal, {
+      since: first.data.snapshot as string,
+    });
+
+    expect(reordered.data.unchanged).toBeUndefined();
+    expect(reordered.data).not.toHaveProperty('base');
+    expect((reordered.data.elements as Array<{ n: string }>).map((e) => e.n)).toEqual([
+      'Beta',
+      'Alpha',
+      'Gamma',
+    ]);
+  });
+
+  it('falls back to a full snapshot when removing a plain text node whose internal key was never disclosed', async () => {
+    const snapshot: BrowserSessionSnapshot = {
+      tabId: 7,
+      generation: 1,
+      root: { tabId: 7 },
+      children: new Map(),
+    };
+    let includeFirst = true;
+    const transport = debuggerTransport((_session, method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        const nodes = [
+          {
+            nodeId: 'root',
+            ignored: false,
+            role: { value: 'RootWebArea' },
+            name: { value: 'Lines' },
+            childIds: includeFirst ? ['line_1', 'line_2', 'line_3'] : ['line_2', 'line_3'],
+          },
+          ...(includeFirst
+            ? [
+                {
+                  nodeId: 'line_1',
+                  parentId: 'root',
+                  ignored: false,
+                  role: { value: 'StaticText' },
+                  name: { value: 'First line' },
+                },
+              ]
+            : []),
+          {
+            nodeId: 'line_2',
+            parentId: 'root',
+            ignored: false,
+            role: { value: 'StaticText' },
+            name: { value: 'Second line' },
+          },
+          {
+            nodeId: 'line_3',
+            parentId: 'root',
+            ignored: false,
+            role: { value: 'StaticText' },
+            name: { value: 'Third line' },
+          },
+        ];
+        return { nodes };
+      }
+      if (method === 'DOMSnapshot.captureSnapshot') return buttonDomSnapshot();
+      if (method === 'Page.getFrameTree') return mainFrameTree();
+      if (method === 'Page.getLayoutMetrics') return {};
+      if (method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [] };
+      return {};
+    });
+    const observer = new PageObserver({
+      sessions: sessions(snapshot),
+      transport,
+      content: CONTENT,
+      refs: new ElementRefStore({ create: () => 'unused' }),
+    });
+
+    const first = await observer.inspect(7, 'interactive', new AbortController().signal);
+    expect(JSON.stringify(first.data)).not.toContain('line_1');
+
+    includeFirst = false;
+    const second = await observer.inspect(7, 'interactive', new AbortController().signal, {
+      since: first.data.snapshot as string,
+    });
+
+    expect(second.data).not.toHaveProperty('remove');
+    expect(second.data).not.toHaveProperty('base');
+    expect((second.data.elements as Array<{ n: string }>).map((e) => e.n)).toEqual([
+      'Second line',
+      'Third line',
+    ]);
+  });
 });

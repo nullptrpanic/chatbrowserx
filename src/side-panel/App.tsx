@@ -198,6 +198,7 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
               onCancel={handleCancelTask}
               onClearTaskContext={handleClearTaskContext}
               onReply={taskLocked ? undefined : setReplyTarget}
+              replyTargetId={replyTarget?.id ?? null}
             />
           </div>
           <ChatComposer

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  TURN_ABORTED_NOTICE,
   admitSessionMessages,
   finishInterruptedCalls,
   migrateSessionForProvider,
@@ -436,5 +437,388 @@ describe('conversation model window', () => {
     expect(serialized).not.toContain('gemini_reasoning_0');
     expect(serialized).not.toContain('opaque-secret-blob');
     expect(serialized).not.toContain('web_search_call');
+  });
+
+  it('inserts a single <turn_aborted> boundary on user cancellation and strips stale Task page context across all restore paths', async () => {
+    const firstMsg: MessageRecord = {
+      ...message('msg_1'),
+      text: '12312',
+      sourceTabId: 7,
+      sourcePage: { title: 'Old Page', url: 'https://example.com/old', favIconUrl: null },
+    };
+    const secondMsg: MessageRecord = {
+      ...message('msg_2'),
+      text: '4321',
+      createdAt: 2,
+      updatedAt: 2,
+      sourceTabId: 7,
+      sourcePage: { title: 'Current Page', url: 'https://example.com/now', favIconUrl: null },
+    };
+    const cancelEvent = {
+      id: 'ev_cancel_1',
+      taskId: task.id,
+      runId: 'run_1',
+      sequence: 2,
+      type: 'status.changed' as const,
+      taskStatus: 'cancelled' as const,
+      runStatus: 'cancelled' as const,
+      reason: 'user_cancel',
+      error: null,
+      at: 2,
+    };
+    const sameTaskEvents = [
+      {
+        id: 'ev_m1',
+        taskId: task.id,
+        runId: 'run_1',
+        sequence: 1,
+        type: 'message.recorded' as const,
+        messageId: firstMsg.id,
+        role: 'user' as const,
+        at: 1,
+      },
+      cancelEvent,
+      {
+        id: 'ev_m2',
+        taskId: task.id,
+        runId: 'run_2',
+        sequence: 3,
+        type: 'message.recorded' as const,
+        messageId: secondMsg.id,
+        role: 'user' as const,
+        at: 3,
+      },
+    ];
+
+    // Path 3: full rebuild when cancelled before AgentSession was ever persisted
+    const rebuilt = await restoreAgentSession(task, [task], [firstMsg, secondMsg], {
+      getAgentSession: async () => undefined,
+      listEvents: async () => sameTaskEvents,
+      listToolResults: async () => [],
+    });
+    expect(rebuilt.items).toHaveLength(3);
+    expect(rebuilt.items[0]).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: '12312' }],
+    });
+    expect(rebuilt.items[1]).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+    });
+    expect(rebuilt.items[2]).toMatchObject({
+      type: 'message',
+      role: 'user',
+      content: [
+        { type: 'input_text', text: '4321' },
+        {
+          type: 'input_text',
+          text: expect.stringContaining('https://example.com/now'),
+        },
+      ],
+    });
+    expect(JSON.stringify(rebuilt.items).match(/Task page context:/g)).toHaveLength(1);
+    expect(rebuilt.admittedEventIds).toEqual(['ev_cancel_1']);
+
+    // Idempotent on retry/re-restore (Path 1): must not duplicate <turn_aborted>
+    const reRestored = await restoreAgentSession(
+      task,
+      [task],
+      [firstMsg, secondMsg],
+      {
+        getAgentSession: async () => rebuilt,
+        listEvents: async () => sameTaskEvents,
+        listToolResults: async () => [],
+      },
+      rebuilt,
+    );
+    expect(reRestored.items).toEqual(rebuilt.items);
+
+    // Path 1: saved session already admitted firstMsg with stale Task page context, then cancelled, then secondMsg arrives
+    const savedBeforeCancel = admitSessionMessages(empty, task, [firstMsg]);
+    expect(JSON.stringify(savedBeforeCancel.items)).toContain('https://example.com/old');
+    const restoredAfterCancel = await restoreAgentSession(
+      task,
+      [task],
+      [firstMsg, secondMsg],
+      {
+        getAgentSession: async () => savedBeforeCancel,
+        listEvents: async () => sameTaskEvents,
+        listToolResults: async () => [],
+      },
+      savedBeforeCancel,
+    );
+    const continued = admitSessionMessages(restoredAfterCancel, task, [firstMsg, secondMsg]);
+    expect(continued.items).toHaveLength(3);
+    expect(continued.items[0]).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: '12312' }],
+    });
+    expect(continued.items[1]).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+    });
+    expect(JSON.stringify(continued.items)).not.toContain('https://example.com/old');
+    expect(JSON.stringify(continued.items).match(/Task page context:/g)).toHaveLength(1);
+
+    // Path 2: cross-task saved session respects context.cleared and appends <turn_aborted> when not cleared
+    const nextTask: Task = { ...task, id: 'task_2', ordinal: 2 };
+    const crossTask = await restoreAgentSession(
+      nextTask,
+      [task, nextTask],
+      [firstMsg],
+      {
+        getAgentSession: async () => savedBeforeCancel,
+        listEvents: async (id) => (id === task.id ? [cancelEvent] : []),
+        listToolResults: async () => [],
+      },
+      savedBeforeCancel,
+    );
+    expect(crossTask.items.at(-1)).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+    });
+
+    const clearedCrossTask = await restoreAgentSession(
+      nextTask,
+      [task, nextTask],
+      [firstMsg],
+      {
+        getAgentSession: async () => savedBeforeCancel,
+        listEvents: async (id) =>
+          id === task.id
+            ? [
+                cancelEvent,
+                {
+                  id: 'ev_clear',
+                  taskId: id,
+                  runId: 'run_1',
+                  sequence: 3,
+                  type: 'context.cleared' as const,
+                  at: 3,
+                },
+              ]
+            : [],
+        listToolResults: async () => [],
+      },
+      savedBeforeCancel,
+    );
+    expect(JSON.stringify(clearedCrossTask.items)).not.toContain('<turn_aborted>');
+  });
+
+  it('keeps function_call paired with function_call_result before <turn_aborted> when cancelled mid-tool during rebuild', async () => {
+    const firstMsg = { ...message('msg_1'), text: '12312' };
+    const secondMsg = { ...message('msg_2'), text: '4321', createdAt: 2, updatedAt: 2 };
+    const restored = await restoreAgentSession(task, [task], [firstMsg, secondMsg], {
+      getAgentSession: async () => undefined,
+      listEvents: async () => [
+        {
+          id: 'ev_1',
+          taskId: task.id,
+          runId: 'run_1',
+          sequence: 1,
+          type: 'message.recorded',
+          messageId: firstMsg.id,
+          role: 'user',
+          at: 1,
+        },
+        {
+          id: 'ev_2',
+          taskId: task.id,
+          runId: 'run_1',
+          sequence: 2,
+          type: 'tool.call',
+          callId: 'call_1',
+          name: 'browser_inspect',
+          argumentsJson: '{}',
+          at: 2,
+        },
+        {
+          id: 'ev_3',
+          taskId: task.id,
+          runId: 'run_1',
+          sequence: 3,
+          type: 'status.changed',
+          taskStatus: 'cancelled',
+          runStatus: 'cancelled',
+          reason: 'user_cancel',
+          error: null,
+          at: 3,
+        },
+        {
+          id: 'ev_4',
+          taskId: task.id,
+          runId: 'run_2',
+          sequence: 4,
+          type: 'message.recorded',
+          messageId: secondMsg.id,
+          role: 'user',
+          at: 4,
+        },
+        {
+          id: 'ev_5',
+          taskId: task.id,
+          runId: 'run_2',
+          sequence: 5,
+          type: 'tool.result',
+          callId: 'call_1',
+          name: 'browser_inspect',
+          at: 5,
+        },
+      ],
+      listToolResults: async () => [
+        {
+          taskId: task.id,
+          runId: 'run_2',
+          callId: 'call_1',
+          toolName: 'browser_inspect',
+          argumentsJson: '{}',
+          output: '{"ok":false,"code":"AMBIGUOUS_MUTATION"}',
+          attachmentIds: [],
+          createdAt: 5,
+        },
+      ],
+    });
+
+    expect(restored.items.map((item) => item.type)).toEqual([
+      'message',
+      'function_call',
+      'function_call_result',
+      'message',
+      'message',
+    ]);
+    expect(restored.items[3]).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+    });
+    expect(restored.items[4]).toMatchObject({
+      role: 'user',
+      content: expect.arrayContaining([{ type: 'input_text', text: '4321' }]),
+    });
+  });
+
+  it('preserves interleaved <turn_aborted> boundaries across consecutive cancellations when an intermediate attempt never persisted a session', async () => {
+    const firstMsg: MessageRecord = {
+      ...message('msg_1'),
+      text: '12312',
+      sourceTabId: 7,
+      sourcePage: { title: 'Page 1', url: 'https://example.com/1', favIconUrl: null },
+    };
+    const secondMsg: MessageRecord = {
+      ...message('msg_2'),
+      text: 'typo-query',
+      createdAt: 2,
+      updatedAt: 2,
+      sourceTabId: 7,
+      sourcePage: { title: 'Page 2', url: 'https://example.com/2', favIconUrl: null },
+    };
+    const thirdMsg: MessageRecord = {
+      ...message('msg_3'),
+      text: '4321',
+      createdAt: 3,
+      updatedAt: 3,
+      sourceTabId: 7,
+      sourcePage: { title: 'Page 3', url: 'https://example.com/3', favIconUrl: null },
+    };
+    const savedAttempt1 = admitSessionMessages(empty, task, [firstMsg]);
+    const events = [
+      {
+        id: 'ev_1',
+        taskId: task.id,
+        runId: 'run_1',
+        sequence: 1,
+        type: 'message.recorded' as const,
+        messageId: firstMsg.id,
+        role: 'user' as const,
+        at: 1,
+      },
+      {
+        id: 'ev_cancel_1',
+        taskId: task.id,
+        runId: 'run_1',
+        sequence: 2,
+        type: 'status.changed' as const,
+        taskStatus: 'cancelled' as const,
+        runStatus: 'cancelled' as const,
+        reason: 'user_cancel',
+        error: null,
+        at: 2,
+      },
+      {
+        id: 'ev_2',
+        taskId: task.id,
+        runId: 'run_2',
+        sequence: 3,
+        type: 'message.recorded' as const,
+        messageId: secondMsg.id,
+        role: 'user' as const,
+        at: 3,
+      },
+      {
+        id: 'ev_cancel_2',
+        taskId: task.id,
+        runId: 'run_2',
+        sequence: 4,
+        type: 'status.changed' as const,
+        taskStatus: 'cancelled' as const,
+        runStatus: 'cancelled' as const,
+        reason: 'user_cancel',
+        error: null,
+        at: 4,
+      },
+      {
+        id: 'ev_3',
+        taskId: task.id,
+        runId: 'run_3',
+        sequence: 5,
+        type: 'message.recorded' as const,
+        messageId: thirdMsg.id,
+        role: 'user' as const,
+        at: 5,
+      },
+    ];
+
+    const restored = await restoreAgentSession(
+      task,
+      [task],
+      [firstMsg, secondMsg, thirdMsg],
+      {
+        getAgentSession: async () => savedAttempt1,
+        listEvents: async () => events,
+        listToolResults: async () => [],
+      },
+      savedAttempt1,
+    );
+    const continued = admitSessionMessages(restored, task, [firstMsg, secondMsg, thirdMsg]);
+
+    expect(continued.items).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '12312' }] },
+      {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+      },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'typo-query' }] },
+      {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+      },
+      expect.objectContaining({
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: '4321' },
+          { type: 'input_text', text: expect.stringContaining('https://example.com/3') },
+        ],
+      }),
+    ]);
+    expect(JSON.stringify(continued.items).match(/Task page context:/g)).toHaveLength(1);
+    expect(continued.admittedEventIds).toEqual(['ev_cancel_1', 'ev_cancel_2']);
   });
 });

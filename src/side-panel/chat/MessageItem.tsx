@@ -35,6 +35,7 @@ export interface MessageItemProps {
   readonly onCancel?: () => void;
   readonly onClearTaskContext?: ((taskId: string) => Promise<void>) | undefined;
   readonly onReply?: ((message: PanelMessage) => void) | undefined;
+  readonly replyActive?: boolean;
 }
 
 /** Renders one user, assistant, or system message with safe content and image references. */
@@ -55,6 +56,7 @@ export const MessageItem = memo(function MessageItem({
   onCancel = noop,
   onClearTaskContext,
   onReply,
+  replyActive = false,
 }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
@@ -202,23 +204,6 @@ export const MessageItem = memo(function MessageItem({
             {messageTimeFormat.format(displayedAt)}
           </time>
         </header>
-        {task !== null ? (
-          <TaskProgressCard
-            task={task}
-            attachments={attachments}
-            t={t}
-            embedded
-            interactive={taskInteractive}
-            onOpenImagePreview={onOpenImagePreview}
-            onLoadTaskDetails={onLoadTaskDetails}
-            onPause={onPause}
-            onResume={onResume}
-            onRetry={onRetry}
-            onCancel={onCancel}
-          />
-        ) : run === null || message.role !== 'assistant' ? null : (
-          <TaskRunStatusCard run={run} t={t} />
-        )}
         {message.replyTo === undefined ? null : (
           <div className="message-reply-reference">
             <span>{t('assistantMessage')}</span>
@@ -311,7 +296,7 @@ export const MessageItem = memo(function MessageItem({
               {copied ? t('copied') : t('copy')}
             </button>
             {canReply ? (
-              <button type="button" onClick={() => onReply(message)}>
+              <button type="button" aria-pressed={replyActive} onClick={() => onReply(message)}>
                 <Reply size={13} />
                 {t('reply')}
               </button>
@@ -357,6 +342,23 @@ export const MessageItem = memo(function MessageItem({
             </div>
           </div>
         ) : null}
+        {task !== null ? (
+          <TaskProgressCard
+            task={task}
+            attachments={attachments}
+            t={t}
+            embedded
+            interactive={taskInteractive}
+            onOpenImagePreview={onOpenImagePreview}
+            onLoadTaskDetails={onLoadTaskDetails}
+            onPause={onPause}
+            onResume={onResume}
+            onRetry={onRetry}
+            onCancel={onCancel}
+          />
+        ) : run === null || message.role !== 'assistant' ? null : (
+          <TaskRunStatusCard run={run} t={t} />
+        )}
       </div>
     </article>
   );

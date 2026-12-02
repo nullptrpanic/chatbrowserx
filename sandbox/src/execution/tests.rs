@@ -486,3 +486,67 @@ async fn agora_runtime_restricted_mode_passes_through_security_and_audits_exec()
         )
     }));
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn agora_runtime_rejects_spawn_when_execution_bypass_symlink_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let bin_dir = directory.path().join("bin");
+    let target_a = bin_dir.join("target-a");
+    let target_b = bin_dir.join("target-b");
+    let tool_link = bin_dir.join("tool");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::write(&target_a, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(&target_b, b"#!/bin/sh\nexit 0\n").unwrap();
+    std::os::unix::fs::symlink(&target_a, &tool_link).unwrap();
+    let config_path = directory.path().join("sandbox.json");
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec(&serde_json::json!({
+            "address": "127.0.0.1:43129",
+            "web_address": "127.0.0.1:43130",
+            "secret": "0123456789abcdef0123456789abcdef",
+            "log_file": "sandbox.log",
+            "timeout_seconds": 20,
+            "sandbox": {
+                "workspace": "workspace",
+                "log_file": "audit.jsonl",
+                "execution": {
+                    "mode": "strict",
+                    "bypass": [tool_link]
+                },
+                "filesystem": {
+                    "local": { "encrypt": "plain" }
+                },
+                "tls": "off"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let config = crate::config::Config::load(&config_path).unwrap();
+    let runtime = super::AgoraRuntime::new(config.sandbox().unwrap()).unwrap();
+    let executor = ExecutionService::new(
+        Arc::new(runtime),
+        AuditLog::in_memory(),
+        Duration::from_secs(20),
+        4096,
+        4096,
+    );
+
+    std::fs::remove_file(&tool_link).unwrap();
+    std::os::unix::fs::symlink(&target_b, &tool_link).unwrap();
+
+    let error = executor
+        .execute(ShellCommand::new("/usr/bin/true"))
+        .await
+        .expect_err("spawn must fail closed after bypass symlink retarget");
+    let ShellError::Execute(cause) = error else {
+        panic!("expected ShellError::Execute, got {error:?}");
+    };
+    assert!(
+        format!("{cause:#}")
+            .contains("execution bypass targets changed since sandbox configuration was loaded"),
+        "unexpected spawn error: {cause:#}"
+    );
+}

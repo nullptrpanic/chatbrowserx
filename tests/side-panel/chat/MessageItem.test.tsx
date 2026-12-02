@@ -716,8 +716,9 @@ describe('MessageItem', () => {
     expect(focusSpy).not.toHaveBeenCalled();
   });
 
-  it('places the embedded execution strip above the answer prose and dismisses context-clear confirmation on Escape', async () => {
+  it('docks the embedded task drawer below the answer and actions inside the card, reflects active reply state, and dismisses context-clear confirmation on Escape', async () => {
     const user = userEvent.setup();
+    const onReply = vi.fn();
     const { container } = render(
       <MessageItem
         message={{
@@ -751,17 +752,29 @@ describe('MessageItem', () => {
         taskInteractive
         attachments={attachments}
         t={t}
+        onReply={onReply}
+        replyActive
       />,
     );
 
-    const taskCard = container.querySelector('.task-card');
+    const bubble = container.querySelector('.message-bubble');
     const answerSegment = container.querySelector('.message-answer-segment');
-    expect(taskCard).not.toBeNull();
+    const actions = container.querySelector('.message-actions');
+    const taskCard = container.querySelector('.task-card.is-embedded');
+    expect(bubble).not.toBeNull();
     expect(answerSegment).not.toBeNull();
+    expect(actions).not.toBeNull();
+    expect(taskCard).not.toBeNull();
+    expect(bubble).toContainElement(taskCard as HTMLElement);
     expect(
-      (taskCard as HTMLElement).compareDocumentPosition(answerSegment as HTMLElement) &
+      (answerSegment as HTMLElement).compareDocumentPosition(actions as HTMLElement) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(
+      (actions as HTMLElement).compareDocumentPosition(taskCard as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: '回复' })).toHaveAttribute('aria-pressed', 'true');
 
     await user.click(screen.getByRole('button', { name: '清除任务上下文' }));
     expect(screen.getByRole('button', { name: '确认清除' })).toBeVisible();

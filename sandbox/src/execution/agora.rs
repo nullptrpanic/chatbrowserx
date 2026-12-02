@@ -79,6 +79,7 @@ fn build_sandbox_config(
     for executable in execution.bypass() {
         config = config.with_native_executable_passthrough(executable);
     }
+    config = config.with_expected_executable_targets(execution.resolved_targets().to_vec());
     config = match filesystem.local() {
         LocalFilesystemSettings::Plain => config.with_plain_workspace(),
         LocalFilesystemSettings::Encrypted { key } => config.with_encrypted_workspace(key),
@@ -311,5 +312,63 @@ mod tests {
         assert_eq!(remote.share(), "workspace");
         assert_eq!(remote.remote_path(), "team");
         assert_eq!(remote.username(), "openclaw");
+    }
+
+    #[test]
+    fn fails_closed_when_execution_bypass_symlink_changes_after_config_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        let bin_dir = directory.path().join("bin");
+        let target_a = bin_dir.join("target-a");
+        let target_b = bin_dir.join("target-b");
+        let tool_link = bin_dir.join("tool");
+        let hook = directory.path().join("hook.dylib");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(&target_a, b"#!/bin/sh\n").unwrap();
+        std::fs::write(&target_b, b"#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(&target_a, &tool_link).unwrap();
+        std::fs::write(&hook, []).unwrap();
+        let path = directory.path().join("sandbox.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "address": "127.0.0.1:43129",
+                "web_address": "127.0.0.1:43130",
+                "secret": SECRET,
+                "log_file": "sandbox.log",
+                "timeout_seconds": 45,
+                "sandbox": {
+                    "workspace": workspace,
+                    "log_file": "audit.jsonl",
+                    "execution": {
+                        "mode": "strict",
+                        "bypass": [tool_link]
+                    },
+                    "filesystem": {
+                        "local": { "encrypt": "plain" }
+                    },
+                    "tls": "off"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let config = Config::load(&path).unwrap();
+        let agora = super::sandbox_config(config.sandbox().unwrap(), hook).unwrap();
+
+        std::fs::remove_file(&tool_link).unwrap();
+        std::os::unix::fs::symlink(&target_b, &tool_link).unwrap();
+
+        let error = agora
+            .validate()
+            .expect_err("retargeted bypass symlink must fail validation");
+        assert!(
+            error.to_string().contains(
+                "execution bypass targets changed since sandbox configuration was loaded"
+            ),
+            "unexpected validation error: {error:#}"
+        );
     }
 }

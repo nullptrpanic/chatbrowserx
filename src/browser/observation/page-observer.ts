@@ -61,6 +61,8 @@ export interface PageObservationResult {
   readonly visualFallbackAllowed?: boolean;
   /** Internal scroll ownership, independent of the recommended initial target. */
   readonly scrollHierarchy?: PageScrollHierarchy;
+  /** Internal root document version captured alongside a screenshot; never serialized to the model. */
+  readonly documentEpoch?: string;
 }
 
 export interface PageScrollHierarchy {
@@ -103,6 +105,7 @@ interface InteractiveSnapshot {
   readonly documentEpoch: string;
   readonly elements: readonly CompactSemanticPageEntry[];
   readonly identities: readonly string[] | null;
+  readonly disclosedIdentities: ReadonlySet<string>;
   readonly coverage?: InteractiveCoverage;
 }
 
@@ -270,6 +273,13 @@ interface KeyedInteractiveDelta {
   readonly remove?: readonly string[];
 }
 
+function disclosedFullSnapshotIdentities(
+  identities: readonly string[] | null,
+): ReadonlySet<string> {
+  if (identities === null) return new Set();
+  return new Set(identities.filter((identity) => identity.startsWith('ref:')));
+}
+
 function keyedInteractiveDelta(
   previous: InteractiveSnapshot,
   current: InteractiveSnapshot,
@@ -287,6 +297,16 @@ function keyedInteractiveDelta(
   const currentByIdentity = new Map(
     current.identities.map((identity, index) => [identity, current.elements[index]]),
   );
+  const previousRetained = previous.identities.filter((identity) =>
+    currentByIdentity.has(identity),
+  );
+  const currentRetained = current.identities.filter((identity) => previousByIdentity.has(identity));
+  if (
+    previousRetained.length !== currentRetained.length ||
+    previousRetained.some((identity, index) => identity !== currentRetained[index])
+  ) {
+    return null;
+  }
   const upsert = current.identities.flatMap((identity, index) => {
     const entry = current.elements[index];
     if (!entry || JSON.stringify(previousByIdentity.get(identity)) === JSON.stringify(entry)) {
@@ -295,6 +315,9 @@ function keyedInteractiveDelta(
     return [{ k: identity, e: entry }];
   });
   const remove = previous.identities.filter((identity) => !currentByIdentity.has(identity));
+  if (remove.some((identity) => !previous.disclosedIdentities.has(identity))) {
+    return null;
+  }
   const changedIdentityCount = upsert.length + remove.length;
   if (changedIdentityCount === 0) return { unchanged: true };
   return {
@@ -789,7 +812,7 @@ export class PageObserver {
         // Extension-owned visual feedback is best-effort and must not block CDP capture.
       }
       throwIfAborted(signal);
-      const [metrics, captured, metadata] = await Promise.all([
+      const [metrics, captured, metadata, frameTree] = await Promise.all([
         transport.send<Protocol.Page.GetLayoutMetricsResponse>(
           browserSession.root,
           'Page.getLayoutMetrics',
@@ -805,8 +828,16 @@ export class PageObserver {
           },
         ),
         this.#pageMetadata(browserSession.root, transport),
+        transport
+          .send<Protocol.Page.GetFrameTreeResponse>(browserSession.root, 'Page.getFrameTree')
+          .catch(() => undefined),
       ]);
       throwIfAborted(signal);
+      const documentEpoch =
+        typeof frameTree?.frameTree?.frame?.loaderId === 'string' &&
+        frameTree.frameTree.frame.loaderId.length > 0
+          ? frameTree.frameTree.frame.loaderId
+          : undefined;
       const blob = screenshotPng(captured.data);
       // Input.dispatchMouseEvent consumes CSS pixels, not the deprecated device-pixel metrics.
       const viewport = resolveCssViewport(metrics);
@@ -835,6 +866,7 @@ export class PageObserver {
         observation: null,
         attachmentIds: [attachment.id],
         debuggerSession: 'ephemeral',
+        ...(documentEpoch === undefined ? {} : { documentEpoch }),
       };
     } finally {
       if (overlayHideAttempted) {
@@ -1281,16 +1313,17 @@ export class PageObserver {
     const snapshotId = createInteractiveSnapshotId();
     const truncated = boundedEntries.length < originalCount || structuralScope?.truncated === true;
     const previous = this.#interactiveSnapshots.get(tabId);
+    const identities = compactEntryIdentities(elements, boundedIdentities);
+    const fullDisclosedIdentities = disclosedFullSnapshotIdentities(identities);
     const current: InteractiveSnapshot = {
       id: snapshotId,
       documentEpoch: JSON.stringify(documentEpochParts),
       elements,
-      identities: compactEntryIdentities(elements, boundedIdentities),
+      identities,
+      disclosedIdentities: fullDisclosedIdentities,
       ...(coverage === undefined ? {} : { coverage }),
     };
     const visualFallbackAllowed = selectedTargets.length === 0 || hasVisualSurface;
-    if (scopedRef) this.#interactiveSnapshots.delete(tabId);
-    else this.#rememberInteractiveSnapshot(tabId, current);
     const canReturnDelta =
       !scopedRef &&
       options.since !== undefined &&
@@ -1317,7 +1350,19 @@ export class PageObserver {
         if (
           delta.unchanged === true ||
           JSON.stringify(deltaData).length < JSON.stringify(fullData).length
-        )
+        ) {
+          const currentIdentitySet = new Set(identities ?? []);
+          const deltaDisclosedIdentities = new Set<string>(fullDisclosedIdentities);
+          for (const identity of previous.disclosedIdentities) {
+            if (currentIdentitySet.has(identity)) deltaDisclosedIdentities.add(identity);
+          }
+          for (const item of delta.upsert ?? []) {
+            deltaDisclosedIdentities.add(item.k);
+          }
+          this.#rememberInteractiveSnapshot(tabId, {
+            ...current,
+            disclosedIdentities: deltaDisclosedIdentities,
+          });
           return {
             tabId,
             url: pageUrl,
@@ -1328,8 +1373,11 @@ export class PageObserver {
             visualFallbackAllowed,
             ...(scrollHierarchy === undefined ? {} : { scrollHierarchy }),
           };
+        }
       }
     }
+    if (scopedRef) this.#interactiveSnapshots.delete(tabId);
+    else this.#rememberInteractiveSnapshot(tabId, current);
     return {
       tabId,
       url: pageUrl,

@@ -7,6 +7,7 @@ import {
   pasteImageIntoEditor,
   type BrowserActionExecutorDependencies,
 } from '../../../src/browser/actions/browser-action-executor';
+import { SELECT_FUNCTION, verifyEditorFocus } from '../../../src/browser/actions/action-scripts';
 import {
   ChromeDebuggerTransport,
   type DebuggerSession,
@@ -3949,6 +3950,7 @@ describe('BrowserActionExecutor', () => {
       editor: true,
       custom: false,
       connected: true,
+      focused: false,
       value: '\u200bcaoyang.001\u200b',
     });
 
@@ -4003,6 +4005,7 @@ describe('BrowserActionExecutor', () => {
         editor: true,
         custom: true,
         connected: true,
+        focused: false,
         value: expected,
       });
     } finally {
@@ -5785,5 +5788,336 @@ describe('BrowserActionExecutor', () => {
       needsBoundaryProbe: false,
       actualDeltaY: 300,
     });
+  });
+
+  it('rejects click_point as STALE_SCREENSHOT with zero mouse events when the document loaderId changed', async () => {
+    const { executor, send } = harness({
+      responder: (_session, method) => {
+        if (method === 'Page.getFrameTree') {
+          return { frameTree: { frame: { id: 'frame-main', loaderId: 'loader-new' } } };
+        }
+        return undefined;
+      },
+    });
+
+    await expect(
+      executor.execute(
+        call('browser_click_point', {
+          tabId: 7,
+          x: 100,
+          y: 120,
+          button: 'left',
+          count: 1,
+        }),
+        new AbortController().signal,
+        { expectedDocumentEpoch: 'loader-old' },
+      ),
+    ).rejects.toMatchObject({
+      code: 'STALE_SCREENSHOT',
+    });
+
+    const mouseCalls = send.mock.calls.filter(
+      ([, method]) => method === 'Input.dispatchMouseEvent',
+    );
+    expect(mouseCalls).toHaveLength(0);
+  });
+
+  it('aborts browser_type before replacing text when focusing input A redirects focus to input B', async () => {
+    const inputA = document.createElement('input');
+    inputA.value = 'alpha';
+    const inputB = document.createElement('input');
+    inputB.value = 'keep-me';
+    inputA.addEventListener('focus', () => {
+      inputB.focus();
+    });
+    document.body.append(inputA, inputB);
+
+    try {
+      inputA.focus();
+      expect(document.activeElement).toBe(inputB);
+      expect(verifyEditorFocus.call(inputA)).toEqual({ focused: false });
+      expect(verifyEditorFocus.call(inputB)).toEqual({ focused: true });
+      expect(inspectEditorTarget.call(inputA)).toMatchObject({
+        focused: false,
+        value: 'alpha',
+      });
+    } finally {
+      inputA.remove();
+      inputB.remove();
+    }
+
+    const { executor, send } = harness({
+      responder: (_session, method, params) => {
+        if (
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.functionDeclaration === 'string' &&
+          params.functionDeclaration.includes('__chatbrowserxVerifyEditorFocus')
+        ) {
+          return { result: { type: 'object', value: { focused: false } } };
+        }
+        return undefined;
+      },
+    });
+
+    await expect(
+      executor.execute(
+        call('browser_type', {
+          tabId: 7,
+          ref: 'ref_1',
+          text: 'secret',
+          replace: true,
+          submit: false,
+        }),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      code: 'TYPE_VERIFICATION_FAILED',
+      stage: 'focus',
+    });
+
+    expect(send).not.toHaveBeenCalledWith({ tabId: 7 }, 'Input.insertText', expect.anything());
+    expect(send).not.toHaveBeenCalledWith(
+      { tabId: 7 },
+      'Input.dispatchKeyEvent',
+      expect.objectContaining({ commands: ['selectAll'] }),
+    );
+  });
+
+  it('does not accept another focused input value during type verification when target lost focus', async () => {
+    const { executor } = harness({
+      responder: (_session, method, params) => {
+        if (
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.functionDeclaration === 'string' &&
+          params.functionDeclaration.includes('__chatbrowserxEditorTargetInfo')
+        ) {
+          return {
+            result: {
+              type: 'object',
+              value: { editor: false, connected: true, focused: false, value: 'original-a' },
+            },
+          };
+        }
+        if (
+          method === 'Runtime.evaluate' &&
+          typeof params?.expression === 'string' &&
+          params.expression.includes('document.activeElement')
+        ) {
+          return { result: { type: 'string', value: 'typed-into-b' } };
+        }
+        return undefined;
+      },
+    });
+
+    await expect(
+      executor.execute(
+        call('browser_type', {
+          tabId: 7,
+          ref: 'ref_1',
+          text: 'typed-into-b',
+          replace: true,
+          submit: false,
+        }),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      code: 'TYPE_VERIFICATION_FAILED',
+    });
+  });
+
+  it('marks submit as unverified instead of submissionVerified when post-Enter readback fails', async () => {
+    let enterDispatched = false;
+    const { executor } = harness({
+      responder: (_session, method, params) => {
+        if (
+          method === 'Input.dispatchKeyEvent' &&
+          params?.type === 'keyDown' &&
+          params?.key === 'Enter'
+        ) {
+          enterDispatched = true;
+          return {};
+        }
+        if (
+          enterDispatched &&
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.functionDeclaration === 'string' &&
+          params.functionDeclaration.includes('__chatbrowserxEditorTargetInfo')
+        ) {
+          throw new Error('Transient readback failure');
+        }
+        return undefined;
+      },
+    });
+
+    const result = await executor.execute(
+      call('browser_type', {
+        tabId: 7,
+        ref: 'ref_1',
+        text: 'hello',
+        replace: true,
+        submit: true,
+      }),
+      new AbortController().signal,
+    );
+
+    expect(enterDispatched).toBe(true);
+    expect(result.data).toMatchObject({
+      action: 'type',
+      dispatched: true,
+      submitted: true,
+      submissionVerified: false,
+      submissionState: 'unverified',
+      needsInspect: true,
+      verified: false,
+    });
+  });
+
+  it('preserves existing select value and dispatches zero events when requested option does not exist', () => {
+    const select = document.createElement('select');
+    const blue = document.createElement('option');
+    blue.value = 'blue';
+    blue.textContent = 'Blue';
+    const green = document.createElement('option');
+    green.value = 'green';
+    green.textContent = 'Green';
+    select.append(blue, green);
+    document.body.append(select);
+
+    const events: string[] = [];
+    select.addEventListener('input', () => events.push('input'));
+    select.addEventListener('change', () => events.push('change'));
+
+    const runSelect = new Function('value', `return (${SELECT_FUNCTION}).call(this, value);`) as (
+      this: HTMLSelectElement,
+      value: string,
+    ) => { ok: boolean; reason?: string; value?: string };
+
+    try {
+      expect(select.selectedIndex).toBe(0);
+      expect(runSelect.call(select, 'red')).toEqual({
+        ok: false,
+        reason: 'option_not_found',
+        value: 'blue',
+      });
+      expect(select.selectedIndex).toBe(0);
+      expect(select.value).toBe('blue');
+      expect(events).toEqual([]);
+
+      expect(runSelect.call(select, '')).toEqual({
+        ok: false,
+        reason: 'option_not_found',
+        value: 'blue',
+      });
+      expect(select.selectedIndex).toBe(0);
+      expect(events).toEqual([]);
+
+      expect(runSelect.call(select, 'green')).toEqual({
+        ok: true,
+        value: 'green',
+      });
+      expect(select.selectedIndex).toBe(1);
+      expect(select.value).toBe('green');
+      expect(events).toEqual(['input', 'change']);
+    } finally {
+      select.remove();
+    }
+  });
+
+  it('remeasures drag endpoints without scrolling after revealing target, and aborts if source scrolled offscreen', async () => {
+    const dragTargets: readonly ObservedElementTarget[] = [
+      {
+        frameTargetId: null,
+        documentFrameId: 'frame-main',
+        loaderId: 'loader-1',
+        backendNodeId: 42,
+        role: 'listitem',
+        name: 'Source item',
+        state: [],
+        actions: ['click'],
+        frame: 'main',
+      },
+      {
+        frameTargetId: null,
+        documentFrameId: 'frame-main',
+        loaderId: 'loader-1',
+        backendNodeId: 43,
+        role: 'listitem',
+        name: 'Target item',
+        state: [],
+        actions: ['click'],
+        frame: 'main',
+      },
+    ];
+    let scrolledToTarget = false;
+    const { executor, send } = harness({
+      targets: dragTargets,
+      responder: (_session, method, params) => {
+        if (method === 'DOM.scrollIntoViewIfNeeded' && params?.backendNodeId === 43) {
+          scrolledToTarget = true;
+          return {};
+        }
+        if (method === 'DOM.getBoxModel') {
+          if (params?.backendNodeId === 42) {
+            // Before scrolling to target: y=20..50; after scrolling to target: shifted down to y=200..230
+            return scrolledToTarget
+              ? { model: { border: [10, 200, 110, 200, 110, 230, 10, 230] } }
+              : { model: { border: [10, 20, 110, 20, 110, 50, 10, 50] } };
+          }
+          if (params?.backendNodeId === 43) {
+            return { model: { border: [10, 400, 110, 400, 110, 430, 10, 430] } };
+          }
+        }
+        return undefined;
+      },
+    });
+
+    await executor.execute(
+      call('browser_drag', { tabId: 7, fromRef: 'ref_1', toRef: 'ref_2' }),
+      new AbortController().signal,
+    );
+
+    expect(send).toHaveBeenCalledWith(
+      { tabId: 7 },
+      'Input.dispatchMouseEvent',
+      expect.objectContaining({ type: 'mousePressed', x: 60, y: 215 }),
+    );
+    expect(send).toHaveBeenCalledWith(
+      { tabId: 7 },
+      'Input.dispatchMouseEvent',
+      expect.objectContaining({ type: 'mouseReleased', x: 60, y: 415 }),
+    );
+
+    // Case 2: revealing target scrolls source completely out of the viewport -> abort with 0 mouse events
+    let scrolledToTarget2 = false;
+    const offscreen = harness({
+      targets: dragTargets,
+      responder: (_session, method, params) => {
+        if (method === 'DOM.scrollIntoViewIfNeeded' && params?.backendNodeId === 43) {
+          scrolledToTarget2 = true;
+          return {};
+        }
+        if (method === 'DOM.getBoxModel') {
+          if (params?.backendNodeId === 42) {
+            return scrolledToTarget2
+              ? { model: { border: [10, -200, 110, -200, 110, -170, 10, -170] } }
+              : { model: { border: [10, 20, 110, 20, 110, 50, 10, 50] } };
+          }
+          if (params?.backendNodeId === 43) {
+            return { model: { border: [10, 400, 110, 400, 110, 430, 10, 430] } };
+          }
+        }
+        return undefined;
+      },
+    });
+
+    await expect(
+      offscreen.executor.execute(
+        call('browser_drag', { tabId: 7, fromRef: 'ref_1', toRef: 'ref_2' }),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'POINT_OUT_OF_VIEWPORT' });
+    expect(
+      offscreen.send.mock.calls.filter(([, method]) => method === 'Input.dispatchMouseEvent'),
+    ).toHaveLength(0);
   });
 });

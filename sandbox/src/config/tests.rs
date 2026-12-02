@@ -381,6 +381,54 @@ fn rejects_invalid_execution_options() {
 }
 
 #[test]
+fn resolves_execution_bypass_symlink_and_missing_targets() {
+    let directory = tempfile::tempdir().unwrap();
+    let real_tool = directory.path().join("real-tool");
+    let linked_tool = directory.path().join("linked-tool");
+    let missing_tool = directory.path().join("missing-dir/tool");
+    std::fs::write(&real_tool, b"#!/bin/sh\n").unwrap();
+    std::os::unix::fs::symlink(&real_tool, &linked_tool).unwrap();
+    let path = directory.path().join("sandbox.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "address": "127.0.0.1:43129",
+            "web_address": "127.0.0.1:43130",
+            "secret": SECRET,
+            "log_file": "sandbox.log",
+            "timeout_seconds": 45,
+            "sandbox": {
+                "workspace": "runtime/sandbox",
+                "log_file": "logs/audit.jsonl",
+                "execution": {
+                    "mode": "strict",
+                    "bypass": [linked_tool, missing_tool]
+                },
+                "filesystem": {
+                    "local": { "encrypt": "plain" }
+                },
+                "tls": "off"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let config = Config::load(&path).unwrap();
+    let canonical_dir = directory.path().canonicalize().unwrap();
+    let mut expected = vec![
+        canonical_dir.join("real-tool"),
+        canonical_dir.join("missing-dir/tool"),
+    ];
+    expected.sort();
+
+    assert_eq!(
+        config.sandbox().unwrap().execution().resolved_targets(),
+        expected
+    );
+}
+
+#[test]
 fn rejects_a_secret_shorter_than_32_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sandbox.json");

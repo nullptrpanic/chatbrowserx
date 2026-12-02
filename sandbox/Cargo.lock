@@ -40,7 +40,7 @@ dependencies = [
 [[package]]
 name = "agora-core"
 version = "0.1.0"
-source = "git+https://github.com/nullptrpanic/agora.git?rev=3488b482dab02a7f0fd9b47925710dc4880cf6f7#3488b482dab02a7f0fd9b47925710dc4880cf6f7"
+source = "git+https://github.com/nullptrpanic/agora.git?rev=aa29bf5db6408689744f3c289f9c30df1c061230#aa29bf5db6408689744f3c289f9c30df1c061230"
 dependencies = [
  "anyhow",
  "chrono",
@@ -54,7 +54,7 @@ dependencies = [
 [[package]]
 name = "agora-sandbox"
 version = "0.1.0"
-source = "git+https://github.com/nullptrpanic/agora.git?rev=3488b482dab02a7f0fd9b47925710dc4880cf6f7#3488b482dab02a7f0fd9b47925710dc4880cf6f7"
+source = "git+https://github.com/nullptrpanic/agora.git?rev=aa29bf5db6408689744f3c289f9c30df1c061230#aa29bf5db6408689744f3c289f9c30df1c061230"
 dependencies = [
  "agora-core",
  "anyhow",

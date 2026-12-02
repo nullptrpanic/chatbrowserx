@@ -28,6 +28,7 @@ export interface ConversationViewProps {
   readonly onCancel: () => void;
   readonly onClearTaskContext?: ((taskId: string) => Promise<void>) | undefined;
   readonly onReply?: ((message: PanelMessage) => void) | undefined;
+  readonly replyTargetId?: string | null;
 }
 
 /** Renders conversation messages, embedded durable task state, and stable near-bottom following. */
@@ -47,6 +48,7 @@ export const ConversationView = memo(function ConversationView({
   onCancel,
   onClearTaskContext,
   onReply,
+  replyTargetId = null,
 }: ConversationViewProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
@@ -190,6 +192,7 @@ export const ConversationView = memo(function ConversationView({
                 onCancel={onCancel}
                 onClearTaskContext={onClearTaskContext}
                 onReply={onReply}
+                replyActive={replyTargetId !== null && replyTargetId === message.id}
               />
             );
           })}

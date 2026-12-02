@@ -1,18 +1,20 @@
 .task-card {
   align-self: stretch;
-  padding: 11px 12px;
-  border: 1px solid var(--cbx-divider);
-  border-radius: var(--cbx-radius-md);
-  background: var(--cbx-subtle);
+  padding: 11px 13px;
+  border: 1px solid var(--cbx-card-border);
+  border-radius: 14px;
+  background: var(--cbx-raised);
+  box-shadow: var(--cbx-card-shadow);
 }
 
 .task-card.is-embedded {
-  margin: 0 0 10px;
+  margin: 10px -13px -10px;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--cbx-divider);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--cbx-subtle) 70%, var(--cbx-panel));
+  border: 0;
+  border-top: 1px solid var(--cbx-divider);
+  border-radius: 0;
+  background: var(--cbx-drawer);
   box-shadow: none;
 }
 
@@ -20,12 +22,12 @@
   display: flex;
   width: 100%;
   align-items: center;
-  padding: 7px 10px;
+  padding: 8px 13px;
   border: 0;
   color: var(--cbx-text);
   background: transparent;
   cursor: pointer;
-  gap: 7px;
+  gap: 8px;
   text-align: left;
   transition: background-color 120ms ease;
 }
@@ -130,7 +132,7 @@
 }
 
 .task-current-step {
-  margin: 7px 10px 6px;
+  margin: 7px 13px 6px;
   overflow: hidden;
   color: var(--cbx-muted);
   font-size: 11.5px;
@@ -157,7 +159,7 @@
 
 .task-detail-content {
   display: grid;
-  gap: 8px;
+  gap: 9px;
   margin: 10px 0 0;
   padding: 10px 0 0;
   border-top: 1px solid var(--cbx-divider);
@@ -165,16 +167,16 @@
 
 .task-card.is-embedded .task-detail-content {
   margin: 0;
-  padding: 10px 10px 11px;
+  padding: 10px 13px 12px;
 }
 
 .task-card.is-embedded .task-error {
-  margin: 0 10px 10px;
+  margin: 0 13px 10px;
 }
 
 .task-event-list {
   display: grid;
-  gap: 8px;
+  gap: 9px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -184,21 +186,22 @@
   display: grid;
   min-width: 0;
   align-items: start;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  gap: 6px;
+  grid-template-columns: 19px minmax(0, 1fr) auto;
+  gap: 7px;
   color: var(--cbx-muted);
   font-size: 11.5px;
 }
 
 .task-event-index {
   display: grid;
-  width: 18px;
-  height: 18px;
+  width: 19px;
+  height: 19px;
   place-items: center;
+  border: 1px solid var(--cbx-divider);
   border-radius: 50%;
-  background: var(--cbx-hover);
+  background: var(--cbx-subtle);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -253,8 +256,8 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--cbx-divider);
-  border-radius: 8px;
-  background: var(--cbx-panel);
+  border-radius: 9px;
+  background: var(--cbx-raised);
 }
 
 .task-event-list li > .task-event-supplement {
@@ -530,8 +533,8 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--cbx-divider);
-  border-radius: 8px;
-  background: var(--cbx-panel);
+  border-radius: 9px;
+  background: var(--cbx-raised);
 }
 
 .process-message .message-markdown {
@@ -682,7 +685,7 @@
 
 .task-card.is-embedded .task-controls {
   margin: 0;
-  padding: 0 10px 10px;
+  padding: 0 13px 10px;
 }
 
 .task-controls button {

@@ -45,6 +45,7 @@ import {
   SCROLL_ELEMENT_FUNCTION,
   SELECT_FUNCTION,
   STAGE_SYSTEM_CLIPBOARD_IMAGE_FUNCTION,
+  VERIFY_EDITOR_FOCUS_FUNCTION,
   findImageFileInputTrigger,
   inspectEditorTarget,
   pasteImageIntoEditor,
@@ -133,6 +134,7 @@ export interface BrowserScrollTargetSize {
 export interface BrowserActionExecutionContext {
   readonly containingTarget?: string;
   readonly revealTarget?: boolean;
+  readonly expectedDocumentEpoch?: string;
 }
 
 export interface BrowserActionPort {
@@ -173,6 +175,7 @@ export type BrowserActionErrorCode =
   | 'ACTION_STATE_UNAVAILABLE'
   | 'ACTION_TARGET_OBSCURED'
   | 'POINT_OUT_OF_VIEWPORT'
+  | 'STALE_SCREENSHOT'
   | 'HISTORY_UNAVAILABLE'
   | 'WAIT_TIMEOUT'
   | 'TYPE_VERIFICATION_FAILED';
@@ -732,6 +735,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
         await this.#dependencies.transport.send(targetSession, 'DOM.focus', {
           backendNodeId: target.reference.backendNodeId,
         });
+        await this.#assertTargetFocused(target);
         if (value.replace) {
           await this.#selectAll(targetSession);
           if (value.text.length === 0) {
@@ -778,6 +782,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
             );
           }
         }
+        let submissionState: 'verified' | 'unverified' | undefined;
         if (value.submit) {
           const beforeSubmitUrl = await this.#currentUrl(snapshot.root);
           if (trustedInput && value.text.length > 0) {
@@ -789,7 +794,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
             code: 'Enter',
             modifiers: 0,
           });
-          await this.#verifySubmittedInput(
+          submissionState = await this.#verifySubmittedInput(
             target,
             value.text,
             value.replace,
@@ -804,9 +809,15 @@ export class BrowserActionExecutor implements BrowserActionPort {
           dispatched: true,
           replaced: value.replace,
           submitted: value.submit,
-          ...(value.submit ? { submissionVerified: true } : {}),
+          ...(value.submit
+            ? {
+                submissionVerified: submissionState === 'verified',
+                submissionState,
+                ...(submissionState === 'unverified' ? { needsInspect: true } : {}),
+              }
+            : {}),
           strategy: trustedInput ? 'trusted_input' : 'cdp_ref',
-          verified: true,
+          verified: !value.submit || submissionState === 'verified',
           verification: inputVerification(verifiedValue, value.text),
         };
         targetPresent = true;
@@ -1151,12 +1162,20 @@ export class BrowserActionExecutor implements BrowserActionPort {
             'A drag cannot cross browser frame targets.',
           );
         }
+        const [remeasuredFrom, remeasuredTo] = await Promise.all([
+          this.#remeasureVisibleElementTarget(from),
+          this.#remeasureVisibleElementTarget(to),
+        ]);
+        const [fromPoint, toPoint] = await Promise.all([
+          this.#actionablePoint(remeasuredFrom),
+          this.#actionablePoint(remeasuredTo),
+        ]);
         const [fromPointer, toPointer] = await Promise.all([
-          this.#pointerPoint(snapshot, from.session, from.point),
-          this.#pointerPoint(snapshot, to.session, to.point),
+          this.#pointerPoint(snapshot, from.session, fromPoint),
+          this.#pointerPoint(snapshot, to.session, toPoint),
         ]);
         await this.#showPointer(tabId, toPointer, fromPointer, 'drag');
-        await this.#drag(from.session, from.point, to.point);
+        await this.#drag(from.session, fromPoint, toPoint);
         data = { action: 'drag', dispatched: true };
         targetPresent = true;
         break;
@@ -1179,6 +1198,9 @@ export class BrowserActionExecutor implements BrowserActionPort {
           button: 'left' | 'right';
           count: 1 | 2;
         }>(call);
+        if (context?.expectedDocumentEpoch !== undefined) {
+          await this.#assertDocumentEpoch(snapshot.root, context.expectedDocumentEpoch);
+        }
         const point = { x: value.x, y: value.y };
         await this.#validatePoint(snapshot.root, point);
         await this.#showPointer(tabId, point, point, value.count === 2 ? 'double_click' : 'click');
@@ -1199,6 +1221,9 @@ export class BrowserActionExecutor implements BrowserActionPort {
           toX: number;
           toY: number;
         }>(call);
+        if (context?.expectedDocumentEpoch !== undefined) {
+          await this.#assertDocumentEpoch(snapshot.root, context.expectedDocumentEpoch);
+        }
         const from = { x: value.fromX, y: value.fromY };
         const to = { x: value.toX, y: value.toY };
         await this.#validatePoint(snapshot.root, from);
@@ -2019,6 +2044,63 @@ export class BrowserActionExecutor implements BrowserActionPort {
     }
   }
 
+  /** Re-measures an already prepared element without scrolling so drag endpoints stay accurate. */
+  async #remeasureVisibleElementTarget(
+    target: PreparedElementTarget,
+  ): Promise<PreparedElementTarget> {
+    let model: Protocol.DOM.GetBoxModelResponse;
+    let metrics: Protocol.Page.GetLayoutMetricsResponse;
+    try {
+      [model, metrics] = await Promise.all([
+        this.#dependencies.transport.send<Protocol.DOM.GetBoxModelResponse>(
+          target.session,
+          'DOM.getBoxModel',
+          { backendNodeId: target.reference.backendNodeId },
+        ),
+        this.#dependencies.transport.send<Protocol.Page.GetLayoutMetricsResponse>(
+          target.session,
+          'Page.getLayoutMetrics',
+        ),
+      ]);
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
+      throw new ElementRefStoreError('STALE_REF', 'The drag target is no longer available.');
+    }
+    const pageBounds = quadRect(model.model.border);
+    if (!pageBounds) {
+      throw new BrowserActionError(
+        'POINT_OUT_OF_VIEWPORT',
+        'The drag endpoint is no longer visible in the viewport.',
+      );
+    }
+    const viewport = resolveCssViewport(metrics);
+    if (!viewport) {
+      throw new BrowserActionError(
+        'ACTION_STATE_UNAVAILABLE',
+        'Frame viewport metrics are unavailable for drag verification.',
+      );
+    }
+    const left = Math.max(0, pageBounds.x);
+    const top = Math.max(0, pageBounds.y);
+    const right = Math.min(viewport.clientWidth, pageBounds.x + pageBounds.width);
+    const bottom = Math.min(viewport.clientHeight, pageBounds.y + pageBounds.height);
+    if (right <= left || bottom <= top) {
+      throw new BrowserActionError(
+        'POINT_OUT_OF_VIEWPORT',
+        'The drag endpoint scrolled outside the viewport before dragging.',
+      );
+    }
+    return {
+      reference: target.reference,
+      session: target.session,
+      point: {
+        x: (left + right) / 2,
+        y: (top + bottom) / 2,
+      },
+      rect: { x: left, y: top, width: right - left, height: bottom - top },
+    };
+  }
+
   async #refreshElementReference(
     session: DebuggerSession,
     reference: ResolvedElementRef,
@@ -2100,7 +2182,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
     session: DebuggerSession,
     objectId: string | undefined,
   ): Promise<EditorTargetInfo> {
-    if (!objectId) return { editor: false, custom: false, value: '' };
+    if (!objectId) return { editor: false, custom: false, readFailed: true, value: '' };
     const response =
       await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
         session,
@@ -2112,22 +2194,79 @@ export class BrowserActionExecutor implements BrowserActionPort {
           returnByValue: true,
         },
       );
+    if (response.exceptionDetails !== undefined) {
+      return { editor: false, custom: false, readFailed: true, value: '' };
+    }
     const value = response.result.value as
       | {
           readonly editor?: unknown;
           readonly custom?: unknown;
           readonly connected?: unknown;
+          readonly focused?: unknown;
           readonly value?: unknown;
         }
       | undefined;
     return {
-      editor: response.exceptionDetails === undefined && value?.editor === true,
-      custom: response.exceptionDetails === undefined && value?.custom === true,
-      ...(response.exceptionDetails === undefined && typeof value?.connected === 'boolean'
-        ? { connected: value.connected }
-        : {}),
+      editor: value?.editor === true,
+      custom: value?.custom === true,
+      ...(typeof value?.connected === 'boolean' ? { connected: value.connected } : {}),
+      ...(typeof value?.focused === 'boolean' ? { focused: value.focused } : {}),
       value: typeof value?.value === 'string' ? clipEditorValue(value.value) : '',
     };
+  }
+
+  async #assertDocumentEpoch(
+    rootSession: DebuggerSession,
+    expectedDocumentEpoch: string,
+  ): Promise<void> {
+    const frameTree = await this.#dependencies.transport.send<Protocol.Page.GetFrameTreeResponse>(
+      rootSession,
+      'Page.getFrameTree',
+    );
+    const currentLoaderId = frameTree.frameTree.frame.loaderId;
+    if (currentLoaderId !== expectedDocumentEpoch) {
+      throw new BrowserActionError(
+        'STALE_SCREENSHOT',
+        'The page navigated after the screenshot was captured.',
+      );
+    }
+  }
+
+  async #assertTargetFocused(target: PreparedElementTarget): Promise<void> {
+    let focused: boolean | undefined;
+    try {
+      focused = await this.#withElementObject(
+        target.session,
+        target.reference.backendNodeId,
+        async (objectId) => {
+          if (!objectId) return undefined;
+          const response =
+            await this.#dependencies.transport.send<Protocol.Runtime.CallFunctionOnResponse>(
+              target.session,
+              'Runtime.callFunctionOn',
+              {
+                objectId,
+                functionDeclaration: VERIFY_EDITOR_FOCUS_FUNCTION,
+                awaitPromise: false,
+                returnByValue: true,
+              },
+            );
+          if (response.exceptionDetails !== undefined) return undefined;
+          const result = response.result.value as { readonly focused?: unknown } | undefined;
+          return typeof result?.focused === 'boolean' ? result.focused : undefined;
+        },
+      );
+    } catch (error) {
+      if (isFatalDebuggerError(error)) throw error;
+      return;
+    }
+    if (focused === false) {
+      throw new BrowserActionError(
+        'TYPE_VERIFICATION_FAILED',
+        'Focus did not remain on the target input.',
+        'focus',
+      );
+    }
   }
 
   async #editorTargetInfo(
@@ -2504,6 +2643,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
     target: PreparedElementTarget,
   ): Promise<string> {
     if (replace) {
+      await this.#assertTargetFocused(target);
       await this.#selectAll(session);
       await this.#dispatchKey(session, {
         kind: 'key',
@@ -2522,8 +2662,9 @@ export class BrowserActionExecutor implements BrowserActionPort {
         const candidate = normalizeInputValue(exact.value);
         verified = verifiesInput(candidate, expected, replace, before);
         if (verified) verifiedValue = candidate;
+        const focusBelongsToTarget = exact.focused !== false;
         try {
-          if (!verified) {
+          if (!verified && focusBelongsToTarget) {
             const response =
               await this.#dependencies.transport.send<Protocol.Runtime.EvaluateResponse>(
                 session,
@@ -2541,7 +2682,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
           if (isFatalDebuggerError(error, signal)) throw error;
           // Some targets do not expose a usable main execution context; AX remains the fallback.
         }
-        if (!verified) {
+        if (!verified && focusBelongsToTarget) {
           const tree =
             await this.#dependencies.transport.send<Protocol.Accessibility.GetFullAXTreeResponse>(
               session,
@@ -2637,7 +2778,7 @@ export class BrowserActionExecutor implements BrowserActionPort {
     );
   }
 
-  /** Requires submitted text to leave the editable surface or trigger navigation before reporting mutation success. */
+  /** Requires submitted text to leave the editable surface or trigger navigation; read errors stay unverified. */
   async #verifySubmittedInput(
     target: PreparedElementTarget,
     text: string,
@@ -2646,34 +2787,44 @@ export class BrowserActionExecutor implements BrowserActionPort {
     beforeSubmitUrl: string | null,
     rootSession: DebuggerSession,
     signal: AbortSignal,
-  ): Promise<void> {
-    if (text.length === 0) return;
+  ): Promise<'verified' | 'unverified'> {
+    const navigatedAfterSubmit = async (): Promise<boolean> => {
+      if (beforeSubmitUrl === null) return false;
+      const currentUrl = await this.#currentUrl(rootSession);
+      return currentUrl !== null && currentUrl !== beforeSubmitUrl;
+    };
+    if (text.length === 0) {
+      return (await navigatedAfterSubmit()) ? 'verified' : 'unverified';
+    }
     const expected = normalizeInputValue(text);
     const settleDeadline = Date.now() + INPUT_SETTLE_TIMEOUT_MS;
-    const submitted = await (async (): Promise<boolean> => {
+    const outcome = await (async (): Promise<'verified' | 'unverified' | 'unchanged'> => {
       try {
         return await this.#withElementObject(
           target.session,
           target.reference.backendNodeId,
           async (objectId) => {
+            if (!objectId) {
+              return (await navigatedAfterSubmit()) ? 'verified' : 'unverified';
+            }
             let polling = true;
             do {
               throwIfAborted(signal);
               let observed: string;
               try {
-                const exact = await this.#editorTargetInfo(target, objectId);
-                if (exact.connected === false) return true;
-                if (exact.connected === true && !exact.editor) return true;
+                const exact = await this.#editorTargetInfoForObject(target.session, objectId);
+                if (exact.readFailed) {
+                  return (await navigatedAfterSubmit()) ? 'verified' : 'unverified';
+                }
+                if (exact.connected === false) return 'verified';
+                if (exact.connected === true && !exact.editor) return 'verified';
                 observed = normalizeInputValue(exact.value);
               } catch (error) {
                 if (isFatalDebuggerError(error, signal)) throw error;
-                return true;
+                return (await navigatedAfterSubmit()) ? 'verified' : 'unverified';
               }
-              if (!verifiesInput(observed, expected, replace, before)) return true;
-              if (beforeSubmitUrl !== null) {
-                const currentUrl = await this.#currentUrl(rootSession);
-                if (currentUrl !== null && currentUrl !== beforeSubmitUrl) return true;
-              }
+              if (!verifiesInput(observed, expected, replace, before)) return 'verified';
+              if (await navigatedAfterSubmit()) return 'verified';
               if (Date.now() >= settleDeadline) {
                 polling = false;
               } else {
@@ -2683,15 +2834,15 @@ export class BrowserActionExecutor implements BrowserActionPort {
                 );
               }
             } while (polling);
-            return false;
+            return 'unchanged';
           },
         );
       } catch (error) {
         if (isFatalDebuggerError(error, signal)) throw error;
-        return true;
+        return (await navigatedAfterSubmit()) ? 'verified' : 'unverified';
       }
     })();
-    if (submitted) return;
+    if (outcome !== 'unchanged') return outcome;
     throw new BrowserActionError(
       'ACTION_STATE_MISMATCH',
       'The submitted editable still contains the requested text.',

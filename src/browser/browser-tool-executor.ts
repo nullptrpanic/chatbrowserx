@@ -798,13 +798,13 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     this.#dependencies = dependencies;
   }
 
-  #clearObservationCaches(tabId?: number): void {
-    this.#tabState.clearObservationCaches(tabId);
-  }
-
   resetObservationBaselines(): void {
     this.#tabState.clearObservationCaches();
     this.#dependencies.observer?.invalidateInteractiveSnapshots?.();
+  }
+
+  invalidateTab(tabId: number): void {
+    this.#tabState.invalidateNavigation(tabId);
   }
 
   async release(sessionOwnerId: string): Promise<void> {
@@ -846,7 +846,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       let modelAttachmentIds: readonly string[] | undefined;
       switch (call.operation) {
         case 'list_tabs': {
-          const tabs = await this.#dependencies.tabs.list();
+          const tabs = await this.#dependencies.tabs.list(context?.currentTabId);
           const currentTabId =
             tabs.find((tab) => tab.tabId === context?.currentTabId)?.tabId ?? null;
           output = {
@@ -874,7 +874,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         }
         case 'close_tab': {
           const targetTabId = tabId(call.arguments);
-          await this.#dependencies.tabs.close(targetTabId);
+          await this.#dependencies.tabs.close(targetTabId, signal);
           this.#tabState.clearTab(targetTabId);
           this.#dependencies.refs?.invalidate(targetTabId);
           this.#dependencies.observer?.invalidateTab?.(targetTabId);
@@ -892,7 +892,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           const input = call.arguments as { readonly url: string };
           const targetTabId = requiredTaskTabId(taskTarget);
           const tab = await this.#dependencies.tabs.navigate(targetTabId, input.url, signal);
-          this.#clearObservationCaches(targetTabId);
+          this.#tabState.invalidateNavigation(targetTabId);
           this.#dependencies.refs?.invalidate(targetTabId);
           this.#dependencies.observer?.invalidateTab?.(targetTabId);
           output = success(tab, { title: tab.title, active: tab.active });
@@ -911,7 +911,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             break;
           }
           const tab = await this.#dependencies.tabs.reload(targetTabId, signal);
-          this.#clearObservationCaches(targetTabId);
+          this.#tabState.invalidateNavigation(targetTabId);
           this.#dependencies.refs?.invalidate(targetTabId);
           this.#dependencies.observer?.invalidateTab?.(targetTabId);
           if (recovery) {
@@ -970,6 +970,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           if (input.mode !== 'content') {
             await this.#retainRunner(targetTabId, context?.sessionOwnerId);
           }
+          const captureEpoch = this.#tabState.navigationEpoch(targetTabId);
           const observed: PageObservationResult =
             input.since === undefined && !input.ref
               ? await this.#dependencies.observer.inspect(targetTabId, input.mode, signal)
@@ -978,12 +979,23 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
                   ...(input.ref ? { ref: input.ref } : {}),
                 });
           if (input.mode === 'interactive' || input.mode === 'interactive_deep') {
-            this.#rememberInteractiveObservation(targetTabId, observed);
+            if (this.#tabState.navigationEpoch(targetTabId) === captureEpoch) {
+              this.#rememberInteractiveObservation(targetTabId, observed);
+            }
           }
           if (input.mode === 'screenshot') {
             const scale = screenshotCoordinateScale(observed.data);
-            if (scale === null) this.#tabState.screenshotScales.delete(targetTabId);
-            else this.#tabState.screenshotScales.set(targetTabId, scale);
+            if (scale === null || this.#tabState.navigationEpoch(targetTabId) !== captureEpoch) {
+              this.#tabState.screenshotScales.delete(targetTabId);
+            } else {
+              this.#tabState.screenshotScales.set(targetTabId, {
+                ...scale,
+                navigationEpoch: captureEpoch,
+                ...(observed.documentEpoch === undefined
+                  ? {}
+                  : { documentEpoch: observed.documentEpoch }),
+              });
+            }
             this.#tabState.stateMismatchFallbackByTab.delete(targetTabId);
           }
           output = {
@@ -1110,7 +1122,12 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           const screenshotScale = this.#tabState.screenshotScales.get(targetTabId);
           const coordinateAction =
             call.operation === 'click_point' || call.operation === 'drag_point';
-          if (coordinateAction && screenshotScale === undefined) {
+          const screenshotStale =
+            screenshotScale === undefined ||
+            (screenshotScale.navigationEpoch !== undefined &&
+              screenshotScale.navigationEpoch !== this.#tabState.navigationEpoch(targetTabId));
+          if (coordinateAction && screenshotStale) {
+            this.#tabState.screenshotScales.delete(targetTabId);
             output = failure(
               'STALE_SCREENSHOT',
               'The screenshot no longer represents the current page state. Take a new screenshot before using coordinates.',
@@ -1123,9 +1140,12 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
             mapScreenshotCoordinates(call, screenshotScale),
             targetTabId,
           );
+          const expectedDocumentEpoch = coordinateAction
+            ? screenshotScale?.documentEpoch
+            : undefined;
           this.#tabState.screenshotScales.delete(targetTabId);
           await this.#retainRunner(targetTabId, context?.sessionOwnerId);
-          let action = await this.#executeAction(boundCall, signal);
+          let action = await this.#executeAction(boundCall, signal, expectedDocumentEpoch);
           if (action.failure !== undefined) {
             const normalized = failureFor(action.failure);
             if (normalized.code === 'ACTION_STATE_MISMATCH') {
@@ -1536,7 +1556,11 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     }
   }
 
-  #executeAction(call: ParsedBrowserToolCall, signal: AbortSignal): Promise<BrowserActionResult> {
+  #executeAction(
+    call: ParsedBrowserToolCall,
+    signal: AbortSignal,
+    expectedDocumentEpoch?: string,
+  ): Promise<BrowserActionResult> {
     const actions = this.#dependencies.actions;
     if (!actions) throw new Error('Browser actions are unavailable.');
     if (call.operation === 'scroll') {
@@ -1552,6 +1576,9 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
           revealTarget: false,
         });
       }
+    }
+    if (expectedDocumentEpoch !== undefined) {
+      return actions.execute(call, signal, { expectedDocumentEpoch });
     }
     return actions.execute(call, signal);
   }
@@ -1616,6 +1643,7 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       }
     }
 
+    let droppedObservation = false;
     while (scrollCanContinue(segmentData)) {
       throwIfAborted(signal);
       if (segments >= MAX_SCROLL_SEGMENTS_PER_CALL) {
@@ -1676,28 +1704,30 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         continuationLimited = 'observation_unavailable';
         break;
       }
-      const observed = await this.#observeAfterAction(tabId_, baseSnapshot, signal, runnerId);
-      if (observed === null) {
+      const captured = await this.#captureAfterAction(tabId_, baseSnapshot, signal, runnerId);
+      if (captured === null) {
         continuationLimited = 'observation_unavailable';
         break;
       }
+      const observed = captured.data;
       const nextSegmentBytes =
-        JSON.stringify(observations).length + JSON.stringify(observed).length + 1;
-      if (
-        observations.length > 0 &&
-        nextSegmentBytes >
-          MAX_SCROLL_OBSERVATION_CHARACTERS - RESERVED_SCROLL_OBSERVATION_CHARACTERS
-      ) {
+        observations.length === 0
+          ? JSON.stringify([observed]).length
+          : JSON.stringify(observations).length + JSON.stringify(observed).length + 1;
+      if (observations.length > 0 && nextSegmentBytes > MAX_SCROLL_OBSERVATION_CHARACTERS) {
+        droppedObservation = true;
         continuationLimited = 'evidence_budget';
         break;
       }
+      this.#rememberInteractiveObservation(tabId_, captured);
       observations.push(observed);
     }
 
     return {
       action,
       observations,
-      verificationUnavailable: continuationLimited === 'observation_unavailable',
+      verificationUnavailable:
+        continuationLimited === 'observation_unavailable' || droppedObservation,
       data: {
         ...segmentData,
         deltaX: requested.deltaX,
@@ -1765,8 +1795,15 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     const contentKeys = new Set<string>();
     let previousContentKey: string | null = null;
 
+    const softTraversalBudget =
+      MAX_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS -
+      RESERVED_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS;
     while (segments < input.maxSegments) {
       throwIfAborted(signal);
+      if (observations.length > 0 && JSON.stringify(observations).length > softTraversalBudget) {
+        stopReason = 'evidence_budget';
+        break;
+      }
       const hierarchy = this.#tabState.scrollHierarchyByTab.get(tabId_);
       const followsPageHierarchy =
         hierarchy !== undefined &&
@@ -1890,23 +1927,28 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         stopReason = 'observation_unavailable';
         break;
       }
-      const observed = await this.#observeAfterAction(tabId_, baseSnapshot, signal, runnerId);
-      if (observed === null) {
+      const captured = await this.#captureAfterAction(tabId_, baseSnapshot, signal, runnerId);
+      if (captured === null) {
         verificationUnavailable = true;
         stopReason = 'observation_unavailable';
         break;
       }
-      const maxTraversalObservationBudget =
-        MAX_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS -
-        RESERVED_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS;
+      const observed = captured.data;
+      const nextObservationCharacters =
+        observations.length === 0
+          ? JSON.stringify([observed]).length
+          : JSON.stringify(observations).length + JSON.stringify(observed).length + 1;
       if (
         observations.length > 0 &&
-        JSON.stringify(observations).length + JSON.stringify(observed).length + 1 >
-          maxTraversalObservationBudget
+        nextObservationCharacters > MAX_SCROLL_TRAVERSAL_OBSERVATION_CHARACTERS
       ) {
+        // Cannot fit even within the reserved headroom. Keep interactiveSnapshotByTab at the
+        // last delivered snapshot so subsequent deltas never reference this undelivered screen.
+        verificationUnavailable = true;
         stopReason = 'evidence_budget';
         break;
       }
+      this.#rememberInteractiveObservation(tabId_, captured);
       observations.push(observed);
       latestSnapshot = interactiveSnapshotId(observed);
       if (latestSnapshot === null) {
@@ -1957,12 +1999,12 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
         stopReason = 'no_progress';
         break;
       }
-      if (JSON.stringify(observations).length > maxTraversalObservationBudget) {
-        stopReason = 'evidence_budget';
-        break;
-      }
       if (segments >= input.maxSegments) {
         stopReason = 'segment_limit';
+        break;
+      }
+      if (JSON.stringify(observations).length > softTraversalBudget) {
+        stopReason = 'evidence_budget';
         break;
       }
     }
@@ -2035,12 +2077,12 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
     };
   }
 
-  async #observeAfterAction(
+  async #captureAfterAction(
     tabId_: number,
     baseSnapshot: string,
     signal: AbortSignal,
     runnerId: string | undefined,
-  ): Promise<Readonly<Record<string, unknown>> | null> {
+  ): Promise<PageObservationResult | null> {
     const observer = this.#dependencies.observer;
     if (!observer) return null;
     try {
@@ -2048,13 +2090,24 @@ export class BrowserToolExecutor implements BrowserExecutionPort {
       const observed = await observer.inspect(tabId_, 'interactive', signal, {
         since: baseSnapshot,
       });
-      this.#rememberInteractiveObservation(tabId_, observed);
-      return observed.data;
+      return observed ?? null;
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
       // The mutation already completed. Surface observation loss without replaying it.
       return null;
     }
+  }
+
+  async #observeAfterAction(
+    tabId_: number,
+    baseSnapshot: string,
+    signal: AbortSignal,
+    runnerId: string | undefined,
+  ): Promise<Readonly<Record<string, unknown>> | null> {
+    const observed = await this.#captureAfterAction(tabId_, baseSnapshot, signal, runnerId);
+    if (observed === null) return null;
+    this.#rememberInteractiveObservation(tabId_, observed);
+    return observed.data;
   }
 
   async #observeFailureState(

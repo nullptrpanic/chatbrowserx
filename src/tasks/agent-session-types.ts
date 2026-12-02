@@ -9,5 +9,7 @@ export interface AgentSession {
   readonly items: readonly AgentInputItem[];
   /** Inputs admitted from the current task, including supplements, exactly once. */
   readonly admittedMessageIds: readonly MessageId[];
+  /** Lifecycle events (such as user cancellation boundaries) admitted for the current task. */
+  readonly admittedEventIds?: readonly string[];
   readonly lastInputTokens: number | null;
 }

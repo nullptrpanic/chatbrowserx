@@ -4427,4 +4427,386 @@ describe('BrowserToolExecutor', () => {
     expect(observer.invalidateTab).toHaveBeenCalledTimes(2);
     expect(sessions.forgetTab).toHaveBeenCalledWith(7);
   });
+
+  it('invalidates cached screenshot coordinates on external navigation and during in-flight screenshot capture', async () => {
+    let resolveInFlight!: (value: {
+      tabId: number;
+      url: string;
+      data: Record<string, unknown>;
+      observation: Record<string, unknown>;
+      attachmentIds: string[];
+      debuggerSession: 'ephemeral';
+      visualFallbackAllowed: boolean;
+      documentEpoch: string;
+    }) => void;
+    const inFlightPromise = new Promise<{
+      tabId: number;
+      url: string;
+      data: Record<string, unknown>;
+      observation: Record<string, unknown>;
+      attachmentIds: string[];
+      debuggerSession: 'ephemeral';
+      visualFallbackAllowed: boolean;
+      documentEpoch: string;
+    }>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    const observer = {
+      inspect: vi
+        .fn()
+        .mockResolvedValueOnce({
+          tabId: 7,
+          url: 'https://example.com/page-a',
+          data: {
+            mode: 'screenshot',
+            coordinateSpace: 'screenshot',
+            imageWidth: 1000,
+            imageHeight: 800,
+            viewportWidth: 1000,
+            viewportHeight: 800,
+          },
+          observation: { viewport: { width: 1000, height: 800 } },
+          attachmentIds: ['att_1'],
+          debuggerSession: 'ephemeral' as const,
+          visualFallbackAllowed: true,
+          documentEpoch: 'loader-a',
+        })
+        .mockReturnValueOnce(inFlightPromise),
+      invalidateTab: vi.fn(),
+    };
+    const actions = {
+      execute: vi.fn(async () => ({
+        tabId: 7,
+        url: 'https://example.com/page-a',
+        data: { action: 'click_point' },
+        observation: null,
+      })),
+    };
+    const executor = new BrowserToolExecutor({
+      tabs: tabPort(),
+      observer,
+      actions,
+    });
+    const signal = new AbortController().signal;
+
+    // 1) Screenshot cached, then external navigation invalidates tab -> click_point returns STALE_SCREENSHOT
+    await executor.execute(call('browser_inspect', { tabId: 7, mode: 'screenshot' }), signal);
+    executor.invalidateTab(7);
+
+    const staleAfterNav = await executor.execute(
+      call('browser_click_point', { tabId: 7, x: 100, y: 100, button: 'left', count: 1 }),
+      signal,
+    );
+    expect(JSON.parse(staleAfterNav.output)).toMatchObject({
+      ok: false,
+      code: 'STALE_SCREENSHOT',
+      needsInspect: true,
+    });
+    expect(actions.execute).not.toHaveBeenCalled();
+
+    // 2) External navigation occurs while screenshot is in flight -> late result must not populate cache
+    const inspectTask = executor.execute(
+      call('browser_inspect', { tabId: 7, mode: 'screenshot' }),
+      signal,
+    );
+    executor.invalidateTab(7);
+    resolveInFlight({
+      tabId: 7,
+      url: 'https://example.com/page-a',
+      data: {
+        mode: 'screenshot',
+        coordinateSpace: 'screenshot',
+        imageWidth: 1000,
+        imageHeight: 800,
+        viewportWidth: 1000,
+        viewportHeight: 800,
+      },
+      observation: { viewport: { width: 1000, height: 800 } },
+      attachmentIds: ['att_2'],
+      debuggerSession: 'ephemeral',
+      visualFallbackAllowed: true,
+      documentEpoch: 'loader-a',
+    });
+    await inspectTask;
+
+    const staleAfterRace = await executor.execute(
+      call('browser_click_point', { tabId: 7, x: 100, y: 100, button: 'left', count: 1 }),
+      signal,
+    );
+    expect(JSON.parse(staleAfterRace.output)).toMatchObject({
+      ok: false,
+      code: 'STALE_SCREENSHOT',
+      needsInspect: true,
+    });
+    expect(actions.execute).not.toHaveBeenCalled();
+  });
+
+  it('delivers already-scrolled screens using reserved traversal budget without skipping stopText or referencing undelivered snapshots', async () => {
+    const seenSince: (string | undefined)[] = [];
+    const observer = {
+      inspect: vi.fn(
+        async (
+          _tabId: number,
+          _mode: string,
+          _signal: AbortSignal,
+          options?: { readonly since?: string },
+        ) => {
+          seenSince.push(options?.since);
+          const seq = observer.inspect.mock.calls.length - 1;
+          if (seq === 0) {
+            return {
+              tabId: 7,
+              url: 'https://example.com/list',
+              data: {
+                mode: 'interactive',
+                snapshot: 'snapshot_0',
+                elements: [{ r: 'list', n: 'Items', a: ['scroll'], ref: 'ref_list' }],
+              },
+              observation: null,
+              attachmentIds: [],
+              debuggerSession: 'ephemeral' as const,
+            };
+          }
+          return {
+            tabId: 7,
+            url: 'https://example.com/list',
+            data: {
+              mode: 'interactive',
+              snapshot: `snapshot_${String(seq)}`,
+              base: options?.since ?? 'snapshot_0',
+              upsert: [
+                {
+                  k: `node:batch_${String(seq)}`,
+                  e: {
+                    r: 'statictext',
+                    n: `Screen ${String(seq)} ${seq === 4 ? 'NEEDLE_MARKER' : ''} ${'y'.repeat(35_000)}`,
+                  },
+                },
+              ],
+            },
+            observation: null,
+            attachmentIds: [],
+            debuggerSession: 'ephemeral' as const,
+          };
+        },
+      ),
+    };
+    const actions = {
+      execute: vi.fn(async () => ({
+        tabId: 7,
+        url: 'https://example.com/list',
+        data: {
+          action: 'scroll',
+          actualDeltaX: 0,
+          actualDeltaY: 600,
+          remainingDeltaX: 0,
+          remainingDeltaY: 0,
+          requestedDeltaApplied: true,
+          moved: true,
+          contentChanged: true,
+          extentChanged: false,
+          loadedMore: false,
+          boundaryVerified: false,
+        },
+        observation: null,
+      })),
+    };
+    const executor = new BrowserToolExecutor({ tabs: tabPort(), observer, actions });
+    const signal = new AbortController().signal;
+    const context = { currentTabId: 7 };
+
+    await executor.execute(call('browser_inspect', { mode: 'interactive' }), signal, context);
+
+    // Call 1: segment 1 (35 KB <= 60 KB soft) + segment 2 (70 KB > 60 KB soft, <= 96 KB hard).
+    // Both screens must be delivered and stop before segment 3.
+    const first = await executor.execute(
+      call('browser_scroll', {
+        target: 'ref_list',
+        deltaX: 0,
+        deltaY: 600,
+        maxSegments: 6,
+        stopText: 'NEEDLE_MARKER',
+      }),
+      signal,
+      context,
+    );
+    expect(actions.execute).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(first.output)).toMatchObject({
+      ok: true,
+      data: {
+        stopReason: 'evidence_budget',
+        segments: 2,
+        latestSnapshot: 'snapshot_2',
+        observations: [
+          { snapshot: 'snapshot_1', base: 'snapshot_0' },
+          { snapshot: 'snapshot_2', base: 'snapshot_1' },
+        ],
+      },
+    });
+
+    // Call 2: starts from delivered snapshot_2; segment 4 crosses soft budget AND contains NEEDLE_MARKER,
+    // so stopText must be detected on segment 4 rather than dropped.
+    const second = await executor.execute(
+      call('browser_scroll', {
+        target: 'ref_list',
+        deltaX: 0,
+        deltaY: 600,
+        maxSegments: 6,
+        stopText: 'NEEDLE_MARKER',
+      }),
+      signal,
+      context,
+    );
+    expect(actions.execute).toHaveBeenCalledTimes(4);
+    expect(seenSince).toEqual([undefined, 'snapshot_0', 'snapshot_1', 'snapshot_2', 'snapshot_3']);
+    expect(JSON.parse(second.output)).toMatchObject({
+      ok: true,
+      data: {
+        stopReason: 'text_seen',
+        matched: true,
+        segments: 2,
+        latestSnapshot: 'snapshot_4',
+        observations: [
+          { snapshot: 'snapshot_3', base: 'snapshot_2' },
+          { snapshot: 'snapshot_4', base: 'snapshot_3' },
+        ],
+      },
+    });
+  });
+
+  it('does not advance delta base to an undelivered snapshot when a segment exceeds hard observation cap', async () => {
+    const seenSince: (string | undefined)[] = [];
+    const observer = {
+      inspect: vi.fn(
+        async (
+          _tabId: number,
+          _mode: string,
+          _signal: AbortSignal,
+          options?: { readonly since?: string },
+        ) => {
+          seenSince.push(options?.since);
+          const seq = observer.inspect.mock.calls.length - 1;
+          if (seq === 0) {
+            return {
+              tabId: 7,
+              url: 'https://example.com/list',
+              data: {
+                mode: 'interactive',
+                snapshot: 'snapshot_0',
+                elements: [{ r: 'list', n: 'Items', a: ['scroll'], ref: 'ref_list' }],
+              },
+              observation: null,
+              attachmentIds: [],
+              debuggerSession: 'ephemeral' as const,
+            };
+          }
+          // seq 1 = 40 KB (fits soft 60 KB), seq 2 = 70 KB (40 + 70 = 110 KB > 96 KB hard cap!), seq 3 = 1 KB
+          const size = seq === 1 ? 40_000 : seq === 2 ? 70_000 : 1_000;
+          return {
+            tabId: 7,
+            url: 'https://example.com/list',
+            data: {
+              mode: 'interactive',
+              snapshot: `snapshot_${String(seq)}`,
+              base: options?.since ?? 'snapshot_0',
+              upsert: [
+                { k: `node:batch_${String(seq)}`, e: { r: 'statictext', n: 'z'.repeat(size) } },
+              ],
+            },
+            observation: null,
+            attachmentIds: [],
+            debuggerSession: 'ephemeral' as const,
+          };
+        },
+      ),
+    };
+    const actions = {
+      execute: vi.fn(async () => ({
+        tabId: 7,
+        url: 'https://example.com/list',
+        data: {
+          action: 'scroll',
+          actualDeltaX: 0,
+          actualDeltaY: 600,
+          remainingDeltaX: 0,
+          remainingDeltaY: 0,
+          requestedDeltaApplied: true,
+          moved: true,
+          contentChanged: true,
+          extentChanged: false,
+          loadedMore: false,
+          boundaryVerified: false,
+        },
+        observation: null,
+      })),
+    };
+    const executor = new BrowserToolExecutor({ tabs: tabPort(), observer, actions });
+    const signal = new AbortController().signal;
+    const context = { currentTabId: 7 };
+
+    await executor.execute(call('browser_inspect', { mode: 'interactive' }), signal, context);
+    const first = await executor.execute(
+      call('browser_scroll', {
+        target: 'ref_list',
+        deltaX: 0,
+        deltaY: 600,
+        maxSegments: 4,
+        stopText: '',
+      }),
+      signal,
+      context,
+    );
+    expect(JSON.parse(first.output)).toMatchObject({
+      ok: true,
+      data: {
+        stopReason: 'evidence_budget',
+        verificationUnavailable: true,
+        latestSnapshot: 'snapshot_1',
+        observations: [{ snapshot: 'snapshot_1', base: 'snapshot_0' }],
+      },
+    });
+
+    await executor.execute(
+      call('browser_scroll', {
+        target: 'ref_list',
+        deltaX: 0,
+        deltaY: 600,
+        maxSegments: 1,
+        stopText: '',
+      }),
+      signal,
+      context,
+    );
+    // Must pass last delivered snapshot_1, NEVER undelivered snapshot_2.
+    expect(seenSince).toEqual([undefined, 'snapshot_0', 'snapshot_1', 'snapshot_1']);
+  });
+
+  it('forwards AbortSignal to tabs.close and currentTabId to tabs.list', async () => {
+    const tabs = tabPort({
+      list: vi.fn(async () => [
+        {
+          tabId: 185,
+          windowId: 1,
+          url: 'https://example.com/task-tab',
+          title: 'Task Tab',
+          active: false,
+          controllable: true,
+        },
+      ]),
+    });
+    const executor = new BrowserToolExecutor({ tabs });
+    const signal = new AbortController().signal;
+
+    const listed = await executor.execute(call('browser_list_tabs', {}), signal, {
+      currentTabId: 185,
+    });
+    expect(tabs.list).toHaveBeenCalledWith(185);
+    expect(JSON.parse(listed.output)).toMatchObject({
+      ok: true,
+      data: { currentTabId: 185 },
+    });
+
+    await executor.execute(call('browser_close_tab', { tabId: 7 }), signal);
+    expect(tabs.close).toHaveBeenCalledWith(7, signal);
+  });
 });

@@ -149,6 +149,8 @@ async function createBackgroundServices(
   debuggerTransport.onDetach((session) => {
     if (session.sessionId === undefined) {
       browserRefs.invalidate(session.tabId);
+      browserObserver.invalidateTab(session.tabId);
+      browser.invalidateTab(session.tabId);
     }
   });
   const browserActions = new BrowserActionExecutor({
@@ -248,6 +250,7 @@ async function createBackgroundServices(
     async invalidateTab(tabId: number): Promise<void> {
       browserRefs.invalidate(tabId);
       browserObserver.invalidateTab(tabId);
+      browser.invalidateTab(tabId);
       await translation.cancelTab(tabId);
     },
     removeTab(tabId: number): void {

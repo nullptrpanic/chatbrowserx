@@ -10,10 +10,22 @@ export interface ImagePasteState {
 }
 
 export const SELECT_FUNCTION = `function(value) {
-  if (!(this instanceof HTMLSelectElement)) return { ok: false };
-  this.value = value;
-  this.dispatchEvent(new Event('input', { bubbles: true }));
-  this.dispatchEvent(new Event('change', { bubbles: true }));
+  const window_ = this?.ownerDocument?.defaultView;
+  const SelectCtor = window_?.HTMLSelectElement ?? globalThis.HTMLSelectElement;
+  if (!SelectCtor || !(this instanceof SelectCtor)) return { ok: false, reason: 'not_select' };
+  const matchingOption = Array.from(this.options).find(
+    (option) =>
+      option.value === value && !option.disabled && !option.closest('optgroup[disabled]'),
+  );
+  if (!matchingOption) {
+    return { ok: false, reason: 'option_not_found', value: this.value };
+  }
+  const valueSetter = Object.getOwnPropertyDescriptor(SelectCtor.prototype, 'value')?.set;
+  if (valueSetter) valueSetter.call(this, value);
+  else this.value = value;
+  const EventCtor = window_?.Event ?? Event;
+  this.dispatchEvent(new EventCtor('input', { bubbles: true }));
+  this.dispatchEvent(new EventCtor('change', { bubbles: true }));
   return { ok: true, value: this.value };
 }`;
 
@@ -961,6 +973,7 @@ export function inspectEditorTarget(this: unknown): {
   readonly editor: boolean;
   readonly custom: boolean;
   readonly connected: boolean;
+  readonly focused: boolean;
   readonly value: string;
 } {
   const __chatbrowserxEditorTargetInfo = true;
@@ -974,7 +987,7 @@ export function inspectEditorTarget(this: unknown): {
   const document_ = source?.ownerDocument ?? source?.document;
   const window_ = document_?.defaultView;
   if (!window_?.Node || !source || !(source instanceof window_.Node)) {
-    return { editor: false, custom: false, connected: false, value: '' };
+    return { editor: false, custom: false, connected: false, focused: false, value: '' };
   }
   const isElement = (candidate: unknown): candidate is Element =>
     Boolean(window_.Element && candidate instanceof window_.Element);
@@ -985,7 +998,17 @@ export function inspectEditorTarget(this: unknown): {
       ? root.host
       : null;
   };
-  let current: Element | null = isElement(source) ? source : composedParent(source);
+  const containsComposed = (ancestor: Element | null, descendant: Element | null): boolean => {
+    if (!ancestor || !descendant) return false;
+    let node: Element | null = descendant;
+    for (let depth = 0; node && depth < 32; depth += 1) {
+      if (node === ancestor) return true;
+      node = composedParent(node);
+    }
+    return false;
+  };
+  const targetElement = isElement(source) ? source : composedParent(source);
+  let current: Element | null = targetElement;
   let editorElement: Element | null = null;
   let monacoRoot: Element | null = null;
   let editor = false;
@@ -1037,7 +1060,26 @@ export function inspectEditorTarget(this: unknown): {
         ? root.host
         : null);
   }
-  const valueElement = editorElement ?? (isElement(source) ? source : composedParent(source));
+  let active: Element | null = document_?.activeElement ?? null;
+  for (let depth = 0; active && depth < 16; depth += 1) {
+    if (active.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+      continue;
+    }
+    break;
+  }
+  const labelControl =
+    window_.HTMLLabelElement && targetElement instanceof window_.HTMLLabelElement
+      ? targetElement.control
+      : null;
+  const focused = Boolean(
+    active &&
+    (containsComposed(targetElement, active) ||
+      containsComposed(editorElement, active) ||
+      containsComposed(monacoRoot, active) ||
+      containsComposed(labelControl, active)),
+  );
+  const valueElement = editorElement ?? targetElement;
   let value =
     valueElement && 'value' in valueElement && typeof valueElement.value === 'string'
       ? valueElement.value
@@ -1071,11 +1113,98 @@ export function inspectEditorTarget(this: unknown): {
     editor,
     custom,
     connected: valueElement?.isConnected === true,
+    focused,
     value,
   };
 }
 
 export const EDITOR_TARGET_INFO_FUNCTION = inspectEditorTarget.toString();
+
+/** Self-contained DOM probe verifying that document focus still belongs to the intended editor target. */
+export function verifyEditorFocus(this: unknown): { readonly focused: boolean } {
+  const __chatbrowserxVerifyEditorFocus = true;
+  void __chatbrowserxVerifyEditorFocus;
+  const source = this as {
+    readonly ownerDocument?: Document;
+    readonly document?: Document;
+    readonly parentElement?: Element | null;
+    getRootNode?(): Node;
+  } | null;
+  const document_ = source?.ownerDocument ?? source?.document;
+  const window_ = document_?.defaultView;
+  if (!window_?.Node || !source || !(source instanceof window_.Node)) {
+    return { focused: false };
+  }
+  const isElement = (candidate: unknown): candidate is Element =>
+    Boolean(window_.Element && candidate instanceof window_.Element);
+  const composedParent = (candidate: Node): Element | null => {
+    if (candidate.parentElement) return candidate.parentElement;
+    const root = candidate.getRootNode();
+    return window_.ShadowRoot && root instanceof window_.ShadowRoot && isElement(root.host)
+      ? root.host
+      : null;
+  };
+  const containsComposed = (ancestor: Element | null, descendant: Element | null): boolean => {
+    if (!ancestor || !descendant) return false;
+    let node: Element | null = descendant;
+    for (let depth = 0; node && depth < 32; depth += 1) {
+      if (node === ancestor) return true;
+      node = composedParent(node);
+    }
+    return false;
+  };
+  const targetElement = isElement(source) ? source : composedParent(source);
+  let current: Element | null = targetElement;
+  let editorElement: Element | null = null;
+  let monacoRoot: Element | null = null;
+  for (let depth = 0; current && depth < 8; depth += 1) {
+    const classTokens = (current.getAttribute('class') || '').split(/\s+/);
+    if (classTokens.some((token) => /(?:^|[-_])monaco(?:$|[-_])/i.test(token))) {
+      monacoRoot ||= current;
+    }
+    const declaredContentEditable = current.getAttribute('contenteditable');
+    const contentEditable = (declaredContentEditable ?? '').trim().toLowerCase();
+    const contentEditableHost =
+      window_.HTMLElement &&
+      current instanceof window_.HTMLElement &&
+      (current.isContentEditable ||
+        (declaredContentEditable !== null &&
+          (contentEditable === '' ||
+            contentEditable === 'true' ||
+            contentEditable === 'plaintext-only')));
+    if (
+      contentEditableHost ||
+      (window_.HTMLInputElement && current instanceof window_.HTMLInputElement) ||
+      (window_.HTMLTextAreaElement && current instanceof window_.HTMLTextAreaElement)
+    ) {
+      editorElement ||= current;
+    }
+    current = composedParent(current);
+  }
+  let active: Element | null = document_?.activeElement ?? null;
+  for (let depth = 0; active && depth < 16; depth += 1) {
+    if (active.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+      continue;
+    }
+    break;
+  }
+  const labelControl =
+    window_.HTMLLabelElement && targetElement instanceof window_.HTMLLabelElement
+      ? targetElement.control
+      : null;
+  return {
+    focused: Boolean(
+      active &&
+      (containsComposed(targetElement, active) ||
+        containsComposed(editorElement, active) ||
+        containsComposed(monacoRoot, active) ||
+        containsComposed(labelControl, active)),
+    ),
+  };
+}
+
+export const VERIFY_EDITOR_FOCUS_FUNCTION = verifyEditorFocus.toString();
 
 export function waitForDomStableExpression(quietMs: number, timeoutMs: number): string {
   const quiet = Math.max(0, Math.trunc(quietMs));

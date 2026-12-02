@@ -33,6 +33,8 @@ export interface BrowserExecutionPort {
   ): Promise<BrowserToolExecutionResult>;
   /** Invalidates model-facing screenshot and interactive-delta baselines after compaction. */
   resetObservationBaselines(): void;
+  /** Invalidates per-tab screenshot and observation caches after external navigation or detach. */
+  invalidateTab?(tabId: number): void;
   /** Releases every debugger attachment retained by one task runner. */
   release(sessionOwnerId: string): Promise<void>;
 }

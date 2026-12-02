@@ -186,8 +186,10 @@ interface VerifiedSelectionProgress {
   readonly output: Readonly<Record<string, unknown>>;
 }
 
-interface VerifiedSubmitProgress {
-  readonly callFingerprint: string;
+interface SubmitProgress {
+  readonly tabId: number;
+  readonly argumentsFingerprint: string;
+  readonly verified: boolean;
   readonly pageEpoch: string | null;
   readonly mutationVersion: number;
   readonly output: Readonly<Record<string, unknown>>;
@@ -206,7 +208,7 @@ interface BrowserProgressState {
   readonly pageEpoch: string | null;
   readonly mutationVersion: number;
   readonly verifiedSelection?: VerifiedSelectionProgress;
-  readonly verifiedSubmit?: VerifiedSubmitProgress;
+  readonly submitProgress?: SubmitProgress;
   readonly immobileScroll?: ImmobileScrollProgress;
 }
 
@@ -265,6 +267,25 @@ function canonicalBrowserProgressJson(raw: string, normalizeTabId: boolean): str
       !Array.isArray(parsed) &&
       'tabId' in parsed &&
       parsed.tabId === 0
+    ) {
+      const { tabId: _tabId, ...rest } = parsed;
+      void _tabId;
+      return JSON.stringify(canonicalBrowserProgressValue(rest));
+    }
+    return JSON.stringify(canonicalBrowserProgressValue(parsed));
+  } catch {
+    return raw;
+  }
+}
+
+function canonicalBrowserSubmitArguments(raw: string): string {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      'tabId' in parsed
     ) {
       const { tabId: _tabId, ...rest } = parsed;
       void _tabId;
@@ -404,15 +425,17 @@ function outputImmobileScroll(
   return data.position === undefined ? {} : { position: data.position };
 }
 
-function outputVerifiedSubmit(record: Readonly<Record<string, unknown>>): boolean {
-  if (record.ok !== true) return false;
+function outputSubmitState(
+  record: Readonly<Record<string, unknown>>,
+): 'verified' | 'unverified' | null {
+  if (record.ok !== true) return null;
   const data = childRecord(record, 'data');
-  return (
-    data?.action === 'type' &&
-    data.submitted === true &&
-    data.submissionVerified === true &&
-    data.verified === true
-  );
+  if (data?.action !== 'type' || data.submitted !== true) return null;
+  if (data.submissionVerified === true && data.verified === true) return 'verified';
+  if (data.submissionVerified === false || data.submissionState === 'unverified') {
+    return 'unverified';
+  }
+  return null;
 }
 
 /** Reconstructs page-state evidence while keeping user supplements as non-destructive boundaries. */
@@ -429,7 +452,7 @@ function recentBrowserProgress(
   let pageEpoch: string | null = null;
   let mutationVersion = 0;
   let verifiedSelection: VerifiedSelectionProgress | undefined;
-  let verifiedSubmit: VerifiedSubmitProgress | undefined;
+  let submitProgress: SubmitProgress | undefined;
   let immobileScroll: ImmobileScrollProgress | undefined;
   for (const item of items) {
     if (item.type === 'message_ref' || item.type === 'compaction') {
@@ -438,7 +461,7 @@ function recentBrowserProgress(
       pageEpoch = null;
       mutationVersion = 0;
       verifiedSelection = undefined;
-      verifiedSubmit = undefined;
+      submitProgress = undefined;
       immobileScroll = undefined;
       continue;
     }
@@ -469,7 +492,7 @@ function recentBrowserProgress(
       pageEpoch = null;
       mutationVersion += 1;
       verifiedSelection = undefined;
-      verifiedSubmit = undefined;
+      submitProgress = undefined;
       immobileScroll = undefined;
       continue;
     }
@@ -481,7 +504,7 @@ function recentBrowserProgress(
           childRecord(output, 'data')?.unchanged === true ? immobileScroll : undefined;
         pageEpoch = nextEpoch;
         verifiedSelection = undefined;
-        verifiedSubmit = undefined;
+        submitProgress = undefined;
         immobileScroll =
           previousImmobileScroll === undefined
             ? undefined
@@ -494,13 +517,13 @@ function recentBrowserProgress(
     if (browserSemanticMutationToolNames.has(call.name) && immobile === null) {
       mutationVersion += 1;
       verifiedSelection = undefined;
-      verifiedSubmit = undefined;
+      submitProgress = undefined;
       immobileScroll = undefined;
     }
     if (nextEpoch !== null && nextEpoch !== pageEpoch) {
       pageEpoch = nextEpoch;
       verifiedSelection = undefined;
-      verifiedSubmit = undefined;
+      submitProgress = undefined;
       immobileScroll = undefined;
     }
 
@@ -513,9 +536,12 @@ function recentBrowserProgress(
         output,
       };
     }
-    if (call.name === 'browser_type' && outputVerifiedSubmit(output)) {
-      verifiedSubmit = {
-        callFingerprint,
+    const submitState = call.name === 'browser_type' ? outputSubmitState(output) : null;
+    if (submitState !== null && typeof output.tabId === 'number') {
+      submitProgress = {
+        tabId: output.tabId,
+        argumentsFingerprint: canonicalBrowserSubmitArguments(call.argumentsJson),
+        verified: submitState === 'verified',
         pageEpoch,
         mutationVersion,
         output,
@@ -541,7 +567,7 @@ function recentBrowserProgress(
     pageEpoch,
     mutationVersion,
     ...(verifiedSelection === undefined ? {} : { verifiedSelection }),
-    ...(verifiedSubmit === undefined ? {} : { verifiedSubmit }),
+    ...(submitProgress === undefined ? {} : { submitProgress }),
     ...(immobileScroll === undefined ? {} : { immobileScroll }),
   };
 }
@@ -585,16 +611,34 @@ function replayVerifiedSelectionOutput(
 function replayVerifiedSubmitOutput(
   progress: BrowserProgressState,
   pending: PendingToolCall,
+  currentTargetTabId: number | null,
 ): string | null {
-  const evidence = progress.verifiedSubmit;
+  const evidence = progress.submitProgress;
+  if (pending.name !== 'browser_type' || evidence === undefined) return null;
+  const arguments_ = jsonRecord(pending.argumentsJson);
+  const requestedTabId =
+    arguments_?.tabId === undefined || arguments_.tabId === 0
+      ? currentTargetTabId
+      : typeof arguments_.tabId === 'number'
+        ? arguments_.tabId
+        : null;
   if (
-    pending.name !== 'browser_type' ||
-    evidence === undefined ||
-    evidence.callFingerprint !== browserCallFingerprint(pending.name, pending.argumentsJson) ||
+    requestedTabId !== evidence.tabId ||
+    evidence.argumentsFingerprint !== canonicalBrowserSubmitArguments(pending.argumentsJson) ||
     evidence.pageEpoch !== progress.pageEpoch ||
     evidence.mutationVersion !== progress.mutationVersion
   ) {
     return null;
+  }
+  if (!evidence.verified) {
+    return JSON.stringify({
+      ok: false,
+      code: 'AMBIGUOUS_MUTATION',
+      message:
+        'Enter was already dispatched for this input, but submission could not be verified. Inspect the current page before submitting again.',
+      retryable: false,
+      needsInspect: true,
+    });
   }
   const data = childRecord(evidence.output, 'data') ?? {};
   return JSON.stringify({
@@ -655,13 +699,10 @@ function noProgressBrowserOutput(
     ),
     resultsByCallId,
   );
-  const replayedSelection = replayVerifiedSelectionOutput(
-    progress,
-    pending,
-    currentBrowserTarget(snapshot),
-  );
+  const targetTabId = currentBrowserTarget(snapshot);
+  const replayedSelection = replayVerifiedSelectionOutput(progress, pending, targetTabId);
   if (replayedSelection !== null) return replayedSelection;
-  const replayedSubmit = replayVerifiedSubmitOutput(progress, pending);
+  const replayedSubmit = replayVerifiedSubmitOutput(progress, pending, targetTabId);
   if (replayedSubmit !== null) return replayedSubmit;
   const stoppedScroll = immobileScrollOutput(progress, pending);
   if (stoppedScroll !== null) return stoppedScroll;

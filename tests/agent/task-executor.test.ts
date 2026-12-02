@@ -991,6 +991,196 @@ describe('TaskExecutor', () => {
     database.close();
   });
 
+  it.each([
+    { label: '0 -> 7', firstTabId: 0, secondTabId: 7 },
+    { label: '7 -> 0', firstTabId: 7, secondTabId: 0 },
+  ])(
+    'prevents duplicate submit across tabId alias ($label) while allowing a different tab',
+    async ({ label, firstTabId, secondTabId }) => {
+      const database = await openChatBrowserDatabase(
+        createTestDatabaseName(`duplicate-browser-submit-tabid-${label.replace(/\W+/g, '-')}`),
+      );
+      const repository = new IndexedDbTaskRepository(database);
+      const dependencies = sources();
+      const commands = new TaskCommandService(
+        repository,
+        dependencies.clock,
+        dependencies.ids,
+        dependencies.conversations,
+      );
+      const created = await commands.create({
+        conversationId: 'conversation_1',
+        tabId: 7,
+        goal: 'Send message once on tab 7 and once on tab 8',
+      });
+      let turn = 0;
+      const plan = vi.fn<(input: AgentPlanInput) => AsyncGenerator<AgentEvent>>(() =>
+        (async function* () {
+          turn += 1;
+          if (turn === 1) {
+            yield browserCall('call_submit_first', 'browser_type', {
+              tabId: firstTabId,
+              ref: 'ref_editor',
+              text: 'Hello',
+              replace: true,
+              submit: true,
+            });
+            return;
+          }
+          if (turn === 2) {
+            yield browserCall('call_submit_second', 'browser_type', {
+              tabId: secondTabId,
+              ref: 'ref_editor',
+              text: 'Hello',
+              replace: true,
+              submit: true,
+            });
+            return;
+          }
+          if (turn === 3) {
+            yield browserCall('call_submit_eight', 'browser_type', {
+              tabId: 8,
+              ref: 'ref_editor',
+              text: 'Hello',
+              replace: true,
+              submit: true,
+            });
+            return;
+          }
+          yield {
+            type: 'task.completed',
+            reason: 'model_response_completed',
+            messageId: 'message_answer',
+          };
+        })(),
+      );
+      const execute = vi.fn(async (call) => {
+        const parsed = JSON.parse(call.argumentsJson) as { tabId?: number };
+        const resolvedTabId = parsed.tabId && parsed.tabId > 0 ? parsed.tabId : 7;
+        return {
+          output: JSON.stringify({
+            ok: true,
+            tabId: resolvedTabId,
+            url: `https://example.test/chat/${resolvedTabId}`,
+            data: {
+              action: 'type',
+              submitted: true,
+              submissionVerified: true,
+              verified: true,
+            },
+            observation: null,
+          }),
+          attachmentIds: [],
+        };
+      });
+      const executor = new TaskExecutor({
+        repository,
+        conversations: dependencies.conversations,
+        planner: { plan },
+        fixture: fixturePort(),
+        browser: browserPort({ execute }),
+        clock: dependencies.clock,
+        ids: dependencies.ids,
+      });
+
+      const result = await executor.run(created.task.id, new AbortController().signal);
+
+      expect(result.task.status).toBe('completed');
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(result.toolResults).toHaveLength(3);
+      expect(JSON.parse(result.toolResults[1]?.output ?? '')).toMatchObject({
+        ok: true,
+        tabId: 7,
+        data: { replayed: true, submissionVerified: true },
+      });
+      expect(JSON.parse(result.toolResults[2]?.output ?? '')).toMatchObject({
+        ok: true,
+        tabId: 8,
+        data: { submissionVerified: true },
+      });
+      expect(JSON.parse(result.toolResults[2]?.output ?? '').data.replayed).toBeUndefined();
+      database.close();
+    },
+  );
+
+  it('blocks blind duplicate submit and never reports submissionVerified when prior Enter readback was unverified', async () => {
+    const database = await openChatBrowserDatabase(
+      createTestDatabaseName('unverified-browser-submit-guard'),
+    );
+    const repository = new IndexedDbTaskRepository(database);
+    const dependencies = sources();
+    const commands = new TaskCommandService(
+      repository,
+      dependencies.clock,
+      dependencies.ids,
+      dependencies.conversations,
+    );
+    const created = await commands.create({
+      conversationId: 'conversation_1',
+      tabId: 7,
+      goal: 'Submit once safely',
+    });
+    let turn = 0;
+    const plan = vi.fn<(input: AgentPlanInput) => AsyncGenerator<AgentEvent>>(() =>
+      (async function* () {
+        turn += 1;
+        if (turn <= 2) {
+          yield browserCall(`call_submit_${String(turn)}`, 'browser_type', {
+            tabId: 7,
+            ref: 'ref_editor',
+            text: 'Hello',
+            replace: true,
+            submit: true,
+          });
+          return;
+        }
+        yield {
+          type: 'task.completed',
+          reason: 'model_response_completed',
+          messageId: 'message_answer',
+        };
+      })(),
+    );
+    const execute = vi.fn(async () => ({
+      output: JSON.stringify({
+        ok: true,
+        tabId: 7,
+        url: 'https://example.test/chat',
+        data: {
+          action: 'type',
+          dispatched: true,
+          submitted: true,
+          submissionVerified: false,
+          submissionState: 'unverified',
+          needsInspect: true,
+          verified: false,
+        },
+        observation: null,
+      }),
+      attachmentIds: [],
+    }));
+    const executor = new TaskExecutor({
+      repository,
+      conversations: dependencies.conversations,
+      planner: { plan },
+      fixture: fixturePort(),
+      browser: browserPort({ execute }),
+      clock: dependencies.clock,
+      ids: dependencies.ids,
+    });
+
+    const result = await executor.run(created.task.id, new AbortController().signal);
+
+    expect(result.task.status).toBe('completed');
+    expect(execute).toHaveBeenCalledOnce();
+    expect(JSON.parse(result.toolResults[1]?.output ?? '')).toMatchObject({
+      ok: false,
+      code: 'AMBIGUOUS_MUTATION',
+      needsInspect: true,
+    });
+    database.close();
+  });
+
   it('stops a repeated inspect and failed-action cycle before the hard tool limit', async () => {
     const database = await openChatBrowserDatabase(createTestDatabaseName('browser-no-progress'));
     const repository = new IndexedDbTaskRepository(database);

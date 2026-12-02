@@ -39,12 +39,12 @@
   min-width: 0;
   align-items: flex-start;
   gap: 8px;
-  margin: 8px 10px 0;
-  padding: 6px 8px;
-  border-left: 2px solid var(--cbx-accent);
-  border-radius: 0 6px 6px 0;
+  margin: 8px 8px 0;
+  padding: 6px 9px;
+  border-left: 2.5px solid var(--cbx-accent);
+  border-radius: 0 7px 7px 0;
   color: var(--cbx-muted);
-  background: var(--cbx-subtle);
+  background: var(--cbx-reply-bg);
 }
 
 .composer-reply-reference > div {

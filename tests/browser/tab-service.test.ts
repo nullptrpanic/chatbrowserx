@@ -352,4 +352,41 @@ describe('TabService', () => {
       code: 'TAB_NOT_FOUND',
     });
   });
+
+  it('does not remove a tab when AbortSignal fires while tab lookup is in flight', async () => {
+    let resolveLookup!: (tab: BrowserTabLike) => void;
+    const api = tabsApi([HTTP_TAB]);
+    api.get = vi.fn(
+      () =>
+        new Promise<BrowserTabLike>((resolve) => {
+          resolveLookup = resolve;
+        }),
+    );
+    const service = new TabService(api);
+    const controller = new AbortController();
+
+    const closing = service.close(7, controller.signal);
+    controller.abort();
+    resolveLookup(HTTP_TAB);
+
+    await expect(closing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(api.remove).not.toHaveBeenCalled();
+  });
+
+  it('includes a priority task tab beyond index 80 within the 80-tab cap', async () => {
+    const manyTabs: BrowserTabLike[] = Array.from({ length: 85 }, (_, index) => ({
+      id: 101 + index,
+      windowId: 1,
+      url: `https://example.com/tab-${String(index + 1)}`,
+      title: `Tab ${String(index + 1)}`,
+      active: index === 0,
+      status: 'complete',
+    }));
+    const service = new TabService(tabsApi(manyTabs));
+
+    const listed = await service.list(185);
+
+    expect(listed).toHaveLength(80);
+    expect(listed.some((tab) => tab.tabId === 185)).toBe(true);
+  });
 });

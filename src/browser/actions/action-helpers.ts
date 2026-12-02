@@ -15,6 +15,8 @@ export interface EditorTargetInfo {
   readonly editor: boolean;
   readonly custom: boolean;
   readonly connected?: boolean;
+  readonly focused?: boolean;
+  readonly readFailed?: boolean;
   readonly value: string;
 }
 

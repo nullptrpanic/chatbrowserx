@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import type { ModelRequest, ResponseStreamEvent } from '@openai/agents-core';
+import { TURN_ABORTED_NOTICE } from '../../../src/agent/context/agent-session';
 import { GeminiProvider, type FetchPort } from '../../../src/providers/gemini/provider';
 import {
   buildGeminiGenerateContentRequest,
@@ -1349,5 +1350,67 @@ describe('GeminiProvider streaming, catalog, compaction, and error handling', ()
       expect.objectContaining({ id: 'gemini-3.5-flash' }),
     ]);
     expect(callCount).toBe(2);
+  });
+
+  it('merges a cancelled user turn, <turn_aborted> marker, and new user turn cleanly without fabricating a model message', async () => {
+    let sentBody: { contents?: Array<{ role: string; parts: Array<{ text?: string }> }> } = {};
+    const fetchPort = vi.fn<FetchPort>(async (_input, init) => {
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as typeof sentBody;
+      return sseResponse([
+        {
+          responseId: 'r_cancel_boundary',
+          candidates: [
+            {
+              content: { role: 'model', parts: [{ text: 'Understood, handling 4321 only.' }] },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 8, totalTokenCount: 28 },
+        },
+      ]);
+    });
+
+    const provider = new GeminiProvider({ getApiKey: async () => 'k' }, fetchPort);
+    const model = await provider.getModel({
+      model: 'gemini-3.5-flash-lite',
+      reasoningEffort: 'low',
+    });
+    await model.getResponse(
+      baseRequest({
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: '12312' }] },
+          {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: TURN_ABORTED_NOTICE }],
+          },
+          {
+            type: 'message',
+            role: 'user',
+            content: [
+              { type: 'input_text', text: '4321' },
+              {
+                type: 'input_text',
+                text: 'Task page context:\nTrusted runtime binding: this task has a current tab binding. For task-page tools, use tabId 0.',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(sentBody.contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: '12312' },
+          { text: TURN_ABORTED_NOTICE },
+          { text: '4321' },
+          {
+            text: 'Task page context:\nTrusted runtime binding: this task has a current tab binding. For task-page tools, use tabId 0.',
+          },
+        ],
+      },
+    ]);
   });
 });

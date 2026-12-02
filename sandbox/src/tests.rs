@@ -50,7 +50,11 @@ impl Serialize for BrokenValue {
 #[test]
 fn copied_logger_writes_plain_structured_and_fallback_records() {
     let writer = SharedWriter::new();
-    crate::logger::init(writer.clone(), crate::logger::LevelFilter::Debug).unwrap();
+    crate::logger::init(
+        io::BufWriter::with_capacity(64 * 1024, writer.clone()),
+        crate::logger::LevelFilter::Debug,
+    )
+    .unwrap();
 
     crate::logger::info!("node started");
     crate::logger::debug!("run {}", 1);
@@ -89,6 +93,7 @@ fn copied_logger_writes_plain_structured_and_fallback_records() {
     let error_entry = crate::logger::LoggerEntry::new().with_error("broken");
     assert!(error_entry.is_error());
     crate::logger::output!(entry = error_entry, "failed output");
+    assert_eq!(writer.content(), "");
     crate::logger::log::logger().flush();
 
     let content = writer.content();

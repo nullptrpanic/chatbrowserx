@@ -16,6 +16,8 @@ export interface SelectableRefIdentity {
 export interface ScreenshotCoordinateScale {
   readonly x: number;
   readonly y: number;
+  readonly navigationEpoch?: number;
+  readonly documentEpoch?: string;
 }
 
 /**
@@ -24,6 +26,7 @@ export interface ScreenshotCoordinateScale {
  */
 export class TabObservationStateStore {
   readonly screenshotScales = new Map<number, ScreenshotCoordinateScale>();
+  readonly navigationEpochByTab = new Map<number, number>();
   readonly visualFallbackByTab = new Map<number, boolean>();
   readonly stateMismatchFallbackByTab = new Set<number>();
   readonly interactiveSnapshotByTab = new Map<number, string>();
@@ -32,6 +35,17 @@ export class TabObservationStateStore {
   readonly semanticStructureByTab = new Map<number, string>();
   readonly failedSelectionsByTab = new Map<number, Map<string, boolean>>();
   readonly reloadRecoveryByTab = new Map<number, ReloadRecoveryState>();
+
+  /** Returns the current monotonic navigation epoch for one tab. */
+  navigationEpoch(tabId: number): number {
+    return this.navigationEpochByTab.get(tabId) ?? 0;
+  }
+
+  /** Bumps the navigation epoch and clears observation caches so in-flight captures cannot re-seed stale state. */
+  invalidateNavigation(tabId: number): void {
+    this.navigationEpochByTab.set(tabId, this.navigationEpoch(tabId) + 1);
+    this.clearObservationCaches(tabId);
+  }
 
   /** Clears observation caches (excluding reload recovery) for one tab or all tabs. */
   clearObservationCaches(tabId?: number): void {
@@ -52,7 +66,7 @@ export class TabObservationStateStore {
 
   /** Clears all per-tab state, including reload recovery, when a tab is closed or released. */
   clearTab(tabId: number): void {
-    this.clearObservationCaches(tabId);
+    this.invalidateNavigation(tabId);
     this.reloadRecoveryByTab.delete(tabId);
   }
 }
