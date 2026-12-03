@@ -83,45 +83,17 @@ function messageItem(
   historical = false,
   includeTaskPageContext = !historical && message.kind === 'conversation',
 ): AgentInputItem | null {
-  const projected = modelMessage(
-    message,
-    historical ? [] : message.attachmentIds.map((id) => `${ATTACHMENT_PREFIX}${id}`),
-    {
-      includeTaskPageContext,
-      taskCurrentTabBound: task.tabId !== null,
-      ...(reply ? { reply } : {}),
-    },
+  return (
+    modelMessage(
+      message,
+      historical ? [] : message.attachmentIds.map((id) => `${ATTACHMENT_PREFIX}${id}`),
+      {
+        includeTaskPageContext,
+        taskCurrentTabBound: task.tabId !== null,
+        ...(reply ? { reply } : {}),
+      },
+    ) ?? null
   );
-  if (projected?.type !== 'message') return null;
-  const content = projected.content.map((part) =>
-    part.type === 'input_image'
-      ? {
-          type: 'input_image' as const,
-          image: part.imageUrl,
-          detail: part.detail,
-        }
-      : part,
-  );
-  if (message.attachmentIds.length > 0)
-    content.push({
-      type: 'input_text',
-      text: JSON.stringify({ attachmentIds: message.attachmentIds }),
-    });
-  if (projected.role === 'assistant') {
-    return {
-      type: 'message',
-      role: 'assistant',
-      status: message.status === 'complete' ? 'completed' : 'incomplete',
-      content: projected.content
-        .filter((part) => part.type === 'output_text')
-        .map((part) => ({ type: 'output_text', text: part.text })),
-    };
-  }
-  return {
-    type: 'message',
-    role: 'user',
-    content: content.filter((part) => part.type !== 'output_text'),
-  };
 }
 
 export function admitSessionMessages(

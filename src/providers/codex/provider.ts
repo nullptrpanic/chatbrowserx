@@ -13,16 +13,24 @@ import type {
   ResponseStreamEvent as ModelStreamEvent,
 } from '@openai/agents-core';
 import { z } from 'zod';
-import type { Provider, ProviderCredentialSync, ProviderModel, ModelSelection } from '../provider';
+import {
+  providerRetryAdvice,
+  type FetchPort,
+  type ModelSelection,
+  type Provider,
+  type ProviderCredentialSync,
+  type ProviderModel,
+} from '../provider';
 import { SharedCatalogFlight } from '../catalog-flight';
 import type { ModelActivity, ModelUsage } from '../model-events';
 import { isProviderError, providerErrorFromCode } from '../provider-error';
-import { isAbortFailure, retryAfterMs } from '../../shared/net/http-failure';
+import { isAbortFailure, isTimeoutFailure } from '../../shared/abort';
+import { retryAfterMs } from '../../shared/net/http-failure';
 import { compactionItemSchema } from '../../shared/protocol/compaction-item';
 import { extractChatGptAccountId } from './access-token';
 import { CODEX_CATALOG_CLIENT_VERSION, CODEX_RESPONSES_URL } from './codex-constants';
 import { decodeCodexToolCall, encodeCodexToolNames } from './tool-namespace';
-export type FetchPort = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+export type { FetchPort } from '../provider';
 
 function reportedUsage(raw: CodexResponse['usage'] | undefined): ModelUsage | null {
   if (!raw) return null;
@@ -118,15 +126,6 @@ const catalogSchema = z.object({
 });
 
 const MAX_RETRY_AFTER_MS = 60_000;
-
-function isTimeoutFailure(error: unknown): boolean {
-  return error instanceof DOMException
-    ? error.name === 'TimeoutError'
-    : typeof error === 'object' &&
-        error !== null &&
-        'name' in error &&
-        error.name === 'TimeoutError';
-}
 
 function normalizeError(error: unknown, signal?: AbortSignal): never {
   if (isProviderError(error)) throw error;
@@ -226,18 +225,7 @@ class CodexResponsesModel extends OpenAIResponsesModel {
     }
   }
   override getRetryAdvice(args: ModelRetryAdviceRequest): ModelRetryAdvice | undefined {
-    if (!isProviderError(args.error)) return super.getRetryAdvice(args);
-    return {
-      suggested: args.error.retryable,
-      ...(args.error.retryAfterMs === null ? {} : { retryAfterMs: args.error.retryAfterMs }),
-      // HTTP rejection occurs before dispatch; transport interruption may have done hosted work.
-      ...(args.error.status === null ? {} : { replaySafety: 'safe' as const }),
-      normalized: {
-        isAbort: args.error.code === 'ABORTED',
-        isNetworkError: args.error.code === 'TRANSIENT',
-        ...(args.error.status === null ? {} : { statusCode: args.error.status }),
-      },
-    };
+    return providerRetryAdvice(args.error) ?? super.getRetryAdvice(args);
   }
   protected override _fetchResponse(request: ModelRequest, stream: false): Promise<CodexResponse>;
   protected override _fetchResponse(

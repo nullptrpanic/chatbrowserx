@@ -293,7 +293,7 @@ export class AgentRuntime implements AgentRuntimePort {
         tasks,
         messages,
         d.tasks,
-        rebuildPortableHistory ? null : savedSession,
+        rebuildPortableHistory ? null : (savedSession ?? null),
       ),
     );
     if (
@@ -374,7 +374,9 @@ export class AgentRuntime implements AgentRuntimePort {
       if (!pendingProviderMigration) lastPersistedSession = session;
       if (outcome.task.status !== 'planning' || !outcome.checkpoint)
         throw new Error('Task stopped at a tool boundary.');
-      return appendToolResult({ ...outcome, checkpoint: outcome.checkpoint }, call.callId);
+      const output = appendToolResult({ ...outcome, checkpoint: outcome.checkpoint }, call.callId);
+      if (!pendingProviderMigration) lastPersistedSession = session;
+      return output;
     };
 
     const prepare = async (): Promise<FunctionTool[]> => {
@@ -970,10 +972,7 @@ export class AgentRuntime implements AgentRuntimePort {
       if (outcome.task.status !== 'planning') return;
       if (!outcome.checkpoint) return;
       snapshot = { ...outcome, checkpoint: outcome.checkpoint };
-      const review =
-        outcome.completionReview !== undefined
-          ? outcome.completionReview
-          : await d.tools.reviewCompletion?.({ ...snapshot });
+      const review = outcome.completionReview;
       if (review?.type === 'continue') {
         session = {
           ...session,

@@ -2,6 +2,7 @@ import type {
   ResponseCreateParamsStreaming,
   ResponseOutputItem,
 } from 'openai/resources/responses/responses';
+import { qualifiedToolName, toolNameParts } from '../../shared/tool-name';
 
 const applicationPrefix = 'chatbrowserx_';
 
@@ -17,7 +18,8 @@ export function encodeCodexToolNames(body: ResponseCreateParamsStreaming): void 
       if (tool.type !== 'namespace') continue;
       const member = tool.tools.find(
         (candidate) =>
-          candidate.type === 'function' && `${tool.name}.${candidate.name}` === choice.name,
+          candidate.type === 'function' &&
+          qualifiedToolName(candidate.name, tool.name) === choice.name,
       );
       if (!member) continue;
       // Codex cannot resolve a qualified name in a forced function choice. Expose just
@@ -67,12 +69,12 @@ export function decodeCodexToolCall(item: ResponseOutputItem): ResponseOutputIte
   if (item.type !== 'function_call') return item;
   if (item.namespace) return { ...item, namespace: decodeCodexToolName(item.namespace) };
   if (!item.name.startsWith(applicationPrefix)) return item;
-  const separator = item.name.indexOf('.');
-  return separator < 0
+  const parts = toolNameParts(item.name);
+  return parts.namespace === undefined
     ? item
     : {
         ...item,
-        namespace: decodeCodexToolName(item.name.slice(0, separator)),
-        name: item.name.slice(separator + 1),
+        namespace: decodeCodexToolName(parts.namespace),
+        name: parts.name,
       };
 }

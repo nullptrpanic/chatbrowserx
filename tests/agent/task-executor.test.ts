@@ -733,10 +733,8 @@ describe('TaskExecutor', () => {
             ...searchCall('call_search'),
             modelOutputItems: [
               {
-                type: 'reasoning',
-                itemId: 'reasoning_search',
-                encryptedContent: 'opaque-encrypted-content',
-                summary: [{ type: 'summary_text', text: 'Search official sources.' }],
+                type: 'assistant_message_ref',
+                messageId: 'message_search_intro',
               },
             ],
             modelTurn: {
@@ -794,13 +792,11 @@ describe('TaskExecutor', () => {
       callId: 'call_search',
       modelOutputItems: [
         {
-          type: 'reasoning',
-          itemId: 'reasoning_search',
-          encryptedContent: 'opaque-encrypted-content',
+          type: 'assistant_message_ref',
+          messageId: 'message_search_intro',
         },
       ],
     });
-    expect(interrupted.checkpoint?.lastModelInputTokens).toBe(120);
     expect(interrupted.events.findLast(({ type }) => type === 'model.turn')).toMatchObject({
       type: 'model.turn',
       metrics: {

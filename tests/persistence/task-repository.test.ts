@@ -1052,13 +1052,7 @@ describe('IndexedDbTaskRepository', () => {
       events,
       checkpoint: {
         ...fixture.checkpoint,
-        continuationItems: [
-          {
-            type: 'compaction',
-            itemId: 'compacted_without_supplement_ref',
-            encryptedContent: 'opaque',
-          },
-        ],
+        continuationItems: [{ type: 'compaction' }],
       },
       deleteCheckpoint: true,
     });

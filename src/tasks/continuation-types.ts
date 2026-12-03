@@ -1,19 +1,9 @@
 import type { MessageId } from '../shared/ids';
 
-export type ModelOutputContinuationItem =
-  | {
-      readonly type: 'reasoning';
-      readonly itemId: string;
-      readonly encryptedContent: string;
-      readonly summary: readonly {
-        readonly type: 'summary_text';
-        readonly text: string;
-      }[];
-    }
-  | {
-      readonly type: 'assistant_message_ref';
-      readonly messageId: MessageId;
-    };
+export type ModelOutputContinuationItem = {
+  readonly type: 'assistant_message_ref';
+  readonly messageId: MessageId;
+};
 
 export interface MaterializedFunctionCallOutput {
   readonly type: 'function_call_output';
@@ -41,8 +31,6 @@ export type ContinuationItem =
     }
   | {
       readonly type: 'compaction';
-      readonly itemId: string;
-      readonly encryptedContent: string;
     };
 
 export type MaterializedContinuationItem =

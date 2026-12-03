@@ -9,11 +9,18 @@ import {
   type ResponseStreamEvent,
 } from '@openai/agents-core';
 import { z } from 'zod';
-import type { ModelSelection, Provider, ProviderModel } from '../provider';
+import {
+  providerRetryAdvice,
+  type FetchPort,
+  type ModelSelection,
+  type Provider,
+  type ProviderModel,
+} from '../provider';
 import { SharedCatalogFlight } from '../catalog-flight';
 import type { ModelUsage } from '../model-events';
 import { isProviderError, providerErrorFromCode } from '../provider-error';
-import { isAbortFailure, retryAfterMs } from '../../shared/net/http-failure';
+import { isAbortFailure, isTimeoutFailure } from '../../shared/abort';
+import { retryAfterMs } from '../../shared/net/http-failure';
 import {
   GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS,
   MAX_COMPACTION_ATTEMPTS,
@@ -37,7 +44,7 @@ import {
   streamGeminiEvents,
 } from './wire';
 
-export type FetchPort = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+export type { FetchPort } from '../provider';
 
 const MAX_RETRY_AFTER_MS = 60_000;
 const MAX_CATALOG_PAGES = 5;
@@ -115,15 +122,6 @@ function isContextLimitError(detail: ParsedUpstreamError): boolean {
     message.includes('context length') ||
     message.includes('maximum context')
   );
-}
-
-function isTimeoutFailure(error: unknown): boolean {
-  return error instanceof DOMException
-    ? error.name === 'TimeoutError'
-    : typeof error === 'object' &&
-        error !== null &&
-        'name' in error &&
-        error.name === 'TimeoutError';
 }
 
 function normalizeHttpError(status: number, headers: Headers, bodyText: string): never {
@@ -289,17 +287,7 @@ class GeminiLanguageModel implements Model {
   }
 
   getRetryAdvice(args: ModelRetryAdviceRequest): ModelRetryAdvice | undefined {
-    if (!isProviderError(args.error)) return undefined;
-    return {
-      suggested: args.error.retryable,
-      ...(args.error.retryAfterMs === null ? {} : { retryAfterMs: args.error.retryAfterMs }),
-      ...(args.error.status === null ? {} : { replaySafety: 'safe' as const }),
-      normalized: {
-        isAbort: args.error.code === 'ABORTED',
-        isNetworkError: args.error.code === 'TRANSIENT',
-        ...(args.error.status === null ? {} : { statusCode: args.error.status }),
-      },
-    };
+    return providerRetryAdvice(args.error);
   }
 }
 

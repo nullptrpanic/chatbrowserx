@@ -2071,4 +2071,88 @@ describe('framework-backed agent runtime', () => {
       failing.db.close();
     }
   });
+
+  it('avoids redundant session.updated writes and getAgentSession reads on normal tool turns', async () => {
+    const f = await fixture([[call('call_1')], [call('call_2')], [text('All done.')]]);
+    try {
+      const getSessionSpy = vi.spyOn(f.tasks, 'getAgentSession');
+      vi.mocked(f.tools.execute).mockImplementation(async () => ({
+        output: JSON.stringify({ ok: true, fact: 'The fixture value is blue.' }),
+      }));
+      const { task } = await f.submit('Run two tools and answer.');
+      const result = await f.executor.run(task.id, new AbortController().signal);
+      expect(result.task.status).toBe('completed');
+      expect(getSessionSpy).toHaveBeenCalledTimes(1);
+      const firstToolCallSeq = required(
+        result.events.find((event) => event.type === 'tool.call'),
+      ).sequence;
+      const modelRequestStartedEvents = result.events.filter(
+        (event) => event.type === 'status.changed' && event.reason === 'model_request_started',
+      );
+      expect(modelRequestStartedEvents).toHaveLength(2);
+      expect(modelRequestStartedEvents.every((event) => event.sequence < firstToolCallSeq)).toBe(
+        true,
+      );
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it('preserves the pre-migration AgentSession in IDB when executing a pending suffix tool call after switching providers', async () => {
+    let providerId = 'codex';
+    const f = await fixture(
+      [
+        [call('call_1'), call('call_2')],
+        providerErrorFromCode('AUTH'),
+        [text('Recovered back on Codex.')],
+      ],
+      {
+        providerId: () => providerId,
+      },
+    );
+    try {
+      const { task } = await f.submit('Run both calls.');
+      const firstController = new AbortController();
+      const originalSave = f.tasks.saveTransition.bind(f.tasks);
+      const saveSpy = vi.spyOn(f.tasks, 'saveTransition').mockImplementation(async (input) => {
+        const saved = await originalSave(input);
+        if (
+          input.events.some((event) => event.type === 'tool.result' && event.callId === 'call_1')
+        ) {
+          firstController.abort();
+        }
+        return saved;
+      });
+
+      await expect(f.executor.run(task.id, firstController.signal)).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      saveSpy.mockRestore();
+
+      const sessionBeforeSwitch = await f.tasks.getAgentSession(task.conversationId);
+      expect(sessionBeforeSwitch?.providerId).toBe('codex');
+      expect(
+        sessionBeforeSwitch?.items.some(
+          (item) => item.type === 'function_call_result' && item.callId === 'call_2',
+        ),
+      ).toBe(false);
+
+      // Switch to Gemini: suffix tool call_2 executes durably during pendingProviderMigration,
+      // then Gemini fails AUTH. The pre-migration Codex session in IDB must remain untouched.
+      providerId = 'gemini';
+      const failedSwitch = await f.executor.run(task.id, new AbortController().signal);
+      expect(failedSwitch.task.status).toBe('waiting_for_auth');
+      expect(failedSwitch.toolResults.map((result) => result.callId)).toEqual(['call_1', 'call_2']);
+      expect(await f.tasks.getAgentSession(task.conversationId)).toEqual(sessionBeforeSwitch);
+
+      // Switching back to Codex adopts call_2's durable receipt without re-executing the tool.
+      providerId = 'codex';
+      await f.commands.resume(task.id);
+      const resumed = await f.executor.run(task.id, new AbortController().signal);
+      expect(resumed.task.status).toBe('completed');
+      expect(f.tools.execute).toHaveBeenCalledTimes(2);
+    } finally {
+      f.db.close();
+    }
+  });
 });

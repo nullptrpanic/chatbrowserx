@@ -4,8 +4,7 @@ export type TaskErrorCode =
   | 'TransientProviderError'
   | 'InvalidProviderResponse'
   | 'ToolCallLimitError'
-  | 'TaskInputError'
-  | 'TaskInterrupted';
+  | 'TaskInputError';
 
 export interface TaskError {
   readonly code: TaskErrorCode;

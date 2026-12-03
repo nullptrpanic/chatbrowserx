@@ -7,8 +7,6 @@ export interface Checkpoint {
   readonly runId: TaskRunId;
   readonly continuationItems: readonly ContinuationItem[];
   readonly pendingToolCall: PendingToolCall | null;
-  /** Input tokens reported by the most recently completed model turn. */
-  readonly lastModelInputTokens?: number;
   /** Browser calls charged to the current run attempt. */
   readonly browserToolCallsInAttempt: number;
   readonly browserTargetTabId: number | null;

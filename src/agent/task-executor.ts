@@ -8,6 +8,7 @@ import {
   isProviderError,
   providerErrorFromCode,
   type ProviderError,
+  type ProviderErrorCode,
 } from '../providers/provider-error';
 import { isAbortFailure, throwIfAborted as assertNotAborted } from '../shared/abort';
 import type { IdGenerator, TaskId, TaskRunId } from '../shared/ids';
@@ -71,8 +72,12 @@ interface BoundaryInput {
   readonly browserToolCallsInAttempt?: number;
   readonly browserTargetTabId?: number | null;
   readonly supplementIds?: readonly string[];
-  readonly lastModelInputTokens?: number | null;
 }
+
+type ToolSessionPatch =
+  | { readonly kind: 'from_repository' }
+  | { readonly kind: 'provided'; readonly session: AgentSession }
+  | { readonly kind: 'none' };
 
 interface ActiveTaskSnapshot extends TaskSnapshot {
   readonly checkpoint: Checkpoint;
@@ -88,7 +93,7 @@ function isAbortError(error: unknown): boolean {
   return isAbortFailure(error);
 }
 
-function invalidPlannerResultError(): TaskError {
+function invalidRuntimeResultError(): TaskError {
   return {
     code: 'InvalidProviderResponse',
     retryable: false,
@@ -126,9 +131,10 @@ function toolCallLimitError(family: string): TaskError {
   };
 }
 
-function taskErrorFromProvider(error: ProviderError): TaskError {
+function taskErrorFromProvider(
+  error: ProviderError & { readonly code: Exclude<ProviderErrorCode, 'ABORTED'> },
+): TaskError {
   switch (error.code) {
-    case 'PROVIDER_MISMATCH':
     case 'FORBIDDEN':
     case 'CONTEXT_LIMIT':
       return {
@@ -171,14 +177,6 @@ function taskErrorFromProvider(error: ProviderError): TaskError {
           error.invalidResponseStage === null
             ? 'The provider returned an invalid response.'
             : `The provider returned an invalid response (stage: ${error.invalidResponseStage}).`,
-        evidenceRef: null,
-      };
-    case 'ABORTED':
-      return {
-        code: 'TaskInterrupted',
-        retryable: true,
-        recoveryAction: 'resume_task',
-        userMessage: 'The task was interrupted.',
         evidenceRef: null,
       };
   }
@@ -293,7 +291,9 @@ export class TaskExecutor {
           reason: 'model_request_started',
         });
       if (active().checkpoint.pendingToolCall) {
-        snapshot = await this.#executePendingTool(active(), ownerId, executionSignal);
+        snapshot = await this.#executePendingTool(active(), ownerId, executionSignal, {
+          kind: 'from_repository',
+        });
         if (!runnableStatuses.has(snapshot.task.status)) return snapshot;
       }
       try {
@@ -351,7 +351,7 @@ export class TaskExecutor {
       const callId = result.item.id;
       if (!callId) throw new Error('Hosted tool result has no identity.');
       if (snapshot.toolResults.some((item) => item.callId === callId)) return snapshot;
-      return this.#saveProgress(snapshot, ownerId, signal, {
+      return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'planning.retrying',
         reason: 'hosted_tool_recorded',
         ...(result.session ? { session: result.session } : {}),
@@ -370,13 +370,13 @@ export class TaskExecutor {
       });
     }
     if (result.type === 'assistant.commentary')
-      return this.#saveProgress(snapshot, ownerId, signal, {
+      return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'assistant.commentary-recorded',
         reason: 'assistant_commentary_recorded',
         commentary: [result.item],
       });
     if (result.type === 'reasoning.summary')
-      return this.#saveProgress(snapshot, ownerId, signal, {
+      return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'reasoning.summary-recorded',
         reason: 'model_reasoning_summary_recorded',
         reasoningSummary: result.text,
@@ -390,37 +390,14 @@ export class TaskExecutor {
       });
     if (result.type === 'context.compaction') {
       if (result.phase === 'completed') await this.#dependencies.tools.contextCompacted();
-      const compactedItem =
-        result.phase === 'completed'
-          ? result.session?.items.find((item) => item.type === 'compaction')
-          : undefined;
-      const compactionBoundary: ContinuationItem | null =
-        result.phase === 'completed'
-          ? {
-              type: 'compaction',
-              itemId:
-                compactedItem &&
-                'id' in compactedItem &&
-                typeof compactedItem.id === 'string' &&
-                compactedItem.id.length > 0
-                  ? compactedItem.id
-                  : this.#createId('compaction'),
-              encryptedContent:
-                compactedItem &&
-                'encrypted_content' in compactedItem &&
-                typeof compactedItem.encrypted_content === 'string' &&
-                compactedItem.encrypted_content.length > 0
-                  ? compactedItem.encrypted_content
-                  : 'compacted',
-            }
-          : null;
       return this.#saveBoundary(snapshot, ownerId, signal, {
         type: result.phase === 'completed' ? 'task.context-compacted' : 'planning.retrying',
         reason: `context_compaction_${result.phase}`,
         ...(result.session ? { session: result.session } : {}),
-        ...(compactionBoundary === null ? {} : { continuationItems: [compactionBoundary] }),
+        ...(result.phase === 'completed'
+          ? { continuationItems: [{ type: 'compaction' as const }] }
+          : {}),
         ...(result.modelTurn ? { modelTurn: taskModelTurnMetrics(result.modelTurn) } : {}),
-        ...(result.phase === 'completed' ? { lastModelInputTokens: null } : {}),
       });
     }
     const metadata = {
@@ -453,7 +430,7 @@ export class TaskExecutor {
             { type: 'message_ref' as const, messageId: result.messageId },
           ];
       if (review) {
-        return this.#saveProgress(snapshot, ownerId, signal, {
+        return this.#saveBoundary(snapshot, ownerId, signal, {
           type: 'task.paused',
           reason: 'completion_review_blocked',
           error: {
@@ -471,7 +448,7 @@ export class TaskExecutor {
           ...metadata,
         });
       }
-      return this.#saveProgress(snapshot, ownerId, signal, {
+      return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'task.completed',
         reason: result.reason,
         continuationItems,
@@ -484,14 +461,14 @@ export class TaskExecutor {
       return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'task.failed',
         reason: 'duplicate_tool_call_id',
-        error: invalidPlannerResultError(),
+        error: invalidRuntimeResultError(),
       });
     const policy = this.#dependencies.tools.policyFor(call.name, call);
     if (!policy)
       return this.#saveBoundary(snapshot, ownerId, signal, {
         type: 'task.failed',
         reason: 'unregistered_tool_call',
-        error: invalidPlannerResultError(),
+        error: invalidRuntimeResultError(),
       });
     if (this.#dependencies.tools.callsUsed(call.name, { ...snapshot }) >= policy.maxCalls)
       return this.#saveBoundary(snapshot, ownerId, signal, {
@@ -523,7 +500,12 @@ export class TaskExecutor {
       },
       ...metadata,
     });
-    return this.#executePendingTool(snapshot, ownerId, signal);
+    return this.#executePendingTool(
+      snapshot,
+      ownerId,
+      signal,
+      result.session ? { kind: 'provided', session: result.session } : { kind: 'none' },
+    );
   }
 
   /** Executes a durably recorded tool and prevents ambiguous browser mutations from replaying. */
@@ -531,30 +513,11 @@ export class TaskExecutor {
     snapshot: ActiveTaskSnapshot,
     ownerId: string,
     signal: AbortSignal,
+    sessionPatch: ToolSessionPatch,
   ): Promise<ActiveTaskSnapshot> {
     const pending = snapshot.checkpoint.pendingToolCall;
     if (pending === null) return snapshot;
 
-    if (this.#dependencies.tools.policyFor(pending.name) !== null) {
-      return this.#executePendingRegisteredTool(snapshot, ownerId, signal, pending);
-    }
-    return this.#handleFailure(
-      snapshot,
-      ownerId,
-      signal,
-      providerErrorFromCode('INVALID_RESPONSE', {
-        invalidResponseStage: 'tool_call',
-      }),
-      'model',
-    );
-  }
-
-  async #executePendingRegisteredTool(
-    snapshot: ActiveTaskSnapshot,
-    ownerId: string,
-    signal: AbortSignal,
-    pending: PendingToolCall,
-  ): Promise<ActiveTaskSnapshot> {
     const defaultPolicy = this.#dependencies.tools.policyFor(pending.name);
     if (defaultPolicy === null) {
       return this.#handleFailure(
@@ -609,12 +572,13 @@ export class TaskExecutor {
     try {
       const preflight = await this.#dependencies.tools.preflight(call, executionContext, signal);
       if (preflight !== null) {
-        return this.#recordRegisteredToolResult(
+        return this.#recordToolResult(
           snapshot,
           ownerId,
           signal,
           activePending,
           preflight,
+          sessionPatch,
         );
       }
     } catch (error) {
@@ -627,50 +591,42 @@ export class TaskExecutor {
         policy,
         error,
         'execute',
+        sessionPatch,
       );
     }
     if (policy.mutation && activePending.executionState === 'may_have_dispatched') {
-      if (activePending.executionId === undefined) {
+      if (
+        activePending.executionId === undefined ||
+        !this.#dependencies.tools.canRecover(call.name)
+      ) {
         return this.#recordToolResult(
           snapshot,
           ownerId,
           signal,
           activePending,
-          JSON.stringify({
-            ok: false,
-            code: 'AMBIGUOUS_EXECUTION',
-            message:
-              policy.ambiguousMessage ??
-              'The previous tool action may already have run. Inspect its effects before choosing the next action.',
-            retryable: false,
-          }),
-        );
-      }
-      if (!this.#dependencies.tools.canRecover(call.name)) {
-        return this.#recordToolResult(
-          snapshot,
-          ownerId,
-          signal,
-          activePending,
-          JSON.stringify({
-            ok: false,
-            code: 'AMBIGUOUS_EXECUTION',
-            message:
-              policy.ambiguousMessage ??
-              'The previous tool action may already have run. Inspect its effects before choosing the next action.',
-            retryable: false,
-          }),
+          {
+            output: JSON.stringify({
+              ok: false,
+              code: 'AMBIGUOUS_EXECUTION',
+              message:
+                policy.ambiguousMessage ??
+                'The previous tool action may already have run. Inspect its effects before choosing the next action.',
+              retryable: false,
+            }),
+          },
+          sessionPatch,
         );
       }
       try {
         const recovery = await this.#dependencies.tools.recover(call, executionContext, signal);
         if (recovery.status === 'finished') {
-          return this.#recordRegisteredToolResult(
+          return this.#recordToolResult(
             snapshot,
             ownerId,
             signal,
             activePending,
             recovery.result,
+            sessionPatch,
           );
         }
         if (recovery.status === 'running') {
@@ -693,6 +649,7 @@ export class TaskExecutor {
           policy,
           error,
           'recover',
+          sessionPatch,
         );
       }
     }
@@ -708,13 +665,16 @@ export class TaskExecutor {
           ownerId,
           signal,
           activePending,
-          JSON.stringify({
-            ok: false,
-            code: 'SUPERSEDED_BY_USER_INPUT',
-            message:
-              'This action was not dispatched because newer user input arrived. Read the latest user instructions before choosing another action.',
-            retryable: false,
-          }),
+          {
+            output: JSON.stringify({
+              ok: false,
+              code: 'SUPERSEDED_BY_USER_INPUT',
+              message:
+                'This action was not dispatched because newer user input arrived. Read the latest user instructions before choosing another action.',
+              retryable: false,
+            }),
+          },
+          sessionPatch,
         );
       }
       if (activePending.executionState === 'recorded') {
@@ -736,7 +696,14 @@ export class TaskExecutor {
         buildExecutionContext(snapshot, dispatchedPending),
         signal,
       );
-      return this.#recordRegisteredToolResult(snapshot, ownerId, signal, dispatchedPending, result);
+      return this.#recordToolResult(
+        snapshot,
+        ownerId,
+        signal,
+        dispatchedPending,
+        result,
+        sessionPatch,
+      );
     } catch (error) {
       return this.#handleRegisteredToolFailure(
         snapshot,
@@ -747,6 +714,7 @@ export class TaskExecutor {
         policy,
         error,
         'execute',
+        sessionPatch,
       );
     }
   }
@@ -771,26 +739,6 @@ export class TaskExecutor {
     if (messageIds.size === 0) return false;
     const messages = await this.#dependencies.conversations.listTaskMessages(snapshot.task.id);
     return messages.some((message) => message.role === 'user' && messageIds.has(message.id));
-  }
-
-  async #recordRegisteredToolResult(
-    snapshot: ActiveTaskSnapshot,
-    ownerId: string,
-    signal: AbortSignal,
-    pending: PendingToolCall,
-    result: Awaited<ReturnType<ToolRuntimePort['execute']>>,
-  ): Promise<ActiveTaskSnapshot> {
-    return this.#recordToolResult(
-      snapshot,
-      ownerId,
-      signal,
-      pending,
-      result.output,
-      result.attachmentIds,
-      result.modelAttachmentIds,
-      result.modelOutput,
-      result.checkpoint,
-    );
   }
 
   #pauseRegisteredToolRecovery(
@@ -824,6 +772,7 @@ export class TaskExecutor {
     policy: ToolExecutionPolicy,
     error: unknown,
     phase: 'execute' | 'recover',
+    sessionPatch: ToolSessionPatch,
   ): Promise<ActiveTaskSnapshot> {
     if (signal.aborted || isAbortError(error)) throw error;
     const executionState =
@@ -836,7 +785,14 @@ export class TaskExecutor {
       return this.#handleFailure(snapshot, ownerId, signal, error, policy.errorSource ?? 'model');
     }
     if (action.type === 'record') {
-      return this.#recordToolResult(snapshot, ownerId, signal, pending, action.output);
+      return this.#recordToolResult(
+        snapshot,
+        ownerId,
+        signal,
+        pending,
+        { output: action.output },
+        sessionPatch,
+      );
     }
     if (action.type === 'auth') {
       return this.#saveBoundary(snapshot, ownerId, signal, {
@@ -884,14 +840,16 @@ export class TaskExecutor {
     ownerId: string,
     signal: AbortSignal,
     pending: PendingToolCall,
-    output: string,
-    attachmentIds: readonly string[] = [],
-    modelAttachmentIds: readonly string[] | undefined = undefined,
-    modelOutput: string | undefined = undefined,
-    checkpointEffect: Awaited<ReturnType<ToolRuntimePort['execute']>>['checkpoint'] = undefined,
+    result: Pick<
+      Awaited<ReturnType<ToolRuntimePort['execute']>>,
+      'output' | 'attachmentIds' | 'modelAttachmentIds' | 'modelOutput' | 'checkpoint'
+    >,
+    sessionPatch: ToolSessionPatch,
   ): Promise<ActiveTaskSnapshot> {
-    const durableAttachmentIds = [...new Set(attachmentIds)];
-    const continuationAttachmentIds = [...new Set(modelAttachmentIds ?? durableAttachmentIds)];
+    const durableAttachmentIds = [...new Set(result.attachmentIds ?? [])];
+    const continuationAttachmentIds = [
+      ...new Set(result.modelAttachmentIds ?? durableAttachmentIds),
+    ];
     if (
       durableAttachmentIds.length > 8 ||
       durableAttachmentIds.some((id) => id.length === 0 || id.length > 256) ||
@@ -908,20 +866,25 @@ export class TaskExecutor {
       callId: pending.callId,
       toolName: pending.name,
       argumentsJson: pending.argumentsJson,
-      output,
-      ...(modelOutput === undefined || modelOutput.length >= output.length ? {} : { modelOutput }),
+      output: result.output,
+      ...(result.modelOutput === undefined || result.modelOutput.length >= result.output.length
+        ? {}
+        : { modelOutput: result.modelOutput }),
       attachmentIds: durableAttachmentIds,
       createdAt: this.#dependencies.clock.now(),
     };
-    const session = await this.#dependencies.repository.getAgentSession(
-      snapshot.task.conversationId,
-    );
+    const baseSession =
+      sessionPatch.kind === 'none'
+        ? undefined
+        : sessionPatch.kind === 'provided'
+          ? sessionPatch.session
+          : await this.#dependencies.repository.getAgentSession(snapshot.task.conversationId);
     const nextSession =
-      session?.taskId === snapshot.task.id
+      baseSession?.taskId === snapshot.task.id
         ? {
-            ...session,
+            ...baseSession,
             items: [
-              ...session.items,
+              ...baseSession.items,
               sessionToolResult({
                 ...completedResult,
                 attachmentIds: continuationAttachmentIds,
@@ -945,10 +908,10 @@ export class TaskExecutor {
       pendingToolCall: null,
       browserToolCallsInAttempt:
         (snapshot.checkpoint.browserToolCallsInAttempt ?? 0) +
-        (checkpointEffect?.browserToolCallsInAttemptDelta ?? 0),
-      ...(checkpointEffect?.browserTargetTabId === undefined
+        (result.checkpoint?.browserToolCallsInAttemptDelta ?? 0),
+      ...(result.checkpoint?.browserTargetTabId === undefined
         ? {}
-        : { browserTargetTabId: checkpointEffect.browserTargetTabId }),
+        : { browserTargetTabId: result.checkpoint.browserTargetTabId }),
     });
   }
 
@@ -1067,7 +1030,9 @@ export class TaskExecutor {
       });
     }
     if (error.code === 'ABORTED') throw error;
-    const taskError = taskErrorFromProvider(error);
+    const taskError = taskErrorFromProvider(
+      error as ProviderError & { readonly code: Exclude<ProviderErrorCode, 'ABORTED'> },
+    );
     return this.#saveBoundary(snapshot, ownerId, signal, {
       type:
         error.code === 'AUTH'
@@ -1130,28 +1095,6 @@ export class TaskExecutor {
       events: [...snapshot.events, ...delta.events],
       toolResults: snapshot.toolResults,
     };
-  }
-
-  /** A supplement can advance the event sequence while a streamed item is being recorded. */
-  async #saveProgress(
-    snapshot: ActiveTaskSnapshot,
-    ownerId: string,
-    signal: AbortSignal,
-    input: BoundaryInput & { readonly type: 'task.completed' },
-  ): Promise<TaskSnapshot>;
-  async #saveProgress(
-    snapshot: ActiveTaskSnapshot,
-    ownerId: string,
-    signal: AbortSignal,
-    input: BoundaryInput,
-  ): Promise<ActiveTaskSnapshot>;
-  async #saveProgress(
-    snapshot: ActiveTaskSnapshot,
-    ownerId: string,
-    signal: AbortSignal,
-    input: BoundaryInput,
-  ): Promise<TaskSnapshot> {
-    return this.#saveBoundary(snapshot, ownerId, signal, input);
   }
 
   async #saveBoundary(
@@ -1308,8 +1251,6 @@ export class TaskExecutor {
         events.push({
           ...eventBase(),
           type: 'context.compacted',
-          releasedTextCharacters: 0,
-          releasedImages: 0,
         });
       } else if (input.type !== 'assistant.commentary-recorded') {
         events.push({
@@ -1325,22 +1266,13 @@ export class TaskExecutor {
         throw new TaskExecutorError('TASK_STATE_STALE', 'Task boundary produced no event.');
       }
 
-      const { lastModelInputTokens: previousLastModelInputTokens, ...previousCheckpoint } =
-        currentCheckpoint;
-      const lastModelInputTokens =
-        input.lastModelInputTokens === null
-          ? undefined
-          : (input.lastModelInputTokens ??
-            input.modelTurn?.inputTokens ??
-            previousLastModelInputTokens);
       const checkpoint: Checkpoint = {
-        ...previousCheckpoint,
+        ...currentCheckpoint,
         continuationItems: input.continuationItems ?? currentCheckpoint.continuationItems,
         pendingToolCall:
           input.pendingToolCall === undefined
             ? currentCheckpoint.pendingToolCall
             : input.pendingToolCall,
-        ...(lastModelInputTokens === undefined ? {} : { lastModelInputTokens }),
         browserToolCallsInAttempt:
           input.browserToolCallsInAttempt ?? currentCheckpoint.browserToolCallsInAttempt ?? 0,
         ...(input.browserTargetTabId === undefined

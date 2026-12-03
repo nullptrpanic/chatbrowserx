@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { CredentialStore } from '../persistence/credential-store';
 import type { SettingsStore } from '../persistence/settings-store';
-import { isAbortFailure } from '../shared/net/http-failure';
+import { isAbortFailure, isTimeoutFailure } from '../shared/abort';
 
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const CONTROL_REQUEST_TIMEOUT_MS = 30_000;
@@ -176,15 +176,6 @@ function clientError(
   dispatchState: SandboxDispatchState,
 ): SandboxClientError {
   return new SandboxClientError(code, dispatchState);
-}
-
-function isTimeoutFailure(error: unknown): boolean {
-  return error instanceof DOMException
-    ? error.name === 'TimeoutError'
-    : typeof error === 'object' &&
-        error !== null &&
-        'name' in error &&
-        error.name === 'TimeoutError';
 }
 
 function withRequestTimeout(

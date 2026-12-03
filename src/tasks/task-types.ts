@@ -110,8 +110,6 @@ export type TaskEvent =
     })
   | (TaskEventBase & {
       readonly type: 'context.compacted';
-      readonly releasedTextCharacters: number;
-      readonly releasedImages: number;
     })
   | (TaskEventBase & { readonly type: 'context.cleared' });
 

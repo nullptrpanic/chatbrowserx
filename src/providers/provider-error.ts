@@ -4,7 +4,6 @@ export type ProviderErrorCode =
   | 'AUTH'
   | 'FORBIDDEN'
   | 'CONTEXT_LIMIT'
-  | 'PROVIDER_MISMATCH'
   | 'RATE_LIMIT'
   | 'TRANSIENT'
   | 'INVALID_RESPONSE'
@@ -37,11 +36,6 @@ export interface ProviderErrorOptions {
 const ERROR_METADATA: Readonly<
   Record<ProviderErrorCode, { readonly message: string; readonly retryable: boolean }>
 > = Object.freeze({
-  PROVIDER_MISMATCH: {
-    message:
-      'This conversation belongs to another model provider. Start a new conversation to switch providers.',
-    retryable: false,
-  },
   AUTH: { message: 'Provider authentication failed.', retryable: false },
   FORBIDDEN: {
     message: 'The provider denied access to this request.',

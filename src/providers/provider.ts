@@ -1,5 +1,24 @@
-import type { AgentInputItem, Model, ModelRequest } from '@openai/agents-core';
+import type { AgentInputItem, Model, ModelRequest, ModelRetryAdvice } from '@openai/agents-core';
 import type { ModelUsage } from './model-events';
+import { isProviderError } from './provider-error';
+
+export type FetchPort = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+/** Maps normalized ProviderError metadata to the Agents SDK retry-advice contract. */
+export function providerRetryAdvice(error: unknown): ModelRetryAdvice | undefined {
+  if (!isProviderError(error)) return undefined;
+  return {
+    suggested: error.retryable,
+    ...(error.retryAfterMs === null ? {} : { retryAfterMs: error.retryAfterMs }),
+    // HTTP rejection occurs before dispatch; transport interruption may have done hosted work.
+    ...(error.status === null ? {} : { replaySafety: 'safe' as const }),
+    normalized: {
+      isAbort: error.code === 'ABORTED',
+      isNetworkError: error.code === 'TRANSIENT',
+      ...(error.status === null ? {} : { statusCode: error.status }),
+    },
+  };
+}
 
 export interface ProviderModel {
   readonly id: string;

@@ -19,16 +19,7 @@ export function strictObjectSchema(properties: Readonly<Record<string, JsonSchem
   } as const;
 }
 
-export function qualifiedToolName(name: string, namespace?: string): string {
-  return namespace === undefined ? name : `${namespace}.${name}`;
-}
-
-export function toolNameParts(qualifiedName: string): { name: string; namespace?: string } {
-  const separator = qualifiedName.indexOf('.');
-  return separator < 0
-    ? { name: qualifiedName }
-    : { name: qualifiedName.slice(separator + 1), namespace: qualifiedName.slice(0, separator) };
-}
+export { qualifiedToolName, toolNameParts } from '../shared/tool-name';
 
 /** Creates the strict flat object contract required by model-facing tools. */
 export function strictFunctionTool(

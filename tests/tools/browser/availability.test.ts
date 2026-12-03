@@ -813,11 +813,7 @@ describe('browserToolDefinitionsForCheckpoint', () => {
 
     expect(names(checkpoint(used))).toContain('browser_paste_image');
 
-    const compacted: ContinuationItem = {
-      type: 'compaction',
-      itemId: 'cmp_paste',
-      encryptedContent: 'opaque',
-    };
+    const compacted: ContinuationItem = { type: 'compaction' };
     expect(names(checkpoint([...used, compacted]))).not.toContain('browser_paste_image');
   });
 
@@ -869,11 +865,7 @@ describe('browserToolDefinitionsForCheckpoint', () => {
       { x: 10, y: 10, button: 'left', count: 1 },
       { ok: true, data: { action: 'click_point' } },
     );
-    const compacted: ContinuationItem = {
-      type: 'compaction',
-      itemId: 'cmp_1',
-      encryptedContent: 'opaque',
-    };
+    const compacted: ContinuationItem = { type: 'compaction' };
 
     expect(names(checkpoint([...used, compacted]))).not.toContain('browser_click_point');
   });

@@ -1,14 +1,13 @@
 import { isProviderError } from '../../providers/provider-error';
 
 export type ModelInputPreparationStage =
-  'settings' | 'conversation_history' | 'tool_contract' | 'agent_context' | 'assistant_message';
+  'settings' | 'conversation_history' | 'tool_contract' | 'agent_context';
 
 const modelInputPreparationStages = new Set<ModelInputPreparationStage>([
   'settings',
   'conversation_history',
   'tool_contract',
   'agent_context',
-  'assistant_message',
 ]);
 
 /** Preserves a safe preparation stage while keeping the underlying error out of durable UI state. */

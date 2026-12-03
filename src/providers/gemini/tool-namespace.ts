@@ -1,4 +1,5 @@
 import type { SerializedHandoff, SerializedTool } from '@openai/agents-core';
+import { qualifiedToolName, toolNameParts } from '../../shared/tool-name';
 
 export interface GeminiToolIdentity {
   readonly name: string;
@@ -39,7 +40,7 @@ export class GeminiToolCodec {
     const existing = this.keyToWire.get(key);
     if (existing !== undefined) return existing;
 
-    const qualified = namespace ? `${namespace}.${name}` : name;
+    const qualified = qualifiedToolName(name, namespace);
     const base = VALID_GEMINI_TOOL_NAME.test(qualified) ? qualified : sanitizeWireName(qualified);
     let wireName = base;
     let suffix = 2;
@@ -61,21 +62,12 @@ export class GeminiToolCodec {
   encode(name: string, namespace?: string): string {
     const existing = this.keyToWire.get(identityKey(name, namespace));
     if (existing !== undefined) return existing;
-    const qualified = namespace ? `${namespace}.${name}` : name;
+    const qualified = qualifiedToolName(name, namespace);
     return VALID_GEMINI_TOOL_NAME.test(qualified) ? qualified : sanitizeWireName(qualified);
   }
 
   decode(wireName: string): GeminiToolIdentity {
-    const exact = this.wireToIdentity.get(wireName);
-    if (exact !== undefined) return exact;
-    const dot = wireName.indexOf('.');
-    if (dot > 0 && dot < wireName.length - 1) {
-      return {
-        namespace: wireName.slice(0, dot),
-        name: wireName.slice(dot + 1),
-      };
-    }
-    return { name: wireName };
+    return this.wireToIdentity.get(wireName) ?? toolNameParts(wireName);
   }
 
   resolveToolChoiceName(choice: string): string | undefined {

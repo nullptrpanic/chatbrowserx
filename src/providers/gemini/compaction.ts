@@ -1,4 +1,5 @@
 import type { AgentInputItem } from '@openai/agents-core';
+import { qualifiedToolName } from '../../shared/tool-name';
 
 export const GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS =
   'You compact conversation history into a concise, factual continuation brief. Do not invoke any tools.';
@@ -171,12 +172,12 @@ function renderUnitForSummary(unit: readonly AgentInputItem[], maxChars: number)
       continue;
     }
     if (item.type === 'function_call') {
-      const fullName = item.namespace ? `${item.namespace}.${item.name}` : item.name;
+      const fullName = qualifiedToolName(item.name, item.namespace);
       lines.push(`Tool call ${fullName}: ${item.arguments}`);
       continue;
     }
     if (item.type === 'function_call_result') {
-      const fullName = item.namespace ? `${item.namespace}.${item.name}` : item.name;
+      const fullName = qualifiedToolName(item.name, item.namespace);
       const body = renderFunctionResultText(item.output).trim() || '(empty)';
       lines.push(`Tool result ${fullName}: ${body}`);
       continue;
