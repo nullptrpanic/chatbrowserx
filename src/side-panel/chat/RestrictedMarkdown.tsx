@@ -175,7 +175,7 @@ function splitTableRow(line: string): readonly string[] | null {
 }
 
 function tableAlignment(value: string): TableAlignment | null {
-  const separator = /^(:)?-{3,}(:)?$/.exec(value.trim());
+  const separator = /^(:)?-+(:)?$/.exec(value.trim());
   if (separator === null) return null;
   if (separator[1] && separator[2]) return 'center';
   if (separator[1]) return 'left';
@@ -391,7 +391,8 @@ export const RestrictedMarkdown = memo(function RestrictedMarkdown({
 }: {
   readonly text: string;
 }) {
-  const blocks = text.split(/(```[\s\S]*?```)/g).filter((block) => block.length > 0);
+  const normalized = text.replaceAll('\r\n', '\n');
+  const blocks = normalized.split(/(```[\s\S]*?```)/g).filter((block) => block.length > 0);
   return (
     <div className="message-markdown">
       {blocks.flatMap((block, blockIndex) => {

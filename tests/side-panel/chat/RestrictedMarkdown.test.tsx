@@ -41,6 +41,40 @@ describe('RestrictedMarkdown', () => {
     );
   });
 
+  it('renders GFM tables whose delimiter cells use single or double hyphens such as :-:', () => {
+    render(
+      <RestrictedMarkdown
+        text={[
+          '以下是当前全部 **39** 个可用 Skills 的表格汇总：',
+          '',
+          '| 序号 | 分类 | Skill 名称 | 简介 |',
+          '| :-: | :--- | :- | -: |',
+          '| 1 | 飞书 - 文档与知识库 | `lark-doc` | 飞书云文档操作 |',
+          '| 2 | 飞书 - 文档与知识库 | `lark-drive` | 飞书云空间管理 |',
+        ].join('\r\n')}
+      />,
+    );
+
+    const table = screen.getByRole('table');
+    const headers = within(table).getAllByRole('columnheader');
+    const rows = within(table).getAllByRole('row');
+
+    expect(headers.map((header) => header.textContent)).toEqual([
+      '序号',
+      '分类',
+      'Skill 名称',
+      '简介',
+    ]);
+    expect(headers[0]).toHaveStyle({ textAlign: 'center' });
+    expect(headers[1]).toHaveStyle({ textAlign: 'left' });
+    expect(headers[2]).toHaveStyle({ textAlign: 'left' });
+    expect(headers[3]).toHaveStyle({ textAlign: 'right' });
+    expect(rows).toHaveLength(3);
+    expect(within(rows[1] as HTMLElement).getByText('lark-doc')).toHaveClass(
+      'markdown-inline-code',
+    );
+  });
+
   it('renders common safe Markdown blocks and distinguishes fenced from inline code', () => {
     const { container } = render(
       <RestrictedMarkdown
