@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ModelProviderPort, ModelRequest } from '../agent/model/model-provider';
 import { validateTranslationMarkup } from './translation-markup';
 
-export const MAX_TRANSLATION_TEXT_REQUESTS = 2;
+export const MAX_TRANSLATION_TEXT_REQUESTS = 4;
 export const MAX_TRANSLATION_CONTEXT_CHARS = 6000;
 export const MAX_TRANSLATION_TEXT_CHARS = 8000;
 export const MAX_TRANSLATION_TEXT_BLOCKS = 32;
@@ -25,6 +25,7 @@ export const translationLensOptionsSchema = z
     unsupportedText: z.string().min(1).max(200),
     retryText: z.string().min(1).max(100),
     refreshText: z.string().min(1).max(100).optional(),
+    pageChangedText: z.string().min(1).max(100).optional(),
     cacheKey: z.string().min(1).max(2048).optional(),
   })
   .strict();

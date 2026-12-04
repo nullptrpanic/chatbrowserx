@@ -60,6 +60,7 @@ export class TranslationController {
           unsupportedText: t('translationUnsupported'),
           retryText: t('translationRetry'),
           refreshText: t('translationRefreshHint'),
+          pageChangedText: t('translationPageChanged'),
           cacheKey: cacheKey(settings),
         });
         if (active) this.#activeSessions.set(tabId, sessionId);

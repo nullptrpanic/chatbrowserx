@@ -224,34 +224,79 @@ it('retains completed blocks and retries only missing IDs after a partial respon
   ]);
 });
 
-it('refreshes current source and context while retaining the valid translation until replacement', async () => {
+it('refreshes changed blocks via diff first, then full SWR with new context on a subsequent refresh', async () => {
   const lens = setup();
   await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(1);
+  expect(lens.reads[0]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'Upper paragraph.',
+    'Lower paragraph.',
+    'Last paragraph.',
+  ]);
   lens.finish(0, '原有译文');
   await vi.advanceTimersByTimeAsync(30);
   const context = document.querySelectorAll('p')[1];
   if (!context) throw new Error('Missing context paragraph');
   context.textContent = 'New reference terminology.';
+  // First Alt+R detects the changed paragraph in the viewport and translates ONLY the diff.
   expect(refresh({ key: '®' }).defaultPrevented).toBe(true);
   await vi.advanceTimersByTimeAsync(300);
   expect(lens.reads).toHaveLength(2);
-  expect(lens.reads[1]?.message.payload.texts.map((t) => t.text)).toEqual(['Upper paragraph.']);
+  expect(lens.reads[1]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'New reference terminology.',
+  ]);
   expect(lens.reads[1]?.message.payload.context).toContain('New reference terminology.');
-  expect(lens.reads[1]?.message.payload.texts[0]?.id).not.toBe(
+  expect(lens.shadow.textContent).toContain('原有译文');
+  lens.finish(1, '增量术语译文');
+  await vi.advanceTimersByTimeAsync(30);
+  expect(lens.shadow.textContent).toContain('增量术语译文');
+  expect(lens.shadow.textContent).toContain('原有译文');
+
+  // Second Alt+R with zero viewport diff runs full SWR re-translation retaining old text until replacement.
+  expect(refresh({ key: '®' }).defaultPrevented).toBe(true);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(3);
+  expect(lens.reads[2]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'Upper paragraph.',
+    'New reference terminology.',
+    'Last paragraph.',
+  ]);
+  expect(lens.reads[2]?.message.payload.context).toContain('New reference terminology.');
+  expect(lens.reads[2]?.message.payload.texts[0]?.id).not.toBe(
     lens.reads[0]?.message.payload.texts[0]?.id,
   );
+  // Old translation stays visible until the new translation streams in.
   expect(lens.shadow.textContent).toContain('原有译文');
-  lens.progress(1, '刷新预览');
-  expect(lens.shadow.textContent).toContain('原有译文');
-  lens.finish(1, '结合新上下文的译文');
+  lens.progress(2, '刷新预览');
+  expect(lens.shadow.textContent).toContain('刷新预览');
+  expect(lens.shadow.textContent).not.toContain('原有译文');
+  lens.finish(2, '结合新上下文的译文');
   await vi.advanceTimersByTimeAsync(30);
   expect(lens.shadow.textContent).toContain('结合新上下文的译文');
   expect(lens.shadow.textContent).not.toContain('原有译文');
   expect(document.querySelector('p')?.textContent).toBe('Upper paragraph.');
 });
 
-it('supersedes pending streams on refresh without accepting old results or restarting old work', async () => {
+it('glides across a settled viewport without rescanning DOM or re-running layout', async () => {
   const lens = setup();
+  await vi.advanceTimersByTimeAsync(300);
+  lens.finish(0, '整屏译文');
+  await vi.advanceTimersByTimeAsync(50);
+  expect(lens.host.dataset.status).toBe('ready');
+
+  const updateSpy = vi.spyOn(TranslationDom.prototype, 'update');
+  const renderSpy = vi.spyOn(TranslationStructureLayout.prototype, 'render');
+  for (let y = 260; y <= 1020; y += 120) {
+    move(y);
+    await vi.advanceTimersByTimeAsync(32);
+  }
+  expect(updateSpy).not.toHaveBeenCalled();
+  expect(renderSpy).not.toHaveBeenCalled();
+  expect(lens.reads).toHaveLength(1);
+});
+
+it('supersedes pending streams on refresh without accepting old results or restarting old work', async () => {
+  const lens = setup('<p data-y="220">Upper paragraph.</p>');
   await vi.advanceTimersByTimeAsync(300);
   lens.progress(0, '旧预览');
   refresh();
@@ -269,7 +314,7 @@ it('supersedes pending streams on refresh without accepting old results or resta
 });
 
 it('accepts only the current source after two refreshes complete out of order', async () => {
-  const lens = setup();
+  const lens = setup('<p data-y="220">Upper paragraph.</p>');
   await vi.advanceTimersByTimeAsync(300);
   const paragraph = document.querySelector('p');
   if (!paragraph) throw new Error('Missing source paragraph');
@@ -301,7 +346,7 @@ it('accepts only the current source after two refreshes complete out of order', 
 it.each(['refresh', 'close'] as const)(
   'cleans a cancelled request only once when its result arrives after %s',
   async (action) => {
-    const lens = setup();
+    const lens = setup('<p data-y="220">Upper paragraph.</p>');
     await vi.advanceTimersByTimeAsync(300);
     lens.progress(0, '旧预览');
     const clear = vi.spyOn(TranslationDom.prototype, 'clearPreview');
@@ -327,29 +372,33 @@ it.each(['refresh', 'close'] as const)(
   },
 );
 
-it('retains completed translations outside the refreshed lens', async () => {
-  const lens = setup();
+it('prefetches offscreen paragraphs in the background so scrolling renders immediately without extra reads', async () => {
+  const lens = setup(
+    '<p data-y="220">Upper paragraph.</p><p data-y="1850">Offscreen paragraph.</p>',
+  );
   await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(2);
   lens.finish(0, '上方译文');
-  move(1020);
+  await vi.advanceTimersByTimeAsync(30);
+  // Lens becomes ready immediately once visible viewport blocks finish, even while offscreen prefetch is still running.
+  expect(lens.host.dataset.status).toBe('ready');
+  expect(lens.shadow.textContent).toContain('上方译文');
+
+  lens.finish(1, '后台预取译文');
+  await vi.advanceTimersByTimeAsync(30);
+  const offscreen = document.querySelectorAll<HTMLElement>('p')[1];
+  if (!offscreen) throw new Error('Missing offscreen paragraph');
+  offscreen.dataset.y = '300';
+  window.dispatchEvent(new Event('scroll'));
   await vi.advanceTimersByTimeAsync(300);
-  lens.finish(1, '最后译文');
-  move(260);
-  await vi.advanceTimersByTimeAsync(100);
-  refresh();
-  await vi.advanceTimersByTimeAsync(300);
-  expect(lens.reads).toHaveLength(3);
-  lens.finish(2, '上方更新');
-  move(1020);
-  await vi.advanceTimersByTimeAsync(500);
-  expect(lens.shadow.textContent).toContain('最后译文');
-  expect(lens.reads).toHaveLength(3);
+  expect(lens.shadow.textContent).toContain('后台预取译文');
+  expect(lens.reads).toHaveLength(2);
 });
 
 it.each(['text', 'children'] as const)(
-  'leaves changed %s native until refresh instead of chasing updates',
+  'keeps static snapshot unchanged on %s edits until manual refresh',
   async (kind) => {
-    const lens = setup();
+    const lens = setup('<p data-y="220">Upper paragraph.</p>');
     await vi.advanceTimersByTimeAsync(300);
     lens.finish(0, '旧译文');
     await vi.advanceTimersByTimeAsync(30);
@@ -359,7 +408,7 @@ it.each(['text', 'children'] as const)(
     else paragraph.replaceChildren(document.createTextNode('Changed paragraph.'));
     await vi.advanceTimersByTimeAsync(500);
     expect(lens.reads).toHaveLength(1);
-    expect(lens.shadow.querySelector('.text')).toBeNull();
+    expect(lens.shadow.textContent).toContain('旧译文');
     for (let i = 0; i < 3; i++) {
       paragraph.textContent = `Changed again ${i}.`;
       move(261 + i);
@@ -383,7 +432,7 @@ it.each([
   { metaKey: true },
   { shiftKey: true },
 ])('does not consume an unrelated or composing refresh chord: %j', async (init) => {
-  const lens = setup();
+  const lens = setup('<p data-y="220">Upper paragraph.</p>');
   await vi.advanceTimersByTimeAsync(300);
   lens.finish(0, '译文');
   expect(refresh(init).defaultPrevented).toBe(false);
@@ -394,7 +443,7 @@ it.each([
 it.each(['input', 'textarea', 'div'])(
   'refreshes from a focused %s without translating or modifying its draft',
   async (tag) => {
-    const lens = setup();
+    const lens = setup('<p data-y="220">Upper paragraph.</p>');
     await vi.advanceTimersByTimeAsync(300);
     lens.finish(0, '译文');
     const editor = document.createElement(tag);
@@ -439,7 +488,7 @@ it('uses the requested paragraph neighborhood, not the page prefix, only for an 
 });
 
 it('starts a coalesced text request while the lens keeps moving over the same paragraph', async () => {
-  const lens = setup();
+  const lens = setup('<p data-y="220">Upper paragraph.</p>');
   for (let i = 0; i < 12; i++) {
     move(260 + (i % 2));
     await vi.advanceTimersByTimeAsync(40);
@@ -452,7 +501,7 @@ it('starts a coalesced text request while the lens keeps moving over the same pa
 });
 
 it('prioritizes the moved lens when buffered text could fill the first batch', async () => {
-  const buffered = Array.from({ length: 32 }, (_, i) => `<p data-y="95">Buffered ${i}.</p>`);
+  const buffered = Array.from({ length: 24 }, (_, i) => `<p data-y="95">Buffered ${i}.</p>`);
   const lens = setup(
     buffered.join('') +
       '<p data-y="138">Previously visible.</p>' +
@@ -463,7 +512,7 @@ it('prioritizes the moved lens when buffered text could fill the first batch', a
   await vi.advanceTimersByTimeAsync(250);
 
   const batch = lens.reads[0]?.message.payload.texts.map(({ text }) => text);
-  expect(batch).toHaveLength(32);
+  expect(batch).toHaveLength(16);
   expect(batch?.slice(0, 3)).toEqual([
     'Visible paragraph.',
     'Partly visible paragraph.',
@@ -479,7 +528,7 @@ afterEach(() => {
 });
 
 it('reuses completed text after Escape, but recomputes layout and stops all closed-session work', async () => {
-  const lens = setup();
+  const lens = setup('<p data-y="220">Upper paragraph.</p>');
   closeTranslationLens();
   const first = lens.reopen();
   await vi.advanceTimersByTimeAsync(300);
@@ -505,7 +554,7 @@ it('reuses completed text after Escape, but recomputes layout and stops all clos
 it.each(['source', 'settings', 'in-flight settings', 'dispose', 'unfinished'])(
   'does not reuse invalid or unfinished text after reopening: %s',
   async (reason) => {
-    const lens = setup();
+    const lens = setup('<p data-y="220">Upper paragraph.</p>');
     closeTranslationLens();
     const first = lens.reopen(
       'configured',
@@ -534,7 +583,7 @@ it.each(['source', 'settings', 'in-flight settings', 'dispose', 'unfinished'])(
 it.each(['complete', 'fail', 'cancel'] as const)(
   'correlates text previews and cleans them after %s without repainting a finished request',
   async (outcome) => {
-    const lens = setup();
+    const lens = setup('<p data-y="220">Upper paragraph.</p>');
     await vi.advanceTimersByTimeAsync(300);
     lens.progress(0, '其他会话', { sessionId: 'other' });
     lens.progress(0, '其他请求', { requestId: 'other' });
@@ -575,12 +624,15 @@ it.each(['complete', 'fail', 'cancel'] as const)(
 );
 
 it('removes failed text previews without removing another completed batch', async () => {
-  const lens = setup();
+  const extras = Array.from(
+    { length: 17 },
+    (_, i) => `<p data-y="${220 + i * 24}">P${i}.</p>`,
+  ).join('');
+  const lens = setup(extras);
   await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(2);
   lens.finish(0, '已完成译文');
   await vi.advanceTimersByTimeAsync(30);
-  window.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -300, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(500);
   lens.progress(1, '待完成译文');
   expect(lens.shadow.textContent).toContain('待完成译文');
   const read = lens.reads[1];
@@ -596,22 +648,19 @@ it('removes failed text previews without removing another completed batch', asyn
   expect(lens.shadow.textContent).not.toContain('待完成译文');
 });
 
-it('translates newly exposed text before the old batch finishes, with no scrolling or duplicate sources', async () => {
-  const lens = setup();
+it('prefetches remaining offscreen page blocks in parallel without blocking lens readiness or duplicating sources', async () => {
+  const lens = setup(
+    '<p data-y="220">Upper paragraph.</p><p data-y="1850">Lower paragraph.</p><p data-y="1920">Last paragraph.</p>',
+  );
   await vi.advanceTimersByTimeAsync(300);
-  expect(lens.reads).toHaveLength(1);
-  // Grow enough to expose the next paragraph, not the third one further down the page.
-  window.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -138, cancelable: true }));
-  await vi.advanceTimersByTimeAsync(500);
   expect(lens.reads).toHaveLength(2);
   expect(
     lens.reads.map(({ message }) =>
       'texts' in message.payload ? message.payload.texts.map((t) => t.text) : [],
     ),
-  ).toEqual([['Upper paragraph.'], ['Lower paragraph.']]);
+  ).toEqual([['Upper paragraph.'], ['Lower paragraph.', 'Last paragraph.']]);
   lens.finish(1, '下方译文');
   await vi.advanceTimersByTimeAsync(20);
-  expect(lens.shadow.textContent).toContain('下方译文');
   expect(lens.host.dataset.status).toBe('loading');
   lens.finish(0, '上方译文');
   await vi.advanceTimersByTimeAsync(1000);
@@ -620,31 +669,41 @@ it('translates newly exposed text before the old batch finishes, with no scrolli
   expect(lens.reads).toHaveLength(2);
 });
 
-it('caps pending text batches and fills a freed slot without resending pending source IDs', async () => {
-  const lens = setup();
+it('caps pending text batches at concurrency 4 and fills a freed slot without resending pending source IDs', async () => {
+  const extras = Array.from(
+    { length: 66 },
+    (_, i) => `<p data-y="${1800 + i * 30}">Extra ${i}.</p>`,
+  ).join('');
+  const lens = setup('<p data-y="220">Upper paragraph.</p>' + extras);
   await vi.advanceTimersByTimeAsync(300);
-  move(540);
-  await vi.advanceTimersByTimeAsync(300);
-  expect(lens.reads).toHaveLength(2);
-  move(260);
-  await vi.advanceTimersByTimeAsync(300);
-  move(1020);
+  expect(lens.reads).toHaveLength(4);
+  expect(lens.reads[0]?.message.payload.texts.map((t) => t.text)).toEqual(['Upper paragraph.']);
+  expect(lens.reads[1]?.message.payload.texts).toHaveLength(16);
+  expect(lens.reads[2]?.message.payload.texts).toHaveLength(16);
+  expect(lens.reads[3]?.message.payload.texts).toHaveLength(16);
   await vi.advanceTimersByTimeAsync(1500);
-  expect(lens.reads).toHaveLength(2);
-  lens.finish(1, '下方译文');
+  expect(lens.reads).toHaveLength(4);
+  lens.finish(1, '批量预取译文');
   await vi.advanceTimersByTimeAsync(300);
-  expect(lens.reads).toHaveLength(3);
-  expect(lens.reads[2]?.message.payload).toMatchObject({
-    texts: [{ text: 'Last paragraph.' }],
-  });
-  lens.finish(2, '最后译文');
+  expect(lens.reads).toHaveLength(5);
+  expect(lens.reads[4]?.message.payload.texts).toHaveLength(16);
+  lens.finish(2, '批量预取译文2');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(6);
+  expect(lens.reads[5]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'Extra 64.',
+    'Extra 65.',
+  ]);
+  lens.finish(3, '批量预取译文3');
+  lens.finish(4, '批量预取译文4');
+  lens.finish(5, '尾部预取译文');
   lens.finish(0, '上方译文');
   await vi.advanceTimersByTimeAsync(500);
   expect(lens.host.dataset.status).toBe('ready');
   move(260);
   await vi.advanceTimersByTimeAsync(1000);
   expect(lens.shadow.textContent).toContain('上方译文');
-  expect(lens.reads).toHaveLength(3);
+  expect(lens.reads).toHaveLength(6);
 });
 
 it('coalesces a burst of cumulative stream previews into one trailing layout pass', async () => {
@@ -741,4 +800,131 @@ it('accepts incremental delta previews and skips redundant layout render when fi
   await vi.advanceTimersByTimeAsync(200);
   expect(lens.host.dataset.status).toBe('ready');
   expect(render).not.toHaveBeenCalled();
+});
+
+it('does not loop when page hydration replaces a prefetched text node mid-flight', async () => {
+  const lens = setup(
+    '<p data-y="220">Upper paragraph.</p><p id="hydrated" data-y="1850">Hydrated offscreen paragraph.</p>',
+  );
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(2);
+  expect(lens.reads[1]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'Hydrated offscreen paragraph.',
+  ]);
+
+  // Simulate hydration replacing the Text node inside the still-connected <p> while the request is in flight.
+  const hydrated = document.getElementById('hydrated');
+  if (!hydrated) throw new Error('Missing hydrated paragraph');
+  hydrated.replaceChildren(document.createTextNode('Hydrated offscreen paragraph.'));
+
+  lens.finish(0, '上方译文');
+  lens.finish(1, '离屏译文');
+  await vi.advanceTimersByTimeAsync(1500);
+
+  // Must never re-request the stale offscreen block in a loop, and the lens stays ready.
+  expect(lens.reads).toHaveLength(2);
+  expect(lens.host.dataset.status).toBe('ready');
+  expect(lens.shadow.textContent).toContain('上方译文');
+});
+
+it('shows a subtle page-changed prompt without disturbing unchanged translations or auto-retranslating', async () => {
+  const lens = setup(
+    '<p id="stable" data-y="220">Stable paragraph.</p><p id="changing" data-y="260">Original section.</p><input id="draft" />',
+  );
+  await vi.advanceTimersByTimeAsync(300);
+  lens.finish(0, '稳定译文');
+  await vi.advanceTimersByTimeAsync(50);
+  expect(lens.host.dataset.status).toBe('ready');
+  expect(lens.host.dataset.pageChanged).toBeUndefined();
+  const badge = lens.shadow.querySelector<HTMLElement>('[data-translation-page-changed]');
+  expect(badge?.hidden).toBe(true);
+
+  // Attribute mutations, editable inputs, hidden nodes, and offscreen nodes must not trigger a false prompt.
+  document.getElementById('stable')?.setAttribute('data-hover', 'true');
+  const draft = document.getElementById('draft') as HTMLInputElement;
+  draft.value = 'typing';
+  const hiddenNoise = document.createElement('div');
+  hiddenNoise.style.display = 'none';
+  hiddenNoise.textContent = 'Hidden background chatter';
+  document.body.append(hiddenNoise);
+  hiddenNoise.remove();
+  const offscreenNoise = document.createElement('p');
+  offscreenNoise.dataset.y = '2400';
+  offscreenNoise.textContent = 'Offscreen lazy footer';
+  document.body.append(offscreenNoise);
+  await Promise.resolve();
+  expect(lens.host.dataset.pageChanged).toBeUndefined();
+  expect(badge?.hidden).toBe(true);
+
+  // Meaningful readable text mutation surfaces the prompt without clearing unchanged translations
+  // or triggering an automatic retranslation request.
+  const changing = document.getElementById('changing');
+  if (!changing) throw new Error('Missing changing paragraph');
+  changing.textContent = 'Updated section.';
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(lens.host.dataset.pageChanged).toBe('true');
+  expect(badge?.hidden).toBe(false);
+  expect(lens.shadow.textContent).toContain('稳定译文');
+  expect(lens.reads).toHaveLength(1);
+
+  // First Alt+R while pageChanged=true runs diff-only sync: keeps unchanged translation in place
+  // and translates ONLY the changed in-viewport paragraph (plus background prefetch of offscreen block).
+  refresh();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.host.dataset.pageChanged).toBeUndefined();
+  expect(badge?.hidden).toBe(true);
+  expect(lens.shadow.textContent).toContain('稳定译文');
+  expect(lens.reads).toHaveLength(3);
+  expect(lens.reads[1]?.message.payload.texts.map((t) => t.text)).toEqual(['Updated section.']);
+  expect(lens.reads[2]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'Offscreen lazy footer',
+  ]);
+  lens.finish(1, '刷新后译文');
+  lens.finish(2, '离屏页脚译文');
+  await vi.advanceTimersByTimeAsync(50);
+  expect(lens.shadow.textContent).toContain('稳定译文');
+  expect(lens.shadow.textContent).toContain('刷新后译文');
+
+  // Second Alt+R while pageChanged=false runs full SWR re-translation of all blocks.
+  refresh();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(5);
+  expect(lens.reads[3]?.message.payload.texts.map((t) => t.text)).toEqual([
+    'Stable paragraph.',
+    'Updated section.',
+  ]);
+  expect(lens.shadow.textContent).toContain('稳定译文');
+  lens.finish(3, '全量重译');
+  lens.finish(4, '全量页脚重译');
+  await vi.advanceTimersByTimeAsync(50);
+  expect(lens.shadow.textContent).toContain('全量重译');
+});
+
+it('runs diff-only on Alt+R even when a menu is revealed purely by CSS display toggle without pageChanged', async () => {
+  const lens = setup(
+    '<p id="article" data-y="220">Main article.</p><div id="menu" style="display:none"><p data-y="260">Dropdown item.</p></div>',
+  );
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads[0]?.message.payload.texts.map((t) => t.text)).toEqual(['Main article.']);
+  lens.finish(0, '正文译文');
+  await vi.advanceTimersByTimeAsync(50);
+
+  // Reveal pre-existing menu via CSS attribute change only (MutationObserver does not observe attributes).
+  const menu = document.getElementById('menu');
+  if (!menu) throw new Error('Missing menu');
+  menu.style.display = 'block';
+  await Promise.resolve();
+  expect(lens.host.dataset.pageChanged).toBeUndefined();
+
+  // Alt+R still detects the newly visible viewport block and translates ONLY the dropdown item.
+  refresh();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(lens.reads).toHaveLength(2);
+  expect(lens.reads[1]?.message.payload.texts.map((t) => t.text)).toEqual(['Dropdown item.']);
+  expect(lens.shadow.textContent).toContain('正文译文');
+  lens.finish(1, '下拉菜单项');
+  await vi.advanceTimersByTimeAsync(50);
+  expect(lens.shadow.textContent).toContain('正文译文');
+  expect(lens.shadow.textContent).toContain('下拉菜单项');
 });

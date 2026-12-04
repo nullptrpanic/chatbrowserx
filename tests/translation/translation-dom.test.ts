@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { TranslationDom } from '../../src/page/translation/translation-dom';
 import { TranslationStructureLayout } from '../../src/page/translation/translation-structure-layout';
-import * as textConstraints from '../../src/page/translation/translation-text-constraints';
 import {
   closeTranslationLens,
   toggleTranslationLens,
@@ -41,15 +40,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('contains a constraint read failure within one island and renders its independent sibling', () => {
+it('contains a layout failure within one island and renders its independent sibling', () => {
   const { dom, layer, area } = setup();
   document.body.innerHTML = '<p>First paragraph.</p><p>Second paragraph.</p>';
   dom.invalidate();
   dom.update(area);
   const [first, second] = dom.missing();
   if (!first || !second) throw new Error('Missing independent source paragraphs');
-  vi.spyOn(textConstraints, 'readTranslationTextConstraints').mockImplementationOnce(() => {
-    throw new Error('Constraint read failed');
+  vi.spyOn(
+    TranslationStructureLayout.prototype as unknown as {
+      position: (...args: unknown[]) => unknown;
+    },
+    'position',
+  ).mockImplementationOnce(() => {
+    throw new Error('Transient layout failure');
   });
   expect(
     dom.accept({
@@ -769,9 +773,9 @@ it('keeps every visible link available across bounded batches, beyond the offscr
   expect(dom.visible).toHaveLength(160);
   for (const entry of dom.visible) expect(dom.entries.get(entry.key)).toBe(entry);
   dom.scroll();
-  for (let i = 0; i < 5; i++) {
+  while (dom.missing().length) {
     const batch = dom.missing();
-    expect(batch).toHaveLength(32);
+    expect(batch.length).toBeLessThanOrEqual(16);
     dom.accept({ blocks: batch.map(({ id }) => ({ id, translation: '链接' })) });
     expect(dom.missing().every((t) => !batch.some((b) => b.id === t.id))).toBe(true);
   }
@@ -787,13 +791,13 @@ it('keeps every visible link available across bounded batches, beyond the offscr
   dom.invalidate();
   dom.update(area);
   expect(dom.visible).toHaveLength(200);
-  expect(dom.entries.size).toBe(200 + 128);
-  expect(dom.cache.size).toBe(128);
+  expect(dom.entries.size).toBe(200 + 161);
+  expect(dom.cache.size).toBe(160);
   dom.scroll();
-  for (let i = 0; i < 7; i++)
+  while (dom.missing().length)
     dom.accept({ blocks: dom.missing().map(({ id }) => ({ id, translation: '章节' })) });
   expect(dom.missing()).toEqual([]);
-  expect(dom.cache.size).toBe(200 + 128);
+  expect(dom.cache.size).toBe(200 + 160);
 });
 
 it('does not silently stop a dense visible grid at the old owner-cache limit', () => {
@@ -803,7 +807,7 @@ it('does not silently stop a dense visible grid at the old owner-cache limit', (
   dom.update(area);
   expect(dom.visible).toHaveLength(200);
   expect(dom.visible.at(-1)?.plain).toBe('栏目 199');
-  expect(dom.missing()).toHaveLength(32);
+  expect(dom.missing()).toHaveLength(16);
 });
 
 it('retains text source IDs when an untranslated image is added beside them', () => {
@@ -824,11 +828,15 @@ it('bounds collected source size and batches without losing later short text', (
   document.body.innerHTML = [8000, 8000, 8001, 1].map((n) => `<p>${'x'.repeat(n)}</p>`).join('');
   dom.invalidate();
   dom.update(area);
-  const batch = dom.missing();
-  expect(batch.map((t) => t.text.length)).toEqual([8000, 8000]);
+  const batch1 = dom.missing();
+  expect(batch1.map((t) => t.text.length)).toEqual([8000]);
+  const batch2 = dom.missing(new Set(batch1.map((t) => t.id)));
+  expect(batch2.map((t) => t.text.length)).toEqual([8000]);
   expect(dom.visible.map((t) => t.text.length)).toEqual([8000, 8000, 1]);
   expect(dom.unsupported).toEqual([{ x: 100, y: 100, width: 900, height: 40 }]);
-  expect(dom.missing(new Set(batch.map((t) => t.id))).map((t) => t.text)).toEqual(['x']);
+  expect(dom.missing(new Set([...batch1, ...batch2].map((t) => t.id))).map((t) => t.text)).toEqual([
+    'x',
+  ]);
 });
 
 it('does not rescan layout when the observation window moves within the collected buffer', () => {
@@ -974,7 +982,12 @@ it('does not persist a layout-failed translation into cache and preserves SVG xl
   const [first] = dom.missing();
   if (!first) throw new Error('Missing paragraph');
 
-  vi.spyOn(textConstraints, 'readTranslationTextConstraints').mockImplementationOnce(() => {
+  vi.spyOn(
+    TranslationStructureLayout.prototype as unknown as {
+      position: (...args: unknown[]) => unknown;
+    },
+    'position',
+  ).mockImplementationOnce(() => {
     throw new Error('Transient layout failure');
   });
   expect(dom.accept({ blocks: [{ id: first.id, translation: '你好世界' }] })).toEqual([first.id]);
@@ -1054,4 +1067,210 @@ it('discovers mirrored paragraphs pulled into view even when an occluder sets a 
 
   const revealed = dom.missing();
   expect(revealed.map((item) => item.text)).toEqual(['Below off-lens English paragraph']);
+});
+
+it('prioritizes full-page prefetch as viewport -> below -> above and caches offscreen results without repainting', () => {
+  const { dom, layer } = setup();
+  vi.stubGlobal('innerHeight', 800);
+  document.body.innerHTML = [
+    '<p data-y="-600">Far above</p>',
+    '<p data-y="-120">Near above</p>',
+    '<p data-y="100">In lens</p>',
+    '<p data-y="500">In viewport</p>',
+    '<p data-y="950">Below first</p>',
+    '<p data-y="1400">Below second</p>',
+  ].join('');
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    if (this.matches('p'))
+      return new DOMRect(100, Number((this as HTMLElement).dataset.y), 400, 30);
+    return mockTranslationGroupBox(this, 30) ?? new DOMRect(0, 0, 1200, 2000);
+  });
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    const range = Document.prototype.createRange.call(document);
+    return Object.assign(range, {
+      getClientRects: () =>
+        range.startContainer.nodeType !== Node.TEXT_NODE
+          ? []
+          : [range.startContainer.parentElement?.getBoundingClientRect() ?? new DOMRect()],
+    });
+  });
+
+  const lensArea = { x: 0, y: 0, width: 600, height: 300 };
+  dom.invalidate();
+  dom.update(lensArea);
+  expect(dom.missing(undefined, lensArea, false).map((t) => t.text)).toEqual(['In lens']);
+
+  dom.scanPage(200, 80_000);
+  const visibleBatch = dom.missing(undefined, lensArea, true);
+  expect(visibleBatch.map((t) => t.text)).toEqual(['In lens']);
+
+  const pending = new Set(visibleBatch.map((t) => t.id));
+  const prefetchBatch = dom.missing(pending, lensArea, true);
+  expect(prefetchBatch.map((t) => t.text)).toEqual([
+    'In viewport',
+    'Below first',
+    'Below second',
+    'Near above',
+    'Far above',
+  ]);
+
+  const renderSpy = vi.spyOn(TranslationStructureLayout.prototype, 'render');
+  expect(
+    dom.accept({
+      blocks: prefetchBatch.map(({ id, text }) => ({ id, translation: `译:${text}` })),
+    }),
+  ).toEqual([]);
+  expect(renderSpy).not.toHaveBeenCalled();
+  expect(dom.cache.size).toBe(5);
+  expect(layer.textContent).toBe('');
+});
+
+it('keeps old translation visible during refresh and streams new preview in place with rollback on clearPreview', () => {
+  const { dom, layer, area } = setup();
+  document.body.innerHTML = '<p>Original sentence.</p>';
+  dom.invalidate();
+  dom.update(area);
+  const [first] = dom.missing();
+  if (!first) throw new Error('Missing block');
+  expect(dom.accept({ blocks: [{ id: first.id, translation: '旧译文。' }] })).toEqual([]);
+  expect(layer.textContent).toContain('旧译文。');
+
+  dom.refresh(area);
+  dom.update(area);
+  expect(layer.textContent).toContain('旧译文。');
+  const [refreshed] = dom.missing();
+  if (!refreshed) throw new Error('Missing refreshed block');
+  expect(refreshed.id).not.toBe(first.id);
+
+  expect(dom.accept({ blocks: [{ id: refreshed.id, translation: '新流式译文。' }] }, true)).toEqual(
+    [],
+  );
+  expect(layer.textContent).toContain('新流式译文。');
+  expect(layer.textContent).not.toContain('旧译文。');
+
+  // If the refresh stream fails or is cancelled, clearPreview restores the old translation without flashing English.
+  dom.clearPreview(new Set([refreshed.id]));
+  expect(layer.textContent).toContain('旧译文。');
+  expect(layer.textContent).not.toContain('新流式译文。');
+
+  expect(dom.accept({ blocks: [{ id: refreshed.id, translation: '最终新译文。' }] })).toEqual([]);
+  expect(layer.textContent).toContain('最终新译文。');
+  expect(dom.cache.size).toBe(1);
+});
+
+it('drops stale pageEntries whose text nodes disconnect or mutate mid-flight so missing() never re-emits them', () => {
+  const { dom, area } = setup();
+  document.body.innerHTML =
+    '<p id="lens">In lens</p><p id="replaced">Hydrated paragraph.</p><p id="mutated">Dynamic counter 1</p>';
+  const lensArea = { x: 0, y: 0, width: 320, height: 100 };
+  const rectMap = new Map<string, DOMRect>([
+    ['lens', new DOMRect(10, 20, 200, 20)],
+    ['replaced', new DOMRect(10, 1200, 200, 20)],
+    ['mutated', new DOMRect(10, 1400, 200, 20)],
+  ]);
+  const protoRect = (el: Element | null) =>
+    rectMap.get(el?.id ?? '') ?? new DOMRect(10, 20, 200, 20);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return protoRect(this);
+  });
+  const nativeCreateRange = Document.prototype.createRange;
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    const range = nativeCreateRange.call(document);
+    let target: Node | null = null;
+    range.selectNodeContents = (node: Node) => {
+      target = node;
+    };
+    range.getClientRects = () => {
+      const parent = target instanceof Element ? target : (target?.parentElement ?? null);
+      return [protoRect(parent)] as unknown as DOMRectList;
+    };
+    return range;
+  });
+
+  dom.invalidate();
+  dom.update(lensArea, lensArea);
+  dom.scanPage();
+  const [visibleBlock] = dom.missing(undefined, lensArea, true);
+  if (!visibleBlock) throw new Error('Missing visible block');
+  const prefetchBlocks = dom.missing(new Set([visibleBlock.id]), lensArea, true);
+  expect(prefetchBlocks.map((b) => b.text)).toEqual(['Hydrated paragraph.', 'Dynamic counter 1']);
+
+  // Simulate page hydration replacing a text node inside a still-connected <p> and mutating another.
+  const replacedEl = document.getElementById('replaced');
+  const mutatedEl = document.getElementById('mutated');
+  if (!replacedEl || !mutatedEl?.firstChild) throw new Error('Missing elements');
+  replacedEl.replaceChildren(document.createTextNode('Hydrated paragraph.'));
+  mutatedEl.firstChild.textContent = 'Dynamic counter 2';
+
+  expect(
+    dom.accept({
+      blocks: prefetchBlocks.map(({ id }) => ({ id, translation: '译文' })),
+    }),
+  ).toEqual([]);
+  // Neither stale block may be re-selected by missing().
+  expect(dom.missing(new Set([visibleBlock.id]), lensArea, true)).toEqual([]);
+  expect(dom.missing(undefined, area, false).map((b) => b.id)).toEqual([visibleBlock.id]);
+});
+
+it('keeps visible content containers marked aria-hidden by dropdown focus traps while still excluding decorative leaves', () => {
+  const { dom, area } = setup();
+  document.body.innerHTML = [
+    '<div id="dropdown" role="menu"><a href="#support">Support Center</a></div>',
+    '<div id="main-container" aria-hidden="true">',
+    '  <main>',
+    '    <h2>What is automated reasoning?</h2>',
+    '    <p>Automated reasoning uses mathematical logic.</p>',
+    '    <span aria-hidden="true">1</span>',
+    '    <div aria-hidden="true" style="transform:rotate(-20deg);opacity:0.08">Watermark</div>',
+    '  </main>',
+    '</div>',
+  ].join('');
+  dom.invalidate();
+  dom.update(area);
+  const texts = dom.missing().map((item) => item.text);
+  expect(texts).toContain('Support Center');
+  expect(texts).toContain('What is automated reasoning?');
+  expect(texts).toContain('Automated reasoning uses mathematical logic.');
+  expect(texts).not.toContain('1');
+  expect(texts).not.toContain('Watermark');
+});
+
+it('preserves block min-height from the source box so shorter translations do not pull later paragraphs upward', () => {
+  const { dom, area, layer } = setup();
+  document.body.innerHTML =
+    '<main><p id="p1">Long multi-line English source paragraph.</p><p id="p2">Bottom paragraph.</p></main>';
+  const p1 = document.getElementById('p1');
+  const p2 = document.getElementById('p2');
+  const main = document.querySelector('main');
+  if (!p1 || !p2 || !main) throw new Error('Missing fixture');
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    if (this === p1) return new DOMRect(10, 20, 400, 120);
+    if (this === p2) return new DOMRect(10, 156, 400, 24);
+    if (this === main) return new DOMRect(10, 20, 400, 160);
+    return new DOMRect(10, 20, 400, 24);
+  });
+  dom.invalidate();
+  dom.update(area);
+  const missing = dom.missing();
+  const first = missing.find((m) => m.text.includes('Long multi-line'));
+  if (!first) throw new Error('Missing first block');
+  expect(dom.accept({ blocks: [{ id: first.id, translation: '简短译文。' }] })).toEqual([]);
+  const mirroredP = layer.querySelector<HTMLElement>('.translation-group p');
+  expect(mirroredP?.style.minHeight).toBe('120px');
+});
+
+it('orders visible main content ahead of header/nav chrome in visual top-to-bottom order', () => {
+  const { dom, area } = setup();
+  document.body.innerHTML = [
+    '<header><nav><a href="#home">Top Nav</a><a href="#docs">Docs</a></nav></header>',
+    '<main><h1>Hero Title</h1><p>Lead paragraph.</p></main>',
+  ].join('');
+  dom.invalidate();
+  dom.update(area);
+  const texts = dom.missing(undefined, area).map((item) => item.text);
+  expect(texts).toEqual(['Hero Title', 'Lead paragraph.', 'Top Nav', 'Docs']);
 });

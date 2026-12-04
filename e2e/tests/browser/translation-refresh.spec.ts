@@ -125,7 +125,7 @@ extensionTest(
 );
 
 extensionTest(
-  'keeps changing text native until explicit refresh and leaves its static neighbor translated',
+  'keeps static snapshot unchanged on source edits until explicit refresh',
   { tag: '@smoke' },
   async ({ extensionSession }) => {
     const f = await setup(
@@ -152,9 +152,7 @@ extensionTest(
       }, i);
       await f.page.waitForTimeout(220);
     }
-    await expect
-      .poll(async () => (await f.read()).map((r) => r.text))
-      .not.toContain('Old headline');
+    expect((await f.read()).map((r) => r.text)).toContain('Old headline');
     expect((await f.read()).map((r) => r.text)).toContain('Navigation');
     expect((await f.read()).map((r) => r.text)).toContain('Static article');
     expect(f.requests.length).toBe(initialRequests);
@@ -171,27 +169,71 @@ extensionTest(
 );
 
 extensionTest(
-  'does not rejoin an animated text track during pauses until manually refreshed',
+  'shows a subtle page-changed prompt on source edits while keeping static text through CSS animations',
   async ({ extensionSession }) => {
     const f = await setup(
       extensionSession,
-      '<style>@keyframes slide{from{top:0}to{top:-28px}}.track{position:relative;width:160px;height:28px;overflow:hidden}.slide{position:absolute;top:0}</style><main><p>稳定正文</p><div class="track"><span class="slide">轮播文字</span></div></main>',
-      { 稳定正文: 'Stable article', 轮播文字: 'Ticker' },
+      '<style>@keyframes slide{from{top:0}to{top:-28px}}.track{position:relative;width:160px;height:28px;overflow:hidden}.slide{position:absolute;top:0}</style><main><p id="body">稳定正文</p><div class="track"><span class="slide">轮播文字</span></div></main>',
+      { 稳定正文: 'Stable article', 更新正文: 'Updated article', 轮播文字: 'Ticker' },
     );
     await f.toggle();
     await expect(f.lens).toHaveAttribute('data-status', 'ready');
-    for (let i = 0; i < 2; i++) {
-      await f.page.locator('.slide').evaluate(async (el) => {
-        (el as HTMLElement).style.animation = 'slide .3s';
-        await Promise.all(el.getAnimations().map((a) => a.finished));
-        (el as HTMLElement).style.animation = '';
+    expect((await f.read()).map((r) => r.text)).toContain('Stable article');
+    expect((await f.read()).map((r) => r.text)).toContain('Ticker');
+    await f.page.locator('.slide').evaluate(async (el) => {
+      (el as HTMLElement).style.animation = 'slide .2s';
+      await Promise.all(el.getAnimations().map((a) => a.finished));
+      (el as HTMLElement).style.animation = '';
+    });
+    await f.page.waitForTimeout(220);
+    // Static snapshot ignores transient CSS animation without deferring or issuing extra requests.
+    expect((await f.read()).map((r) => r.text)).toContain('Stable article');
+    expect((await f.read()).map((r) => r.text)).toContain('Ticker');
+    expect(f.requests).toHaveLength(1);
+
+    await f.page.locator('#body').evaluate((el) => {
+      el.textContent = '更新正文';
+    });
+    const promptState = await f.panel.evaluate(async (tabId) => {
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          const host = document.querySelector<HTMLElement>(
+            '[data-chatbrowserx-overlay="translation"]',
+          );
+          const root = host && chrome.dom.openOrClosedShadowRoot(host);
+          const badge = root?.querySelector<HTMLElement>('[data-translation-page-changed]');
+          return {
+            pageChanged: host?.dataset.pageChanged === 'true',
+            badgeVisible: Boolean(badge && !badge.hidden),
+            hasFloatingToolbar: Boolean(root?.querySelector('.toolbar')),
+          };
+        },
       });
-      await f.page.waitForTimeout(220);
-      expect((await f.read()).map((r) => r.text)).not.toContain('Ticker');
-      expect((await f.read()).map((r) => r.text)).toContain('Stable article');
-    }
+      return result?.result;
+    }, f.tabId);
+    // Page content changed: subtle prompt appears in lens notice, no floating toolbar, unchanged translations intact.
+    expect(promptState).toEqual({
+      pageChanged: true,
+      badgeVisible: true,
+      hasFloatingToolbar: false,
+    });
+    expect((await f.read()).map((r) => r.text)).toContain('Ticker');
     expect(f.requests).toHaveLength(1);
     await f.page.keyboard.press('Alt+KeyR');
-    await expect.poll(async () => (await f.read()).map((r) => r.text)).toContain('Ticker');
+    await expect.poll(async () => (await f.read()).map((r) => r.text)).toContain('Updated article');
+    const cleared = await f.panel.evaluate(async (tabId) => {
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => {
+          const host = document.querySelector<HTMLElement>(
+            '[data-chatbrowserx-overlay="translation"]',
+          );
+          return host?.dataset.pageChanged ?? null;
+        },
+      });
+      return result?.result;
+    }, f.tabId);
+    expect(cleared).toBeNull();
   },
 );

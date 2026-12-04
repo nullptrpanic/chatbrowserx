@@ -11,10 +11,13 @@ export class TranslationLensView {
   private readonly frame: HTMLElement;
   private readonly notice: HTMLElement;
   private readonly noticeText: Text;
+  private readonly pageChangedBadge: HTMLElement;
   private point: { x: number; y: number };
   private scale = 1;
   private animation = 0;
   private statusKey = '';
+  private lastWidth = -1;
+  private lastHeight = -1;
 
   constructor(
     doc: Document,
@@ -37,12 +40,21 @@ export class TranslationLensView {
     style.textContent = `
       .frame{position:absolute;box-sizing:border-box;border:1.5px solid #769dea;border-radius:16px;box-shadow:0 4px 24px #21386224}
       :host([data-status="error"]) .frame{border-color:#df5968}
-      .notice{position:absolute;box-sizing:border-box;max-width:calc(100vw - 16px);height:28px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#45618d;background:#fffffff2;padding:4px 9px;border-radius:7px;font:13px/20px Arial;box-shadow:0 2px 10px #21386215}
+      .notice{position:absolute;box-sizing:border-box;max-width:calc(100vw - 16px);height:28px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#45618d;background:#fffffff2;padding:4px 9px;border-radius:7px;font:13px/20px Arial;box-shadow:0 2px 10px #21386215;pointer-events:auto}
       :host([data-status="error"]) .notice{color:#b92738}
-      button{pointer-events:auto;cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;padding:0 6px;text-decoration:underline}
+      .notice .hint{cursor:pointer}
+      .notice .hint:hover{text-decoration:underline}
+      .notice .changed{color:#995700;font-weight:600;cursor:pointer}
+      .notice .changed:hover{text-decoration:underline}
+      .notice .changed[hidden]{display:none}
+      .notice > button{pointer-events:auto;cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;padding:0 6px;text-decoration:underline}
     `;
     this.sheet = doc.createElement('div');
-    Object.assign(this.sheet.style, { position: 'absolute', inset: '0' });
+    Object.assign(this.sheet.style, {
+      position: 'absolute',
+      inset: '0',
+      willChange: 'clip-path',
+    });
     this.domLayer = doc.createElement('div');
     this.sheet.append(this.domLayer);
     this.frame = doc.createElement('div');
@@ -54,9 +66,19 @@ export class TranslationLensView {
     this.action.type = 'button';
     this.action.hidden = true;
     const hint = doc.createElement('span');
+    hint.className = 'hint';
+    hint.setAttribute('role', 'button');
     hint.textContent = options.refreshText ?? 'Alt+R / Option+R: retranslate';
+    hint.addEventListener('click', () => this.refresh());
+    this.pageChangedBadge = doc.createElement('span');
+    this.pageChangedBadge.className = 'changed';
+    this.pageChangedBadge.dataset.translationPageChanged = '';
+    this.pageChangedBadge.textContent = ` · ${options.pageChangedText ?? 'Page updated'}`;
+    this.pageChangedBadge.title = options.refreshText ?? 'Alt+R / Option+R: retranslate';
+    this.pageChangedBadge.hidden = true;
+    this.pageChangedBadge.addEventListener('click', () => this.refresh());
     this.noticeText = doc.createTextNode('');
-    this.notice.append(hint, this.noticeText, this.action);
+    this.notice.append(hint, this.pageChangedBadge, this.noticeText, this.action);
     this.overlay.shadow.append(style, this.sheet, this.frame, this.notice);
     this.point = { x: view.innerWidth / 2, y: view.innerHeight / 2 };
     view.addEventListener('pointermove', this.move);
@@ -85,12 +107,16 @@ export class TranslationLensView {
       const r = this.bounds();
       // The lens uses viewport CSS pixels even when the page zooms its <html> element.
       this.overlay.syncZoom();
-      Object.assign(this.frame.style, {
-        left: `${r.x}px`,
-        top: `${r.y}px`,
-        width: `${r.width}px`,
-        height: `${r.height}px`,
-      });
+      this.frame.style.left = `${r.x}px`;
+      this.frame.style.top = `${r.y}px`;
+      if (this.lastWidth !== r.width) {
+        this.lastWidth = r.width;
+        this.frame.style.width = `${r.width}px`;
+      }
+      if (this.lastHeight !== r.height) {
+        this.lastHeight = r.height;
+        this.frame.style.height = `${r.height}px`;
+      }
       this.sheet.style.clipPath = `inset(${r.y}px ${this.view.innerWidth - r.x - r.width}px ${this.view.innerHeight - r.y - r.height}px ${r.x}px round 16px)`;
       Object.assign(this.notice.style, {
         left: `${r.x}px`,
@@ -119,6 +145,11 @@ export class TranslationLensView {
           }`;
     this.action.hidden = value !== 'error';
     this.action.textContent = value === 'error' ? this.options.retryText : '';
+  }
+  setPageChanged(changed: boolean) {
+    if (changed) this.host.dataset.pageChanged = 'true';
+    else delete this.host.dataset.pageChanged;
+    this.pageChangedBadge.hidden = !changed;
   }
   private move = (event: PointerEvent) => {
     if (

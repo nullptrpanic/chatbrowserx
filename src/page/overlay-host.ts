@@ -43,8 +43,13 @@ export function createPageOverlayHost(options: PageOverlayHostOptions): PageOver
   if (options.ariaLabel !== undefined) {
     host.setAttribute('aria-label', options.ariaLabel);
   }
+  let lastZoom = '';
   const syncZoom = (): void => {
-    host.style.zoom = String(1 / rootCssZoom(doc));
+    const next = String(1 / rootCssZoom(doc));
+    if (next !== lastZoom) {
+      lastZoom = next;
+      host.style.zoom = next;
+    }
   };
   Object.assign(host.style, {
     all: 'initial',

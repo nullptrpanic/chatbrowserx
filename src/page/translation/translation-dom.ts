@@ -21,24 +21,60 @@ import {
 import { createTranslationGeometry } from './translation-geometry';
 import { translationEditable } from './translation-editability';
 import {
-  classifyTranslationStyleChange,
-  hasLiveTranslationAnimation,
-  translationMotionRoot,
-} from './translation-animation';
-import {
   isTranslationDocumentPlaceholder,
   isTranslationDocumentText,
   translationDocumentWatermark,
   type TranslationWatermark,
 } from './translation-document';
 
+export const MAX_PREFETCH_BLOCKS = 200;
+export const MAX_PREFETCH_CHARS = 80_000;
+export const TARGET_TRANSLATION_BATCH_BLOCKS = 16;
+export const TARGET_TRANSLATION_BATCH_CHARS = 2_400;
+const MAX_OFFSCREEN_CACHE_ENTRIES = 512;
+const CHROME_CONTAINER_SELECTOR =
+  'header,nav,footer,[role="navigation"],[role="banner"],[role="contentinfo"]';
+
 const ignored =
-  'script,style,noscript,template,pre,input,textarea,select,[hidden],[inert],[aria-hidden="true"],[data-chatbrowserx-overlay]';
+  'script,style,noscript,template,pre,input,textarea,select,[hidden],[data-chatbrowserx-overlay]';
+const ACCESSIBILITY_LOCK_SELECTOR = '[inert],[aria-hidden="true"]';
+const CONTENT_CONTAINER_SELECTOR = 'main,article,section';
+const CONTENT_DESCENDANT_SELECTOR = 'main,article,section,h1,h2,h3,h4,h5,h6,p,ul,ol,table';
+
+/**
+ * Exclude decorative/icon aria-hidden elements (watermarks, rank badges, bullets, SVGs),
+ * but keep visible page content containers that a dropdown or modal temporarily marks
+ * `aria-hidden="true"` or `inert` for screen-reader focus trapping.
+ */
+export function isIgnoredAccessibilityElement(el: Element, view: Window | null): boolean {
+  if (!el.matches(ACCESSIBILITY_LOCK_SELECTOR)) return false;
+  const isContentContainer =
+    el.matches(CONTENT_CONTAINER_SELECTOR) ||
+    el.querySelector(CONTENT_DESCENDANT_SELECTOR) !== null;
+  if (!isContentContainer) return true;
+  if (!view) return false;
+  const style = view.getComputedStyle(el);
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.visibility === 'collapse' ||
+    style.contentVisibility === 'hidden'
+  )
+    return true;
+  const opacity = parseFloat(style.opacity);
+  if (Number.isFinite(opacity) && opacity < 0.35) return true;
+  if (
+    style.transform &&
+    style.transform !== 'none' &&
+    !/^matrix\(1, 0, 0, 1,/.test(style.transform)
+  )
+    return true;
+  return false;
+}
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
 const inline = (style: CSSStyleDeclaration) => ['inline', 'contents'].includes(style.display);
 const MAX_DISCOVERY_NODES = 10000;
-type DiscoveryBoundary =
-  'node-budget' | 'text-budget' | 'excluded' | 'dynamic' | 'native' | 'geometry';
+type DiscoveryBoundary = 'node-budget' | 'text-budget' | 'excluded' | 'native' | 'geometry';
 const rect = (r: DOMRect): TranslationRect => ({
   x: r.x,
   y: r.y,
@@ -55,15 +91,24 @@ interface TextEntry extends SourceBlock {
   refreshing?: boolean;
 }
 
-/** Complete nearby source blocks, not text clipped by the observation window. */
+/** Complete nearby source blocks (or a bounded static page snapshot when area is null). */
 function collect(
   doc: Document,
   view: Window,
-  area: TranslationRect,
+  area: TranslationRect | null,
   revealed = new Map<Text, TranslationRect[]>(),
-  deferred = new Set<Element>(),
+  budget?: { maxBlocks: number; maxChars: number },
 ) {
   const geometry = createTranslationGeometry(view);
+  const pageUnboundedY =
+    area === null
+      ? new Set(
+          [doc.scrollingElement, doc.documentElement, doc.body].filter(
+            (el): el is Element =>
+              el instanceof Element && /^(auto|scroll)$/.test(view.getComputedStyle(el).overflowY),
+          ),
+        )
+      : undefined;
   const revealedParents = new Set<Element>();
   for (const node of revealed.keys())
     for (
@@ -100,6 +145,7 @@ function collect(
     const disclosure = el.parentElement?.matches('details:not([open])');
     const result =
       !el.matches(ignored) &&
+      !isIgnoredAccessibilityElement(el, view) &&
       !isTranslationDocumentPlaceholder(el) &&
       (!disclosure || el === el.parentElement?.querySelector('summary')) &&
       !facts.hidden &&
@@ -140,7 +186,7 @@ function collect(
       return {
         blocks: [],
         native,
-        unsupported: [area],
+        unsupported: area ? [area] : [],
         watermarks,
         pinned,
         boundaries,
@@ -168,6 +214,7 @@ function collect(
       // Prune offscreen leaves, not unknown subtrees; keep the same single bounded
       // walk and range/clip visibility checks below, without a second discovery pass.
       if (
+        area &&
         el.childElementCount === 0 &&
         r.width > 0 &&
         r.height > 0 &&
@@ -203,23 +250,6 @@ function collect(
         !icon.querySelector('text,foreignObject,image,use')
       )
         return NodeFilter.FILTER_REJECT;
-      const paused = hasLiveTranslationAnimation(el)
-        ? translationMotionRoot(el, view)
-        : deferred.has(el)
-          ? el
-          : null;
-      if (paused) {
-        boundary('dynamic', paused);
-        deferred.add(paused);
-        // The track may already have been visited before its animated child.
-        // Record the complete native boundary now, not on a later observation.
-        const box = rect(paused.getBoundingClientRect());
-        if (box.width > 0 && box.height > 0) {
-          native.push({ ...box, element: paused });
-          if (hasVisibleText(paused)) unsupported.push(box);
-        }
-        return NodeFilter.FILTER_REJECT;
-      }
       const painted =
         geometry.facts(el).clip?.kind === 'uncertain' ||
         el.matches('img,canvas,video,iframe,object,embed') ||
@@ -270,7 +300,10 @@ function collect(
     (!!style.mixBlendMode && style.mixBlendMode !== 'normal') ||
     el.shadowRoot !== null;
   const blocks: SourceBlock[] = [];
+  const seenKeys = new Set<Node>();
+  let totalChars = 0;
   for (const owner of owners) {
+    if (budget && (blocks.length >= budget.maxBlocks || totalChars >= budget.maxChars)) break;
     let run: Text[] = [];
     const runs: Text[][] = [run];
     const texts = doc.createTreeWalker(owner, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
@@ -283,13 +316,7 @@ function collect(
         const el = n as Element;
         if (isTranslationDocumentPlaceholder(el)) return NodeFilter.FILTER_REJECT;
         const style = view.getComputedStyle(el);
-        if (
-          el.tagName !== 'BR' &&
-          !deferred.has(el) &&
-          visible(el) &&
-          inline(style) &&
-          !isUnsupportedInline(el, style)
-        )
+        if (el.tagName !== 'BR' && visible(el) && inline(style) && !isUnsupportedInline(el, style))
           return NodeFilter.FILTER_SKIP;
         if (run.length) {
           run = [];
@@ -443,7 +470,11 @@ function collect(
           const range = doc.createRange();
           range.selectNodeContents(n);
           for (const measured of range.getClientRects()) {
-            const clipped = geometry.clip(measured, n);
+            const clipped = geometry.clip(
+              measured,
+              n,
+              pageUnboundedY?.size ? { unboundedY: pageUnboundedY } : undefined,
+            );
             if (clipped.kind !== 'visible') continue;
             const r = clipped.rect;
             if (r.width < 1 || r.height < 1) continue;
@@ -464,13 +495,26 @@ function collect(
         }
         lines.sort((a, b) => a.y - b.y || a.x - b.x);
         const revealedLines = nodes.flatMap((node) => revealed.get(node) ?? []);
-        if (lines.some((r) => intersectRegions(r, area)) || revealedLines.length)
+        const admitted = area
+          ? lines.some((r) => intersectRegions(r, area)) || revealedLines.length > 0
+          : lines.length > 0;
+        if (admitted) {
+          if (
+            budget &&
+            (blocks.length >= budget.maxBlocks || totalChars + text.length > budget.maxChars)
+          )
+            continue;
+          let key: Node =
+            (runs.length > 1 && sourceOwner === owner) ||
+            (sourceOwnerCounts.get(sourceOwner) ?? 0) > 1
+              ? (nodes[0] ?? sourceOwner)
+              : sourceOwner;
+          if (seenKeys.has(key)) key = nodes[0] ?? sourceOwner;
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          totalChars += text.length;
           blocks.push({
-            key:
-              (runs.length > 1 && sourceOwner === owner) ||
-              (sourceOwnerCounts.get(sourceOwner) ?? 0) > 1
-                ? (nodes[0] ?? sourceOwner)
-                : sourceOwner,
+            key,
             owner: sourceOwner,
             nodes,
             text,
@@ -483,23 +527,24 @@ function collect(
               : undefined,
             lines: revealedLines.length ? revealedLines : lines,
           });
+        }
       }
     }
   }
-  if (boundaries.has('node-budget')) unsupported.push(area);
+  if (boundaries.has('node-budget') && area) unsupported.push(area);
   return { blocks, native, unsupported, watermarks, pinned, boundaries };
 }
 
-/** A small source-anchored cache. No screenshot, source DOM replacement, or durable state. */
+/** A static source-anchored translation cache with bounded full-page prefetch. */
 export class TranslationDom {
   readonly entries = new Map<Node, TextEntry>();
   private readonly entriesById = new Map<string, TextEntry>();
+  private readonly detachedTextCache = new Map<string, string>();
   readonly layoutErrors = new Set<string>();
   readonly layoutUnsupported = new Map<string, TranslationLayoutRejection>();
   private readonly layout: TranslationStructureLayout;
-  private readonly deferred = new Set<Element>();
-  private styleScratch: HTMLElement | null = null;
   visible: TextEntry[] = [];
+  pageEntries: TextEntry[] = [];
   unsupported: TranslationRect[] = [];
   private native: TranslationNativeSurface[] = [];
   private pinned: Element[] = [];
@@ -507,6 +552,7 @@ export class TranslationDom {
   area: TranslationRect | null = null;
   sequence = 0;
   private scrolling = false;
+  private pageScanned = false;
   private painted = new Set<string>();
   private boundaries = new Map<DiscoveryBoundary, Set<Node>>();
   needsReconcile = false;
@@ -517,131 +563,24 @@ export class TranslationDom {
     readonly layer: HTMLElement,
     readonly cache = new Map<Node, { text: string; translation: string }>(),
   ) {
-    this.layout = new TranslationStructureLayout(doc, view, layer, this.deferred);
+    this.layout = new TranslationStructureLayout(doc, view, layer);
+  }
+
+  entryById(id: string): TextEntry | undefined {
+    return this.entriesById.get(id);
+  }
+
+  get isPageScanned(): boolean {
+    return this.pageScanned;
+  }
+
+  covers(observation: TranslationRect): boolean {
+    return Boolean(this.area && !subtractRegions(observation, [this.area]).length);
   }
 
   invalidate(structure: boolean | readonly Node[] = true) {
     this.area = null;
     if (structure) this.layout.invalidate(Array.isArray(structure) ? structure : undefined);
-  }
-
-  mutate(records: readonly MutationRecord[]) {
-    let deferredChanged = false;
-    const replacements = new Map<Node, Element[]>();
-    for (const record of records) {
-      if (record.type !== 'childList') continue;
-      const added = replacements.get(record.target) ?? [];
-      for (const node of record.addedNodes) if (node instanceof Element) added.push(node);
-      replacements.set(record.target, added);
-    }
-    // Transfer a replaced branch's manual-refresh boundary to its replacements,
-    // never to their shared parent. Removing a popup must not defer the whole app.
-    if (this.deferred.size > 0) {
-      for (const record of records) {
-        if (record.type !== 'childList' || !(record.target instanceof Element)) continue;
-        let touchesDeferred = false;
-        for (const el of this.deferred) {
-          for (const node of record.removedNodes) {
-            if (node === el || node.contains(el)) {
-              touchesDeferred = true;
-              break;
-            }
-          }
-          if (touchesDeferred) break;
-        }
-        if (touchesDeferred) {
-          deferredChanged =
-            this.deferReplacements(replacements.get(record.target) ?? []) || deferredChanged;
-        }
-      }
-    }
-    const changes = this.layout.mutate(records.filter((record) => !this.isDeferred(record.target)));
-    if (!changes.length) return deferredChanged;
-    for (const record of changes) {
-      if (record.type === 'characterData' || record.type === 'childList') {
-        for (const entry of [...this.entries.values()]) {
-          if (
-            entry.owner.contains(record.target) &&
-            normalize(entry.owner.textContent ?? '') !== entry.ownerText
-          )
-            this.defer(entry.owner);
-          else if (record.type === 'childList' && record.target instanceof Element) {
-            let removedOwner = false;
-            for (const node of record.removedNodes) {
-              if (node === entry.owner || node.contains(entry.owner)) {
-                removedOwner = true;
-                break;
-              }
-            }
-            if (removedOwner) this.deferReplacements(replacements.get(record.target) ?? []);
-          }
-        }
-      } else if (
-        !this.scrolling &&
-        record.attributeName === 'style' &&
-        record.target instanceof HTMLElement
-      ) {
-        const node = record.target;
-        this.styleScratch ??= this.doc.createElement('div');
-        const before = this.styleScratch.style;
-        before.cssText = record.oldValue ?? '';
-        let containsEntry = false;
-        for (const entry of this.entries.values()) {
-          if (node.contains(entry.owner)) {
-            containsEntry = true;
-            break;
-          }
-        }
-        if (containsEntry && classifyTranslationStyleChange(before, node.style) === 'motion')
-          this.defer(translationMotionRoot(node, this.view));
-      }
-    }
-    this.area = null;
-    return true;
-  }
-
-  private isDeferred(node: Node) {
-    for (const el of this.deferred) {
-      if (el === node || el.contains(node)) return true;
-    }
-    return false;
-  }
-
-  private deferReplacements(elements: readonly Element[]) {
-    let changed = false;
-    for (const element of elements) changed = this.defer(element) || changed;
-    return changed;
-  }
-
-  private defer(element: Element) {
-    if (
-      element === this.doc.body ||
-      element === this.doc.documentElement ||
-      this.isDeferred(element)
-    )
-      return false;
-    for (const el of this.deferred)
-      if (!el.isConnected || element.contains(el)) this.deferred.delete(el);
-    this.deferred.add(element);
-    for (const [key, entry] of this.entries)
-      if (element.contains(entry.owner)) {
-        this.entries.delete(key);
-        this.entriesById.delete(entry.id);
-      }
-    for (const key of this.cache.keys()) if (element.contains(key)) this.cache.delete(key);
-    this.invalidate([element]);
-    return true;
-  }
-
-  motion(element: Element) {
-    const root = translationMotionRoot(element, this.view);
-    if (this.isDeferred(root)) {
-      // Only remeasure native paint and cached static neighbors. The moving branch
-      // stays deferred until explicit refresh, including after its animation ends.
-      this.invalidate(false);
-      return true;
-    }
-    return hasLiveTranslationAnimation(element) && this.defer(root);
   }
 
   scroll() {
@@ -654,22 +593,57 @@ export class TranslationDom {
     this.scrolling = false;
   }
 
-  refresh(region: TranslationRect, retryIds?: ReadonlySet<string>) {
-    if (!retryIds)
-      for (const el of this.deferred) {
-        // Portals/display:contents can have no box while their descendants are visible.
-        const contents = this.doc.createRange();
-        contents.selectNodeContents(el);
-        if (
-          !el.isConnected ||
-          intersectRegions(el.getBoundingClientRect(), region) ||
-          intersectRegions(contents.getBoundingClientRect(), region)
-        )
-          this.deferred.delete(el);
+  scanPage(maxBlocks = MAX_PREFETCH_BLOCKS, maxChars = MAX_PREFETCH_CHARS) {
+    if (this.pageScanned || this.scrolling) return;
+    const source = collect(this.doc, this.view, null, new Map(), { maxBlocks, maxChars });
+    this.pageEntries = this.register(source.blocks);
+    this.pageScanned = true;
+    this.prune();
+  }
+
+  refresh(region: TranslationRect, retryIds?: ReadonlySet<string>, diffOnly = false) {
+    if (diffOnly && !retryIds) {
+      // Diff-only sync: keep connected unchanged translations untouched in cache and UI;
+      // bump IDs on still-untranslated entries so superseded pending streams cannot collide,
+      // and preserve disconnected node translations briefly so framework remounts reuse cache.
+      for (const entry of this.entries.values()) {
+        if (entry.translation === undefined) {
+          this.entriesById.delete(entry.id);
+          entry.id = `text-${++this.sequence}`;
+          this.entriesById.set(entry.id, entry);
+          delete entry.preview;
+        }
       }
+      for (const [owner, saved] of this.cache) {
+        if (!owner.isConnected) {
+          this.detachedTextCache.delete(saved.text);
+          this.detachedTextCache.set(saved.text, saved.translation);
+          while (this.detachedTextCache.size > MAX_OFFSCREEN_CACHE_ENTRIES) {
+            const oldest = this.detachedTextCache.keys().next().value;
+            if (oldest === undefined) break;
+            this.detachedTextCache.delete(oldest);
+          }
+          this.cache.delete(owner);
+        }
+      }
+      this.pageScanned = false;
+      this.pageEntries = [];
+      this.layoutErrors.clear();
+      this.layoutUnsupported.clear();
+      this.invalidate();
+      return;
+    }
+    if (!retryIds) {
+      this.pageScanned = false;
+      this.pageEntries = [];
+      this.cache.clear();
+      this.detachedTextCache.clear();
+    }
     for (const entry of this.entries.values()) {
-      if (retryIds && !retryIds.has(entry.id)) continue;
-      if (!entry.lines.some((line) => intersectRegions(line, region))) continue;
+      if (retryIds) {
+        if (!retryIds.has(entry.id)) continue;
+        if (!entry.lines.some((line) => intersectRegions(line, region))) continue;
+      }
       this.entriesById.delete(entry.id);
       entry.id = `text-${++this.sequence}`;
       this.entriesById.set(entry.id, entry);
@@ -688,22 +662,13 @@ export class TranslationDom {
       return;
     }
     this.area = area;
-    // Reflow can bring a source-offscreen block into the lens. Preserve that
-    // visible translation across source hydration and other observation refreshes.
-    for (const el of this.deferred) if (!el.isConnected) this.deferred.delete(el);
-    const source = collect(
-      this.doc,
-      this.view,
-      area,
-      this.layout.revealed(area, new Set()),
-      this.deferred,
-    );
+    const source = collect(this.doc, this.view, area, this.layout.revealed(area, new Set()));
     this.unsupported = source.unsupported;
     this.native = source.native;
     this.pinned = source.pinned;
     this.watermarks = source.watermarks;
     this.boundaries = source.boundaries;
-    this.visible = this.register(source.blocks.filter((block) => !this.isDeferred(block.owner)));
+    this.visible = this.register(source.blocks);
     for (const [owner, saved] of this.cache) {
       if (
         !owner.isConnected ||
@@ -715,7 +680,8 @@ export class TranslationDom {
   }
 
   private register(blocks: SourceBlock[]) {
-    const result = blocks.map((block) => {
+    const byKey = new Map<Node, TextEntry>();
+    for (const block of blocks) {
       let entry = this.entries.get(block.key);
       if (entry?.text !== block.text) {
         if (entry) {
@@ -733,24 +699,45 @@ export class TranslationDom {
           entry.translation = saved.translation;
           this.cache.delete(block.key);
           this.cache.set(block.key, saved);
+        } else {
+          const reused = this.detachedTextCache.get(block.text);
+          if (reused !== undefined) {
+            entry.translation = reused;
+            this.cache.set(block.key, { text: block.text, translation: reused });
+          }
         }
       } else Object.assign(entry, block);
       this.entries.delete(block.key);
       this.entries.set(block.key, entry);
       this.entriesById.set(entry.id, entry);
-      return entry;
-    });
-    return result;
+      byKey.delete(block.key);
+      byKey.set(block.key, entry);
+    }
+    return [...byKey.values()];
+  }
+
+  private isEntryLive(entry: TextEntry): boolean {
+    return (
+      this.entriesById.get(entry.id) === entry &&
+      entry.owner.isConnected &&
+      entry.nodes.every((n) => n.isConnected) &&
+      normalize(entry.nodes.map((n) => n.data).join('')) === entry.plain
+    );
   }
 
   private prune() {
-    // The traversal/layout budgets bound active work. The LRU allowance is only for
-    // offscreen history: evicting a visible ID loses its in-flight completion and can
-    // silently leave dense link grids untranslated, or request those blocks repeatedly.
-    const visible = new Set(this.visible.map((entry) => entry.key));
+    // The traversal/layout budgets bound active work. Keep visible and prefetched page
+    // entries pinned, and retain up to MAX_OFFSCREEN_CACHE_ENTRIES additional offscreen items.
+    const keep = new Set<Node>([
+      ...this.visible.map((entry) => entry.key),
+      ...this.pageEntries.map((entry) => entry.key),
+    ]);
     for (const store of [this.entries, this.cache]) {
-      const offscreen = [...store.keys()].filter((key) => !visible.has(key));
-      for (const key of offscreen.slice(0, Math.max(0, offscreen.length - 128))) {
+      const offscreen = [...store.keys()].filter((key) => !keep.has(key));
+      for (const key of offscreen.slice(
+        0,
+        Math.max(0, offscreen.length - MAX_OFFSCREEN_CACHE_ENTRIES),
+      )) {
         if (store === this.entries) {
           const entry = this.entries.get(key);
           if (entry) {
@@ -764,27 +751,80 @@ export class TranslationDom {
     }
   }
 
-  missing(pending?: ReadonlySet<string>, observation?: TranslationRect): TranslationTexts['texts'] {
+  missing(
+    pending?: ReadonlySet<string>,
+    observation?: TranslationRect,
+    includePrefetch = false,
+  ): TranslationTexts['texts'] {
     let candidates = this.visible.filter(
-      (entry) => (entry.translation === undefined || entry.refreshing) && !pending?.has(entry.id),
+      (entry) =>
+        this.isEntryLive(entry) &&
+        (entry.translation === undefined || entry.refreshing) &&
+        !pending?.has(entry.id),
     );
-    if (observation) {
-      const inLens: TextEntry[] = [];
-      const buffered: TextEntry[] = [];
+    if (candidates.length) {
+      // Partition into reading-order tiers (main content before chrome, in-lens first),
+      // preserving DOM reading order within each tier so adjacent paragraphs/items in the
+      // same section stay grouped in the same batch instead of zig-zagging across columns.
+      const buckets: [TextEntry[], TextEntry[], TextEntry[], TextEntry[]] = [[], [], [], []];
       for (const entry of candidates) {
-        const target = entry.lines.some((line) => intersectRegions(line, observation));
-        (target ? inLens : buffered).push(entry);
+        const inLens = observation
+          ? entry.lines.some((line) => intersectRegions(line, observation))
+          : false;
+        const isChrome = entry.owner.closest(CHROME_CONTAINER_SELECTOR) !== null;
+        const tier = (isChrome ? 2 : 0) + (inLens ? 0 : 1);
+        buckets[tier]?.push(entry);
       }
-      candidates = inLens.concat(buffered);
+      candidates = [...buckets[0], ...buckets[1], ...buckets[2], ...buckets[3]];
+    } else if (includePrefetch && this.pageEntries.length) {
+      const visibleKeys = new Set(this.visible.map((entry) => entry.key));
+      const viewportHeight = this.view.innerHeight;
+      const inViewportMain: TextEntry[] = [];
+      const inViewportChrome: TextEntry[] = [];
+      const belowMain: TextEntry[] = [];
+      const belowChrome: TextEntry[] = [];
+      const aboveViewport: { entry: TextEntry; y: number }[] = [];
+      const livePageEntries: TextEntry[] = [];
+      for (const entry of this.pageEntries) {
+        if (!this.isEntryLive(entry)) continue;
+        livePageEntries.push(entry);
+        if (
+          visibleKeys.has(entry.key) ||
+          (entry.translation !== undefined && !entry.refreshing) ||
+          pending?.has(entry.id)
+        )
+          continue;
+        const box = entry.owner.getBoundingClientRect();
+        const y = box.height > 0 ? box.y : (entry.lines[0]?.y ?? 0);
+        const bottom = box.height > 0 ? box.bottom : y + (entry.lines[0]?.height ?? 0);
+        const isChrome = entry.owner.closest(CHROME_CONTAINER_SELECTOR) !== null;
+        if (y < viewportHeight && bottom > 0)
+          (isChrome ? inViewportChrome : inViewportMain).push(entry);
+        else if (y >= viewportHeight) (isChrome ? belowChrome : belowMain).push(entry);
+        else aboveViewport.push({ entry, y });
+      }
+      if (livePageEntries.length !== this.pageEntries.length) this.pageEntries = livePageEntries;
+      // Preserve contiguous DOM reading order for viewport & below-viewport sections so
+      // neighboring paragraphs translate together; above-viewport scans nearest-first.
+      aboveViewport.sort((a, b) => b.y - a.y);
+      candidates = [
+        ...inViewportMain,
+        ...inViewportChrome,
+        ...belowMain,
+        ...belowChrome,
+        ...aboveViewport.map((item) => item.entry),
+      ];
     }
 
     const texts: TranslationTexts['texts'] = [];
+    const maxBlocks = Math.min(MAX_TRANSLATION_TEXT_BLOCKS, TARGET_TRANSLATION_BATCH_BLOCKS);
     let size = 0;
     for (const { id, text } of candidates) {
       if (size + text.length > MAX_TRANSLATION_BATCH_CHARS) continue;
+      if (texts.length > 0 && size + text.length > TARGET_TRANSLATION_BATCH_CHARS) break;
       texts.push({ id, text });
       size += text.length;
-      if (texts.length === MAX_TRANSLATION_TEXT_BLOCKS) break;
+      if (texts.length === maxBlocks) break;
     }
     return texts;
   }
@@ -796,7 +836,9 @@ export class TranslationDom {
         [...this.boundaries].map(([reason, nodes]) => [reason, nodes.size]),
       ),
       targets: this.visible.map((entry) => {
-        const value = entry.translation ?? entry.preview;
+        const value = entry.refreshing
+          ? (entry.preview ?? entry.translation)
+          : (entry.translation ?? entry.preview);
         const state = failed.has(entry.id)
           ? 'model-failed'
           : pending.has(entry.id)
@@ -814,7 +856,8 @@ export class TranslationDom {
                       ) === entry.plain
                     ? 'unchanged-result'
                     : this.painted.has(entry.id)
-                      ? entry.translation === undefined
+                      ? entry.translation === undefined ||
+                        (entry.refreshing && entry.preview !== undefined)
                         ? 'preview'
                         : 'rendered'
                       : 'awaiting-layout';
@@ -826,9 +869,11 @@ export class TranslationDom {
 
   accept(result: TranslationTextResult, preview = false) {
     const failed: string[] = [];
+    const visibleSet = new Set(this.visible);
     const staged: {
       entry: TextEntry;
       translation: string;
+      isVisible: boolean;
       previousTranslation: string | undefined;
       previousRefreshing: boolean | undefined;
       previousPreview: string | undefined;
@@ -836,37 +881,37 @@ export class TranslationDom {
     let visualChanged = false;
     for (const block of result.blocks) {
       const entry = this.entriesById.get(block.id);
-      if (
-        !entry ||
-        this.isDeferred(entry.owner) ||
-        !entry.owner.isConnected ||
-        entry.nodes.some((n) => !n.isConnected) ||
-        normalize(entry.nodes.map((n) => n.data).join('')) !== entry.plain
-      )
-        continue;
+      if (!entry || !this.isEntryLive(entry)) continue;
       try {
         validateTranslationMarkup(entry.text, block.translation);
       } catch {
         failed.push(entry.id);
         continue;
       }
+      const isVisible = visibleSet.has(entry);
       if (preview) {
-        if (entry.translation !== undefined) continue;
-        const previousDisplayed = entry.preview;
+        if (entry.translation !== undefined && !entry.refreshing) continue;
+        const previousDisplayed = entry.refreshing
+          ? (entry.preview ?? entry.translation)
+          : entry.preview;
         staged.push({
           entry,
           translation: block.translation,
+          isVisible,
           previousTranslation: entry.translation,
           previousRefreshing: entry.refreshing,
           previousPreview: entry.preview,
         });
         entry.preview = block.translation;
-        if (previousDisplayed !== block.translation) visualChanged = true;
+        if (isVisible && previousDisplayed !== block.translation) visualChanged = true;
       } else {
-        const previousDisplayed = entry.translation ?? entry.preview;
+        const previousDisplayed = entry.refreshing
+          ? (entry.preview ?? entry.translation)
+          : (entry.translation ?? entry.preview);
         staged.push({
           entry,
           translation: block.translation,
+          isVisible,
           previousTranslation: entry.translation,
           previousRefreshing: entry.refreshing,
           previousPreview: entry.preview,
@@ -875,15 +920,15 @@ export class TranslationDom {
         delete entry.refreshing;
         delete entry.preview;
         if (
-          previousDisplayed !== block.translation ||
-          this.layoutErrors.has(entry.id) ||
-          (this.visible.includes(entry) &&
-            !this.painted.has(entry.id) &&
-            normalize(
-              translationSegments(block.translation)
-                .map((segment) => segment.text)
-                .join(''),
-            ) !== entry.plain)
+          isVisible &&
+          (previousDisplayed !== block.translation ||
+            this.layoutErrors.has(entry.id) ||
+            (!this.painted.has(entry.id) &&
+              normalize(
+                translationSegments(block.translation)
+                  .map((segment) => segment.text)
+                  .join(''),
+              ) !== entry.plain))
         ) {
           visualChanged = true;
         }
@@ -891,7 +936,7 @@ export class TranslationDom {
     }
     if (visualChanged || this.needsReconcile) {
       this.reconcile(preview);
-    } else if (!preview && staged.length > 0) {
+    } else if (!preview && staged.some((item) => item.isVisible)) {
       this.discoverRevealed();
       this.prune();
     }
@@ -921,19 +966,21 @@ export class TranslationDom {
     for (const key of this.cache.keys()) if (!key.isConnected) this.cache.delete(key);
     this.entries.clear();
     this.entriesById.clear();
-    this.deferred.clear();
     this.visible = [];
+    this.pageEntries = [];
+    this.pageScanned = false;
     this.layout.invalidate();
   }
 
   clearPreview(ids: ReadonlySet<string>) {
-    let changed = false;
+    const visibleSet = new Set(this.visible);
+    let visibleChanged = false;
     for (const entry of this.entries.values()) {
       if (entry.preview === undefined || !ids.has(entry.id)) continue;
       delete entry.preview;
-      changed = true;
+      if (visibleSet.has(entry)) visibleChanged = true;
     }
-    if (changed) this.reconcile();
+    if (visibleChanged) this.reconcile();
   }
 
   private paint() {
@@ -965,7 +1012,7 @@ export class TranslationDom {
     const revealed = this.layout.revealed(this.area, known);
     if (!revealed.size) return;
     const keys = new Set(this.visible.map((entry) => entry.key));
-    const source = collect(this.doc, this.view, this.area, revealed, this.deferred);
+    const source = collect(this.doc, this.view, this.area, revealed);
     for (const [reason, nodes] of source.boundaries) {
       const saved = this.boundaries.get(reason) ?? new Set<Node>();
       for (const node of nodes) saved.add(node);

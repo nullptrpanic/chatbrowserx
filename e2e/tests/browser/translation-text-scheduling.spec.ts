@@ -28,7 +28,7 @@ extensionTest(
     await context.route('http://translation-text-scheduling.test/', (route) =>
       route.fulfill({
         contentType: 'text/html',
-        body: '<!doctype html><style>body{margin:0;background:white;font:24px Arial}p{position:absolute;left:340px;width:480px;margin:0}#upper{top:300px}#lower{top:720px}</style><p id="upper">Upper paragraph.</p><p id="lower">Lower paragraph.</p>',
+        body: '<!doctype html><style>body{margin:0;height:2200px;background:white;font:24px Arial}p{position:absolute;left:340px;width:480px;margin:0}#upper{top:400px}#lower{top:1060px}</style><p id="upper">Upper paragraph.</p><p id="lower">Lower paragraph.</p>',
       }),
     );
     const requests: string[][] = [];
@@ -99,16 +99,13 @@ extensionTest(
         payload: { tabId },
       });
       await page.mouse.move(600, 500);
-      await expect.poll(() => requests.length).toBe(1);
-      expect(requests).toEqual([['Upper paragraph.']]);
-      await page.keyboard.down('Control');
-      await page.mouse.wheel(0, -300);
-      await page.keyboard.up('Control');
       await expect.poll(() => requests.length).toBe(2);
+      expect(requests).toEqual([['Upper paragraph.'], ['Lower paragraph.']]);
+      await page.evaluate(() => window.scrollTo(0, 200));
+      await page.waitForTimeout(200);
       await expect.poll(readText).toContain('下方的段落。');
       expect(await readText()).not.toContain('上方的段落。');
       expect(firstReturned).toBe(false);
-      expect(await page.evaluate(() => scrollY)).toBe(0);
       await expect(lens).toHaveAttribute('data-status', 'loading');
       await page.screenshot({ path: testInfo.outputPath('new-text-before-old.png') });
       releaseFirst();

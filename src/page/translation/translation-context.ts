@@ -5,10 +5,11 @@ import {
 import { translationEditable } from './translation-editability';
 import { isTranslationDocumentPlaceholder } from './translation-document';
 import { createTranslationGeometry } from './translation-geometry';
+import { isIgnoredAccessibilityElement } from './translation-dom';
 
 const excluded =
   'script,style,noscript,template,nav,footer,form,input,textarea,select,svg,canvas,video,iframe,' +
-  '[hidden],[inert],[aria-hidden="true"],[role="navigation"],[role="menu"],[role="menubar"],[data-chatbrowserx-overlay]';
+  '[hidden],[role="navigation"],[role="menu"],[role="menubar"],[data-chatbrowserx-overlay]';
 const headings = 'h1,h2,h3,h4,h5,h6';
 const blocks = `p,li,dt,dd,td,th,pre,blockquote,figcaption,${headings}`;
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -35,6 +36,7 @@ export function collectTranslationContext(
     const result =
       depth < 64 &&
       !el.matches(excluded) &&
+      !isIgnoredAccessibilityElement(el, view) &&
       !isTranslationDocumentPlaceholder(el) &&
       !facts.hidden &&
       (!facts.clip || facts.clip.kind === 'visible') &&

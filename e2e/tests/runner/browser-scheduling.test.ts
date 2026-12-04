@@ -72,7 +72,7 @@ test('the quick lane selects only the eight representative contracts without for
       'keeps a read-only table coherent around invisible editor sentinels',
       'reuses structural text nodes during window/nested scroll, including sticky labels',
       'recovers from a nested transient provider error through one explicit refresh',
-      'keeps changing text native until explicit refresh and leaves its static neighbor translated',
+      'keeps static snapshot unchanged on source edits until explicit refresh',
       'leaves video native without image translation or sharing while translating independent DOM text',
       'isolates a malformed model block, retries only that block and retains validated cache',
       'translates a read-only document island with context but never sends editable drafts',

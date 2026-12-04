@@ -3,17 +3,11 @@ import {
   validateTranslationMarkup,
 } from '../../translation/translation-markup';
 import { translationEditable } from './translation-editability';
-import { hasLiveTranslationAnimation, isTranslationTextTrack } from './translation-animation';
 import {
   createTranslationGeometry,
   visibleTranslationRect,
   type TranslationGeometry,
 } from './translation-geometry';
-import {
-  readTranslationTextConstraints,
-  applyTranslationTextConstraints,
-  type TranslationTextConstraints,
-} from './translation-text-constraints';
 import type { TranslationWatermark } from './translation-document';
 import type { TranslationRect } from './translation-regions';
 import { intersectRegions, subtractRegions } from './translation-regions';
@@ -23,6 +17,7 @@ export interface TranslationLayoutEntry extends TranslationTextSource {
   id: string;
   translation?: string;
   preview?: string;
+  refreshing?: boolean;
 }
 
 export interface TranslationNativeSurface extends TranslationRect {
@@ -92,8 +87,6 @@ const maskProperties =
   'mask-image mask-mode mask-position mask-size mask-repeat mask-origin mask-clip mask-composite'.split(
     ' ',
   );
-const rectKey = (rect: TranslationRect) =>
-  `${Math.round(rect.x * 2)},${Math.round(rect.y * 2)},${Math.round(rect.width * 2)},${Math.round(rect.height * 2)}`;
 const svgTags = new Set(
   'svg g path circle ellipse rect line polyline polygon defs linearGradient radialGradient stop clipPath mask text tspan use'.split(
     ' ',
@@ -147,7 +140,8 @@ export function translationImageUrl(source: Element): string | null {
 
 const liveSurface = (source: Element) =>
   source.matches(`${controls},canvas,video,iframe,object,embed`) && !translationImageUrl(source);
-const textOf = (entry: TranslationLayoutEntry) => entry.translation ?? entry.preview;
+const textOf = (entry: TranslationLayoutEntry) =>
+  entry.refreshing ? (entry.preview ?? entry.translation) : (entry.translation ?? entry.preview);
 const changed = (entry: TranslationLayoutEntry) => {
   const text = textOf(entry);
   return (
@@ -171,12 +165,6 @@ interface Group extends LayoutSource {
   scrolls: [Element, Element][];
   sticky: [Element, HTMLElement, Element][];
   applied: Map<string, { value: string; element: HTMLElement }>;
-  /** Valid model values whose tiny labels remain in the original safe copy. */
-  original: Map<string, string>;
-  /** Shared row containers holding original fallback labels; only changes inside them can unlock fallback. */
-  originalRows?: readonly Element[] | undefined;
-  /** Cached source-side text constraints valid while this group and its obstacle geometry are unchanged. */
-  constraints?: { key: string; plan: TranslationTextConstraints } | undefined;
   overflow: HTMLElement;
   watermarks: HTMLElement;
   dirty: boolean;
@@ -196,12 +184,7 @@ interface Group extends LayoutSource {
 }
 
 export type TranslationLayoutRejection =
-  | 'geometry-uncertain'
-  | 'native-overlap'
-  | 'peer-overlap'
-  | 'layout-budget'
-  | 'unsafe-copy'
-  | 'label-overflow';
+  'geometry-uncertain' | 'native-overlap' | 'peer-overlap' | 'layout-budget' | 'unsafe-copy';
 
 /** Bounded, inert layout islands. Source nodes are read, never patched or hidden. */
 export class TranslationStructureLayout {
@@ -221,7 +204,6 @@ export class TranslationStructureLayout {
     private readonly doc: Document,
     private readonly view: Window,
     private readonly layer: HTMLElement,
-    private readonly deferred: ReadonlySet<Element> = new Set(),
   ) {
     this.geometry = createTranslationGeometry(view);
   }
@@ -272,36 +254,6 @@ export class TranslationStructureLayout {
         })
       )
         group.dirty = true;
-  }
-
-  /** Hidden widgets and positional animation must not recreate otherwise unchanged prose. */
-  mutate(records: readonly MutationRecord[]) {
-    this.resetFrameCaches();
-    const changes: MutationRecord[] = [];
-    for (const record of records) {
-      const node = record.target;
-      // Internal SVG child attribute animations (e.g. offscreen hero <path> ticks) cannot
-      // affect document flow outside their <svg>; ignore them unless copied into a mirror.
-      if (
-        record.type === 'attributes' &&
-        node instanceof SVGElement &&
-        node.tagName.toLowerCase() !== 'svg' &&
-        ![...this.groups.values()].some((group) => group.copies.has(node))
-      )
-        continue;
-      let hidden = false;
-      for (let el = node instanceof Element ? node : node.parentElement; el; el = el.parentElement)
-        if (this.hidden(el)) {
-          hidden = true;
-          break;
-        }
-      // A previously copied branch still needs one update when it becomes hidden.
-      if (hidden && ![...this.groups.values()].some((group) => group.copies.has(node))) continue;
-      changes.push(record);
-    }
-    if (changes.length) this.invalidate(changes.map((r) => r.target));
-    this.reposition();
-    return changes;
   }
 
   /** Scroll only moves existing islands; it never walks, copies or measures their text. */
@@ -450,13 +402,7 @@ export class TranslationStructureLayout {
       if (cached !== undefined) return cached.count;
       // A flow may grow around static visuals, but it must not cover a live control or
       // media surface with an inert/empty copy. Stop grouping before that boundary.
-      if (
-        liveSurface(el) ||
-        this.deferred.has(el) ||
-        el.shadowRoot ||
-        hasLiveTranslationAnimation(el) ||
-        this.geometry.facts(el).clip?.kind === 'uncertain'
-      ) {
+      if (liveSurface(el) || el.shadowRoot || this.geometry.facts(el).clip?.kind === 'uncertain') {
         sizes.set(el, {
           count: MAX_GROUP_NODES + 1,
           reason:
@@ -475,14 +421,6 @@ export class TranslationStructureLayout {
             if (observedPinned.has(child)) continue;
             // Unobserved/excluded fixed controls have no guaranteed occlusion surface.
             // Keep the existing boundary instead of covering them with a parent copy.
-            count = MAX_GROUP_NODES + 1;
-            reason = 'unsafe-copy';
-            break;
-          }
-          // A clipped, independently positioned track owns its own paint budget.
-          // Keep that island boundary even between carousel animations; otherwise one
-          // moving label repeatedly splits/rejoins the surrounding static navigation.
-          if (isTranslationTextTrack(child, this.view)) {
             count = MAX_GROUP_NODES + 1;
             reason = 'unsafe-copy';
             break;
@@ -601,21 +539,7 @@ export class TranslationStructureLayout {
           (existing.flow?.parent !== flow?.parent ||
             existing.flow?.children.length !== flow?.children.length ||
             existing.flow?.children.some((child, i) => child !== flow?.children[i]) ||
-            [...existing.applied.keys(), ...existing.original.keys()].some(
-              (id) => !translated.some((entry) => entry.id === id),
-            ) ||
-            (existing.original.size > 0 &&
-              translated.some((entry) => {
-                const originalValue = existing.original.get(entry.id);
-                if (originalValue !== undefined) return originalValue !== textOf(entry);
-                if (!existing.originalRows?.length) return false;
-                const appliedValue = existing.applied.get(entry.id)?.value;
-                return (
-                  (appliedValue !== undefined || changed(entry)) &&
-                  appliedValue !== textOf(entry) &&
-                  existing.originalRows.some((rowRoot) => rowRoot.contains(entry.owner))
-                );
-              })))
+            [...existing.applied.keys()].some((id) => !translated.some((entry) => entry.id === id)))
         )
           existing.dirty = true;
         if (!group || group.dirty || Math.abs(group.width - box.width) > 0.01) {
@@ -638,84 +562,15 @@ export class TranslationStructureLayout {
           else this.layer.append(next.layer);
           this.groups.set(root, next);
           group = next;
-        } else
-          for (const entry of translated)
-            if (!group.original.has(entry.id)) {
-              try {
-                this.apply(group, entry);
-              } catch {
-                this.errors.add(entry.id);
-              }
-            }
-        const protectedRegions = [...nativeObstacles, ...peers.map(([, peerBox]) => peerBox)];
-        const constraintKey = `${rectKey(box)}|${protectedRegions.map(rectKey).join(';')}`;
-        const constraints =
-          group.constraints?.key === constraintKey
-            ? group.constraints.plan
-            : readTranslationTextConstraints(
-                flow?.parent ?? root,
-                flow?.children,
-                protectedRegions,
-                this.geometry,
-                box,
-                group.copies,
-              );
-        group.constraints = { key: constraintKey, plan: constraints };
-        let incomplete = applyTranslationTextConstraints(
-          constraints,
-          group.copies,
-          [...group.applied.values()].map(({ element }) => element),
-        );
-        while (incomplete.size) {
-          const originals = new Set(group.original.keys());
+        } else {
           for (const entry of translated) {
-            const applied = group.applied.get(entry.id);
-            if (applied && incomplete.has(applied.element)) originals.add(entry.id);
-          }
-          // Reserving an original cell can expose an adjacent tiny label that no
-          // longer fits. Resolve before painting; each pass removes at least one
-          // translated entry, so the transaction is bounded by this group's entries.
-          if (originals.size === group.original.size)
-            throw new Error('Unable to resolve original label layout');
-          // Restore source layout, not only source text inside already-shrunken
-          // translated boxes. Reuse the same safe copier/binder in one synchronous
-          // replacement; cached original decisions avoid recreating settled groups.
-          const next = this.create(source);
-          if (!next) throw new Error('Unable to restore original label layout');
-          for (const entry of translated) {
-            const value = textOf(entry);
-            if (originals.has(entry.id) && value !== undefined) next.original.set(entry.id, value);
-            else {
-              try {
-                this.apply(next, entry);
-              } catch {
-                this.errors.add(entry.id);
-              }
+            try {
+              this.apply(group, entry);
+            } catch {
+              this.errors.add(entry.id);
             }
           }
-          group.layer.replaceWith(next.layer);
-          this.groups.set(root, next);
-          group = next;
-          group.constraints = { key: constraintKey, plan: constraints };
-          incomplete = applyTranslationTextConstraints(
-            constraints,
-            group.copies,
-            [...group.applied.values()].map(({ element }) => element),
-          );
         }
-        const settledGroup = group;
-        settledGroup.originalRows =
-          settledGroup.original.size > 0
-            ? constraints.rows
-                .filter((row) =>
-                  translated.some(
-                    (entry) =>
-                      settledGroup.original.has(entry.id) && row.source.contains(entry.owner),
-                  ),
-                )
-                .map((row) => row.source)
-            : undefined;
-        for (const id of group.original.keys()) this.rejections.set(id, 'label-overflow');
         // Native sticky/fixed controls need not be mirrored to retain their source
         // stacking order. Cache their identity; scroll only remeasures these boxes.
         const anchor = flow?.parent ?? root;
@@ -944,7 +799,6 @@ export class TranslationStructureLayout {
         s.transform !== 'none' ||
         parent.matches(`${controls},${excluded}`) ||
         parent.shadowRoot ||
-        hasLiveTranslationAnimation(parent) ||
         this.geometry.facts(parent).clip !== undefined ||
         [...parent.childNodes].some(
           (node) => node.nodeType === Node.TEXT_NODE && /\S/.test(node.textContent ?? ''),
@@ -1580,9 +1434,7 @@ export class TranslationStructureLayout {
       // above, and no contenteditable attributes or form state are copied.
       if (
         liveSurface(source) ||
-        this.deferred.has(source) ||
         source.shadowRoot ||
-        hasLiveTranslationAnimation(source) ||
         this.geometry.facts(source).clip?.kind === 'uncertain'
       ) {
         unsupported = true;
@@ -1802,7 +1654,6 @@ export class TranslationStructureLayout {
       scrolls,
       sticky,
       applied: new Map(),
-      original: new Map(),
       overflow,
       watermarks,
       dirty: false,
@@ -1988,7 +1839,49 @@ export class TranslationStructureLayout {
     }
     for (const node of entry.nodes) group.copies.set(node, flow);
     for (const [source, shell] of bindings) group.copies.set(source, shell);
+    const blockCopy = group.copies.get(entry.owner);
+    if (blockCopy instanceof HTMLElement) {
+      this.preserveBlockMinHeight(entry.owner, blockCopy);
+    }
     group.applied.set(entry.id, { value, element: flow });
+  }
+
+  /**
+   * Keep translated block-level owners at least as tall as their source box so shorter
+   * translations (e.g. EN -> ZH) do not contract a long cloned article and cause later
+   * paragraphs to drift upward out of alignment with the underlying page.
+   */
+  private preserveBlockMinHeight(source: Element, target: HTMLElement) {
+    const ownerStyle = this.view.getComputedStyle(source);
+    const display = ownerStyle.display;
+    if (
+      !display ||
+      display === 'inline' ||
+      display === 'contents' ||
+      display.startsWith('table') ||
+      display === 'inline-table'
+    )
+      return;
+    const declaredHeight = this.styleMap(source)?.get('height')?.toString();
+    if (declaredHeight && declaredHeight !== 'auto') return;
+    const sourceHeight = this.geometry.facts(source).box.height;
+    if (sourceHeight <= 0) return;
+    const zoom = source.currentCSSZoom || 1;
+    const verticalInsets =
+      ownerStyle.boxSizing === 'border-box'
+        ? 0
+        : ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].reduce(
+            (sum, key) =>
+              sum + (parseFloat(ownerStyle[key as keyof CSSStyleDeclaration] as string) || 0),
+            0,
+          );
+    let floor = Math.max(0, sourceHeight / zoom - verticalInsets);
+    const maxHeight = parseFloat(ownerStyle.maxHeight);
+    if (Number.isFinite(maxHeight) && maxHeight > 0) floor = Math.min(floor, maxHeight);
+    const currentMin = parseFloat(target.style.minHeight) || parseFloat(ownerStyle.minHeight) || 0;
+    if (floor > currentMin + 0.5) {
+      target.style.minHeight = `${floor}px`;
+    }
   }
 
   private position(group: Group, watermarks: readonly TranslationWatermark[], moving = false) {

@@ -183,10 +183,12 @@ extensionTest(
       });
       await page.waitForTimeout(350);
       expect(count).toBe(1);
-      expect((await readOverlay())?.text).toHaveLength(0);
+      // Static snapshot keeps showing the previous translation until explicit retranslate.
+      expect((await readOverlay())?.text.map((item) => item.text)).toEqual(['开始一个新项目']);
       await page.keyboard.press('Alt+KeyR');
       await expect.poll(() => count).toBe(2);
       await expect(lens).toHaveAttribute('data-status', 'ready');
+      expect((await readOverlay())?.text.map((item) => item.text)).toEqual(['查看您的更改']);
       await page.keyboard.press('Escape');
       await expect(lens).toHaveCount(0);
       await expect(panel.getByRole('button', { name: '区域翻译' })).toHaveAttribute(

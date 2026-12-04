@@ -178,7 +178,7 @@ describe('translation authorization', () => {
     expect(calls).toBe(1);
   });
 
-  it('keeps two text requests independent, bounds admission, and cancels both on close', async () => {
+  it('keeps four text requests independent, bounds admission, and cancels all on close', async () => {
     const pending: { signal: AbortSignal; finish: () => void }[] = [];
     const controller = new TranslationController({
       getSession: async () => 's',
@@ -205,27 +205,27 @@ describe('translation authorization', () => {
       },
     });
     const input = { sessionId: 's', texts: [{ id: 'p', text: 'Paragraph' }] };
-    const first = controller.read(7, input).catch((error) => error);
-    await vi.waitFor(() => expect(pending).toHaveLength(1));
-    const second = controller
-      .read(7, { ...input, texts: [{ id: 'q', text: 'New paragraph' }] })
-      .catch((error) => error);
-    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    const inflight = [0, 1, 2, 3].map((i) =>
+      controller
+        .read(7, { ...input, texts: [{ id: `p-${i}`, text: `Paragraph ${i}` }] })
+        .catch((error) => error),
+    );
+    await vi.waitFor(() => expect(pending).toHaveLength(4));
     try {
-      expect(pending.map((p) => p.signal.aborted)).toEqual([false, false]);
+      expect(pending.map((p) => p.signal.aborted)).toEqual([false, false, false, false]);
       await expect(controller.read(7, input)).rejects.toMatchObject({
         code: 'TRANSLATION_BUSY',
       });
       await expect(controller.read(7, { ...input, sessionId: 'old' })).rejects.toThrow();
-      expect(pending.map((p) => p.signal.aborted)).toEqual([false, false]);
+      expect(pending.map((p) => p.signal.aborted)).toEqual([false, false, false, false]);
     } finally {
       controller.cancel(7, 's');
-      await Promise.all([first, second]);
+      await Promise.all(inflight);
     }
-    expect(pending.map((p) => p.signal.aborted)).toEqual([true, true]);
+    expect(pending.map((p) => p.signal.aborted)).toEqual([true, true, true, true]);
     const next = controller.read(7, input);
-    await vi.waitFor(() => expect(pending).toHaveLength(3));
-    pending[2]?.finish();
+    await vi.waitFor(() => expect(pending).toHaveLength(5));
+    pending[4]?.finish();
     expect(await next).toEqual({
       blocks: [{ id: 'p', translation: '完成' }],
       cacheKey: '["fixture","fixture-model","medium","en"]',
