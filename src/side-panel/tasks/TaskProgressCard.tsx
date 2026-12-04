@@ -146,6 +146,10 @@ export const TaskProgressCard = memo(function TaskProgressCard({
     );
   }
 
+  const standaloneActivity = runningStatuses.has(task.status)
+    ? activityLabel(task.reasoningSummary)
+    : '';
+
   return (
     <section className="task-card" aria-label={taskStatusLabelForAria(task, t)}>
       {compactionNotice}
@@ -154,11 +158,12 @@ export const TaskProgressCard = memo(function TaskProgressCard({
         <span className="task-updated">{taskUpdatedTimeFormat.format(task.updatedAt)}</span>
       </div>
       <p className="task-current-step">
-        {task.detailLevel === 'full'
-          ? taskStatusLabel(task.status, t)
-          : latestEvent === undefined
-            ? task.goal
-            : taskEventLabel(latestEvent.type, t)}
+        {standaloneActivity ||
+          (task.detailLevel === 'full'
+            ? taskStatusLabel(task.status, t)
+            : latestEvent === undefined
+              ? task.goal
+              : taskEventLabel(latestEvent.type, t))}
       </p>
       <div className="task-progress-row">
         <button

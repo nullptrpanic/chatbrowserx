@@ -3,6 +3,7 @@ import {
   translationProgressSchema,
   translationTextResultSchema,
   TranslationResponseError,
+  MAX_TRANSLATION_CONTEXT_CHARS,
   MAX_TRANSLATION_TEXT_REQUESTS,
   type TranslationLensOptions,
   type TranslationTextResult,
@@ -19,9 +20,12 @@ export function getTranslationSession(doc: Document = document): string | null {
   return active.get(doc)?.sessionId ?? null;
 }
 
-export function closeTranslationLens(doc: Document = document): void {
+export function closeTranslationLens(
+  doc: Document = document,
+  options?: { retainCache?: boolean },
+): void {
   active.get(doc)?.close();
-  retained.delete(doc);
+  if (!options?.retainCache) retained.delete(doc);
 }
 
 /** The lens observes DOM text only. Images and other pixel content remain native and unchanged. */
@@ -141,14 +145,14 @@ export function toggleTranslationLens(
       if (!closed) fail('session', error);
     } finally {
       refreshing = false;
-      if (!closed) scheduleRead(bounds());
+      if (!closed) scheduleRead(bounds(), 0);
     }
   }
   function validateCache(result: { cacheKey?: string | undefined }) {
     // Settings may change while a request is running. Never retain mixed-configuration results.
     if (cache && result.cacheKey !== cache.key) retained.delete(doc);
   }
-  function scheduleRead(rect: TranslationRect) {
+  function scheduleRead(rect: TranslationRect, delay = 150) {
     if (closed || scrollTimer || refreshing) return;
     updateDom(rect);
     if (errors.has('session')) return status('error');
@@ -159,9 +163,9 @@ export function toggleTranslationLens(
     )
       textTimer = view.setTimeout(() => {
         textTimer = 0;
-        if (dom.needsReconcile) scheduleRead(bounds());
+        if (dom.needsReconcile) scheduleRead(bounds(), 0);
         else void readTexts();
-      }, 150);
+      }, delay);
     if (!dom.missing().length && !dom.needsReconcile) return status('ready');
     status(textRequests ? 'loading' : 'waiting');
   }
@@ -188,7 +192,7 @@ export function toggleTranslationLens(
       view.clearTimeout(scrollTimer);
       scrollTimer = view.setTimeout(() => {
         settleScroll();
-        scheduleRead(bounds());
+        scheduleRead(bounds(), 0);
       }, 100);
       return;
     }
@@ -228,15 +232,15 @@ export function toggleTranslationLens(
     const requestId = `${sessionId}:${++requestSequence}`;
     const ids = new Set(texts.map((text) => text.id));
     let active = true,
-      displayed = 0,
       previewTimer = 0;
-    let preview: TranslationTextResult | undefined;
+    const seenPreviewIds = new Set<string>();
+    let pendingPreview: TranslationTextResult['blocks'] = [];
     const paintPreview = () => {
-      if (closed || !active || !preview) return;
-      const result = preview;
-      preview = undefined;
+      if (closed || !active || !pendingPreview.length) return;
+      const blocks = pendingPreview;
+      pendingPreview = [];
       updateDom(bounds());
-      const failed = dom.accept(result, true);
+      const failed = dom.accept({ blocks }, true);
       if (failed.length) {
         failed.forEach((id) => textFailed.add(id));
         const hasMarkupError = failed.some((id) => !dom.layoutErrors.has(id));
@@ -244,8 +248,8 @@ export function toggleTranslationLens(
           code: hasMarkupError ? 'TRANSLATION_RESPONSE_INVALID' : 'LAYOUT_UNAVAILABLE',
         });
       }
-      // A cumulative stream can deliver many rows before the page can answer messages.
-      // Keep the first preview immediate, then paint only the latest validated snapshot.
+      // Stream previews may arrive incrementally or in cumulative bursts.
+      // Keep the first preview immediate, then coalesce queued blocks into one trailing pass.
       previewTimer = view.setTimeout(() => {
         previewTimer = 0;
         paintPreview();
@@ -260,29 +264,32 @@ export function toggleTranslationLens(
         update.data.requestId !== requestId
       )
         return;
-      const result = update.data.result;
+      const { blocks } = update.data.result;
       if (
-        result.blocks.length <= displayed ||
-        result.blocks.some((block) => !ids.has(block.id)) ||
-        new Set(result.blocks.map((block) => block.id)).size !== result.blocks.length
+        blocks.some((block) => !ids.has(block.id)) ||
+        new Set(blocks.map((block) => block.id)).size !== blocks.length
       )
         return;
-      displayed = result.blocks.length;
-      preview = result;
+      const fresh = blocks.filter((block) => !seenPreviewIds.has(block.id));
+      if (!fresh.length) return;
+      for (const block of fresh) seenPreviewIds.add(block.id);
+      pendingPreview.push(...fresh);
       if (!previewTimer) paintPreview();
     });
     const cleanup = () => {
       if (!active) return;
       active = false;
       view.clearTimeout(previewTimer);
-      preview = undefined;
+      pendingPreview = [];
       unsubscribe?.();
       dom.clearPreview(ids);
       textPreviews.delete(cleanup);
     };
     textPreviews.add(cleanup);
     try {
-      scheduleRead(rect);
+      scheduleRead(rect, 0);
+      const batchChars = texts.reduce((sum, item) => sum + item.text.length, 0);
+      const contextBudget = Math.min(MAX_TRANSLATION_CONTEXT_CHARS, Math.max(800, batchChars * 2));
       const response = await runtime.send({
         version: 1,
         requestId,
@@ -295,6 +302,7 @@ export function toggleTranslationLens(
             dom.visible
               .filter((entry) => ids.has(entry.id))
               .map((entry) => entry.nodes[0] ?? entry.owner),
+            contextBudget,
           ),
         },
       });
@@ -336,7 +344,7 @@ export function toggleTranslationLens(
       if (requestGeneration === generation) {
         texts.forEach(({ id }) => textPending.delete(id));
         textRequests--;
-        if (!closed) scheduleRead(bounds());
+        if (!closed) scheduleRead(bounds(), 0);
       }
     }
   }

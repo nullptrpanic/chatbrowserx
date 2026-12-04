@@ -190,6 +190,11 @@ async function createBackgroundServices(
     clock: systemClock,
     ids: cryptoIds,
     onExecutionError: reportTaskExecutionFailure,
+    onStreamDraft: (draft) => {
+      void chrome.runtime
+        .sendMessage({ version: 1, type: 'panel.streamDraft', ...draft })
+        .catch(() => undefined);
+    },
   });
   const translation = new TranslationController({
     provider: agent,

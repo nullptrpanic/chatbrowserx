@@ -988,3 +988,70 @@ it('does not persist a layout-failed translation into cache and preserves SVG xl
   const copiedUse = layer.querySelector('use');
   expect(copiedUse?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe('#icon-arrow');
 });
+
+it('discovers mirrored paragraphs pulled into view even when an occluder sets a path() clipPath on the group layer', () => {
+  const { dom, layer } = setup();
+  layer.setAttribute('data-chatbrowserx-overlay', 'translation');
+  const lensArea = { x: 0, y: 0, width: 460, height: 300 };
+  document.body.innerHTML =
+    '<div class="article"><p id="top">Top long English paragraph</p><p id="below">Below off-lens English paragraph</p></div>' +
+    '<button id="fab" style="position:fixed;right:0;top:120px;width:40px;height:40px;background:#fff">★</button>';
+  document.body.append(layer);
+  const article = document.querySelector<HTMLElement>('.article');
+  const top = document.getElementById('top');
+  const below = document.getElementById('below');
+  const fab = document.getElementById('fab');
+  if (!article || !top || !below || !fab) throw new Error('Fixtures missing');
+
+  const rectFor = (el: Element): DOMRect => {
+    if (el === fab) return new DOMRect(420, 120, 40, 40);
+    if (el === article) return new DOMRect(0, 0, 460, 500);
+    if (el === top) return new DOMRect(0, 20, 420, 260);
+    if (el === below) return new DOMRect(0, 360, 420, 80);
+    if (el.closest('[data-chatbrowserx-overlay]') || layer.contains(el)) {
+      if (el.classList.contains('translation-group')) return new DOMRect(0, 0, 460, 500);
+      if (el.textContent?.includes('Below off-lens')) return new DOMRect(0, 160, 420, 60);
+      if (el.textContent?.includes('上方简短译文')) return new DOMRect(0, 20, 420, 40);
+      return new DOMRect(0, 0, 460, 260);
+    }
+    return new DOMRect(0, 0, 460, 500);
+  };
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return rectFor(this);
+  });
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    let target: Node | null = null;
+    return {
+      selectNodeContents(node: Node) {
+        target = node;
+      },
+      getClientRects: () => {
+        if (!target) return [];
+        const el = target instanceof Element ? target : target.parentElement;
+        if (!el) return [];
+        // Mirrored copy of `below` moves up into the lens at y=160 once `top` shrinks.
+        if (layer.contains(target) && (target.textContent ?? '').includes('Below off-lens')) {
+          return [new DOMRect(0, 160, 400, 40)];
+        }
+        if (layer.contains(target) && (target.textContent ?? '').includes('上方简短译文')) {
+          return [new DOMRect(0, 20, 400, 40)];
+        }
+        return [rectFor(el)];
+      },
+    } as unknown as Range;
+  });
+
+  dom.invalidate();
+  dom.update(lensArea);
+  const initial = dom.missing();
+  expect(initial.map((item) => item.text)).toEqual(['Top long English paragraph']);
+  const first = initial[0];
+  if (!first) throw new Error('Expected initial top block');
+
+  expect(dom.accept({ blocks: [{ id: first.id, translation: '上方简短译文' }] })).toEqual([]);
+  const groupLayer = layer.querySelector<HTMLElement>('.translation-group');
+  expect(groupLayer?.style.clipPath.startsWith('path(')).toBe(true);
+
+  const revealed = dom.missing();
+  expect(revealed.map((item) => item.text)).toEqual(['Below off-lens English paragraph']);
+});

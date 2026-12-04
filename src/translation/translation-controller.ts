@@ -41,7 +41,7 @@ const languageLabels = {
 export class TranslationController {
   readonly #requests = new Map<number, Set<TranslationRequest>>();
   readonly #toggles = new Map<number, Promise<{ active: boolean }>>();
-  readonly #activeLensTabs = new Set<number>();
+  readonly #activeSessions = new Map<number, string>();
   constructor(readonly ports: TranslationPorts) {}
 
   toggle(tabId: number): Promise<{ active: boolean }> {
@@ -52,8 +52,9 @@ export class TranslationController {
       .get()
       .then(async (settings) => {
         const t = createTranslator(resolveLanguage(settings.language, navigator.language));
+        const sessionId = crypto.randomUUID();
         const active = await this.ports.toggle(tabId, {
-          sessionId: crypto.randomUUID(),
+          sessionId,
           loadingText: t('translationLoading'),
           errorText: t('translationFailed'),
           unsupportedText: t('translationUnsupported'),
@@ -61,8 +62,8 @@ export class TranslationController {
           refreshText: t('translationRefreshHint'),
           cacheKey: cacheKey(settings),
         });
-        if (active) this.#activeLensTabs.add(tabId);
-        else this.#activeLensTabs.delete(tabId);
+        if (active) this.#activeSessions.set(tabId, sessionId);
+        else this.#activeSessions.delete(tabId);
         this.ports.onStateChanged?.(tabId);
         return { active };
       })
@@ -73,6 +74,8 @@ export class TranslationController {
 
   async getState(tabId: number, expectedSessionId?: string): Promise<{ active: boolean }> {
     const sessionId = await this.ports.getSession(tabId);
+    if (sessionId === null) this.#activeSessions.delete(tabId);
+    else this.#activeSessions.set(tabId, sessionId);
     return {
       active:
         sessionId !== null && (expectedSessionId === undefined || sessionId === expectedSessionId),
@@ -105,21 +108,23 @@ export class TranslationController {
       pending?.delete(request);
     }
     if (!pending?.size) this.#requests.delete(tabId);
-    this.#activeLensTabs.delete(tabId);
+    if (this.#activeSessions.get(tabId) === sessionId) {
+      this.#activeSessions.delete(tabId);
+    }
     this.ports.onStateChanged?.(tabId);
   }
 
   cancelTab(tabId: number): void {
     for (const request of this.#requests.get(tabId) ?? []) request.abort.abort();
     this.#requests.delete(tabId);
-    if (this.#activeLensTabs.delete(tabId)) {
+    if (this.#activeSessions.delete(tabId)) {
       this.ports.onStateChanged?.(tabId);
     }
   }
 
   /** Pushes lens closure to background tabs when focus shifts away from them. */
   async deactivateOtherTabs(activeTabId: number | null): Promise<void> {
-    const toClose = [...this.#activeLensTabs].filter((tabId) => tabId !== activeTabId);
+    const toClose = [...this.#activeSessions.keys()].filter((tabId) => tabId !== activeTabId);
     await Promise.all(
       toClose.map(async (tabId) => {
         this.cancelTab(tabId);
@@ -129,8 +134,14 @@ export class TranslationController {
   }
 
   async #authorize(tabId: number, expected: string, signal: AbortSignal) {
+    if (this.#activeSessions.get(tabId) === expected) {
+      signal.throwIfAborted();
+      return;
+    }
     const sessionId = await this.ports.getSession(tabId);
     signal.throwIfAborted();
+    if (sessionId === null) this.#activeSessions.delete(tabId);
+    else this.#activeSessions.set(tabId, sessionId);
     if (sessionId === null || sessionId !== expected)
       throw new TranslationStateError('TRANSLATION_SESSION_CLOSED');
   }
@@ -145,10 +156,14 @@ export class TranslationController {
     pending.add(request);
     requests.set(tabId, pending);
     const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120_000)]);
+    let sentProgressCount = 0;
     const report =
       requestId && this.ports.progress
         ? (result: TranslationProgress['result']) => {
             signal.throwIfAborted();
+            const delta = result.blocks.slice(sentProgressCount);
+            if (!delta.length) return;
+            sentProgressCount = result.blocks.length;
             // Page delivery must not block the model or invalidate a completed response.
             void this.ports
               .progress?.(tabId, {
@@ -156,14 +171,13 @@ export class TranslationController {
                 type: 'translation.progress',
                 sessionId: selection.sessionId,
                 requestId,
-                result,
+                result: { blocks: delta },
               })
               .catch(() => undefined);
           }
         : undefined;
     try {
       await this.#authorize(tabId, selection.sessionId, signal);
-      this.#activeLensTabs.add(tabId);
       const settings = await this.ports.settings.get();
       const key = cacheKey(settings);
       const result = await translateTexts(

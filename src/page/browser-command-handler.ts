@@ -81,7 +81,7 @@ export async function handlePageCommand(
   }
 
   if (command?.type === 'page.translation.close') {
-    closeTranslationLens(environment.document);
+    closeTranslationLens(environment.document, { retainCache: true });
     return {
       version: PROTOCOL_VERSION,
       requestId: command.requestId,

@@ -12,6 +12,7 @@ import {
 import {
   readTranslationTextConstraints,
   applyTranslationTextConstraints,
+  type TranslationTextConstraints,
 } from './translation-text-constraints';
 import type { TranslationWatermark } from './translation-document';
 import type { TranslationRect } from './translation-regions';
@@ -34,19 +35,65 @@ const MAX_LAYOUT_NODES = 6000;
 const MAX_GROUP_NODES = MAX_LAYOUT_NODES;
 const excluded = 'script,style,link,meta,noscript,template,[data-chatbrowserx-overlay]';
 const controls = 'input,textarea,select,[role="textbox"]';
-const visualProperties =
-  `display box-sizing float clear vertical-align color font-family font-size font-weight font-style font-variant font-stretch line-height letter-spacing word-spacing text-align text-indent text-transform text-decoration text-shadow white-space overflow-wrap word-break hyphens direction writing-mode tab-size visibility opacity zoom background-color background-image background-size background-position background-repeat background-origin background-clip background-attachment background-blend-mode border-top border-right border-bottom border-left border-radius border-collapse border-spacing table-layout box-shadow outline list-style-type list-style-position list-style-image object-fit object-position fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity paint-order clip-rule overflow-x overflow-y text-overflow -webkit-line-clamp -webkit-box-orient align-items align-content align-self justify-content justify-items justify-self flex-direction flex-wrap flex-grow flex-shrink order grid-template-areas grid-auto-flow grid-auto-columns grid-auto-rows grid-column grid-row position z-index transform transform-origin filter isolation mix-blend-mode contain content-visibility aspect-ratio`.split(
+const coreVisualProperties =
+  `display box-sizing vertical-align color font-family font-size font-weight font-style font-variant font-stretch letter-spacing word-spacing text-align text-indent text-transform text-decoration text-shadow white-space overflow-wrap word-break hyphens direction writing-mode tab-size visibility background-color background-image background-clip border-top border-right border-bottom border-left border-radius border-collapse border-spacing list-style-type list-style-position list-style-image overflow-x overflow-y`.split(
     ' ',
   );
+const backgroundImageProperties =
+  `background-size background-position background-repeat background-origin background-attachment background-blend-mode`.split(
+    ' ',
+  );
+const svgVisualProperties =
+  `fill fill-opacity fill-rule stroke stroke-width stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-opacity paint-order clip-rule`.split(
+    ' ',
+  );
+const flexContainerProperties = ['flex-direction', 'flex-wrap'] as const;
+const gridContainerVisualProperties =
+  `grid-template-areas grid-auto-flow grid-auto-columns grid-auto-rows`.split(' ');
+const gridContainerLayoutProperties = ['grid-template-columns', 'grid-template-rows'] as const;
+const replacedProperties = ['object-fit', 'object-position'] as const;
+const positionLayoutProperties = ['top', 'right', 'bottom', 'left'] as const;
+const replacedTags = new Set(['IMG', 'SVG', 'VIDEO', 'CANVAS', 'OBJECT', 'PICTURE', 'IFRAME']);
+const optionalVisualDefaults: readonly (readonly [string, string])[] = [
+  ['float', 'none'],
+  ['clear', 'none'],
+  ['opacity', '1'],
+  ['zoom', '1'],
+  ['box-shadow', 'none'],
+  ['text-overflow', 'clip'],
+  ['-webkit-line-clamp', 'none'],
+  ['align-items', 'normal'],
+  ['align-content', 'normal'],
+  ['align-self', 'auto'],
+  ['justify-content', 'normal'],
+  ['justify-items', 'normal'],
+  ['justify-self', 'auto'],
+  ['flex-grow', '0'],
+  ['flex-shrink', '1'],
+  ['order', '0'],
+  ['position', 'static'],
+  ['z-index', 'auto'],
+  ['filter', 'none'],
+  ['isolation', 'auto'],
+  ['mix-blend-mode', 'normal'],
+  ['contain', 'none'],
+  ['content-visibility', 'visible'],
+  ['aspect-ratio', 'auto'],
+  ['clip-path', 'none'],
+  ['clip', 'auto'],
+  ['translate', 'none'],
+];
 // Unlike getComputedStyle's used pixel dimensions, Typed OM preserves auto/%/unitless values.
-const layoutProperties =
-  `width height min-width min-height max-width max-height margin-top margin-right margin-bottom margin-left padding-top padding-right padding-bottom padding-left top right bottom left flex-basis row-gap column-gap grid-template-columns grid-template-rows line-height`.split(
+const coreLayoutProperties =
+  `width height min-width min-height max-width max-height margin-top margin-right margin-bottom margin-left padding-top padding-right padding-bottom padding-left line-height`.split(
     ' ',
   );
 const maskProperties =
   'mask-image mask-mode mask-position mask-size mask-repeat mask-origin mask-clip mask-composite'.split(
     ' ',
   );
+const rectKey = (rect: TranslationRect) =>
+  `${Math.round(rect.x * 2)},${Math.round(rect.y * 2)},${Math.round(rect.width * 2)},${Math.round(rect.height * 2)}`;
 const svgTags = new Set(
   'svg g path circle ellipse rect line polyline polygon defs linearGradient radialGradient stop clipPath mask text tspan use'.split(
     ' ',
@@ -126,6 +173,10 @@ interface Group extends LayoutSource {
   applied: Map<string, { value: string; element: HTMLElement }>;
   /** Valid model values whose tiny labels remain in the original safe copy. */
   original: Map<string, string>;
+  /** Shared row containers holding original fallback labels; only changes inside them can unlock fallback. */
+  originalRows?: readonly Element[] | undefined;
+  /** Cached source-side text constraints valid while this group and its obstacle geometry are unchanged. */
+  constraints?: { key: string; plan: TranslationTextConstraints } | undefined;
   overflow: HTMLElement;
   watermarks: HTMLElement;
   dirty: boolean;
@@ -133,6 +184,7 @@ interface Group extends LayoutSource {
   backdrops: Element[];
   occluders: Element[];
   peerCutouts: { anchor: Element; offset: TranslationRect }[];
+  clips?: readonly TranslationRect[] | undefined;
   opaqueCover?: { source: Element; inset: number }[] | undefined;
   placement?: {
     origin: DOMRect;
@@ -162,6 +214,8 @@ export class TranslationStructureLayout {
     Element,
     { get(name: string): { toString(): string } | undefined } | null
   >();
+  /** Avoids rebuilding a parent island on every streaming tick when it already splits on collision. */
+  private splitCache = new WeakMap<Element, { width: number; children: Element[] }>();
 
   constructor(
     private readonly doc: Document,
@@ -193,6 +247,19 @@ export class TranslationStructureLayout {
   }
 
   invalidate(targets?: readonly Node[]) {
+    if (!targets) {
+      this.splitCache = new WeakMap();
+    } else {
+      for (const target of targets) {
+        for (
+          let el: Element | null = target instanceof Element ? target : target.parentElement;
+          el;
+          el = el.parentElement
+        ) {
+          this.splitCache.delete(el);
+        }
+      }
+    }
     for (const group of this.groups.values())
       if (
         !targets ||
@@ -213,6 +280,15 @@ export class TranslationStructureLayout {
     const changes: MutationRecord[] = [];
     for (const record of records) {
       const node = record.target;
+      // Internal SVG child attribute animations (e.g. offscreen hero <path> ticks) cannot
+      // affect document flow outside their <svg>; ignore them unless copied into a mirror.
+      if (
+        record.type === 'attributes' &&
+        node instanceof SVGElement &&
+        node.tagName.toLowerCase() !== 'svg' &&
+        ![...this.groups.values()].some((group) => group.copies.has(node))
+      )
+        continue;
       let hidden = false;
       for (let el = node instanceof Element ? node : node.parentElement; el; el = el.parentElement)
         if (this.hidden(el)) {
@@ -241,9 +317,12 @@ export class TranslationStructureLayout {
 
   /** Text exposed by reflow, including already translated copies on a later observation. */
   revealed(area: TranslationRect, known: ReadonlySet<Text>) {
-    const geometry = createTranslationGeometry(this.view);
     const result = new Map<Text, TranslationRect[]>();
-    for (const group of this.groups.values())
+    if (!this.groups.size) return result;
+    const geometry = createTranslationGeometry(this.view);
+    for (const group of this.groups.values()) {
+      const groupClips = group.clips;
+      if (groupClips && !groupClips.length) continue;
       for (const [source, copy] of group.copies) {
         if (
           !(source instanceof Text) ||
@@ -255,16 +334,24 @@ export class TranslationStructureLayout {
         const range = this.doc.createRange();
         range.selectNodeContents(copy);
         const lines = [...range.getClientRects()].flatMap((r) => {
-          // The caller supplies the observation window. Our own rounded lens is UI,
-          // not an unknown source clip; only the copied island participates here.
+          // The caller supplies the observation window. Clip against copied internal structure
+          // inside group.mirror, then apply group.clips (which may be serialized on group.layer
+          // as a multi-rect path(...) when foreground occluders or opaque covers apply).
           const supported = visibleTranslationRect(
-            geometry.clip(r, copy, { boundary: this.layer }),
+            geometry.clip(r, copy, { boundary: group.layer }),
           );
-          const visible = supported && intersectRegions(supported, area);
-          return visible ? [visible] : [];
+          if (!supported) return [];
+          const withinArea = intersectRegions(supported, area);
+          if (!withinArea) return [];
+          if (!groupClips) return [withinArea];
+          return groupClips.flatMap((part) => {
+            const visible = intersectRegions(withinArea, part);
+            return visible ? [visible] : [];
+          });
         });
         if (lines.length) result.set(source, lines);
       }
+    }
     return result;
   }
 
@@ -483,6 +570,24 @@ export class TranslationStructureLayout {
       }
       let group = this.groups.get(root);
       const box = this.sourceBox(source);
+      if (!group && !flow) {
+        const cachedSplit = this.splitCache.get(root);
+        if (
+          cachedSplit &&
+          Math.abs(cachedSplit.width - box.width) <= 0.01 &&
+          cachedSplit.children.every((child) => child.isConnected) &&
+          members.every((entry) =>
+            cachedSplit.children.some((child) => child.contains(entry.owner)),
+          )
+        ) {
+          for (const child of cachedSplit.children) {
+            const next = { root: child };
+            sourceBoxes.set(next, this.sourceBox(next));
+            candidates.push(next);
+          }
+          continue;
+        }
+      }
       const peers = [...sourceBoxes].filter(
         ([peer]) =>
           peer.root !== root &&
@@ -490,21 +595,29 @@ export class TranslationStructureLayout {
           !(peer.flow?.children ?? [peer.root]).some((child) => owns(child, root)),
       );
       try {
+        const existing = group;
         if (
-          group &&
-          (group.flow?.parent !== flow?.parent ||
-            group.flow?.children.length !== flow?.children.length ||
-            group.flow?.children.some((child, i) => child !== flow?.children[i]) ||
-            [...group.applied.keys(), ...group.original.keys()].some(
+          existing &&
+          (existing.flow?.parent !== flow?.parent ||
+            existing.flow?.children.length !== flow?.children.length ||
+            existing.flow?.children.some((child, i) => child !== flow?.children[i]) ||
+            [...existing.applied.keys(), ...existing.original.keys()].some(
               (id) => !translated.some((entry) => entry.id === id),
             ) ||
-            (group.original.size > 0 &&
+            (existing.original.size > 0 &&
               translated.some((entry) => {
-                const value = group?.original.get(entry.id) ?? group?.applied.get(entry.id)?.value;
-                return (value !== undefined || changed(entry)) && value !== textOf(entry);
+                const originalValue = existing.original.get(entry.id);
+                if (originalValue !== undefined) return originalValue !== textOf(entry);
+                if (!existing.originalRows?.length) return false;
+                const appliedValue = existing.applied.get(entry.id)?.value;
+                return (
+                  (appliedValue !== undefined || changed(entry)) &&
+                  appliedValue !== textOf(entry) &&
+                  existing.originalRows.some((rowRoot) => rowRoot.contains(entry.owner))
+                );
               })))
         )
-          group.dirty = true;
+          existing.dirty = true;
         if (!group || group.dirty || Math.abs(group.width - box.width) > 0.01) {
           const next = this.create(source);
           if (!next) {
@@ -534,14 +647,20 @@ export class TranslationStructureLayout {
                 this.errors.add(entry.id);
               }
             }
-        const constraints = readTranslationTextConstraints(
-          flow?.parent ?? root,
-          flow?.children,
-          [...nativeObstacles, ...peers.map(([, box]) => box)],
-          this.geometry,
-          box,
-          group.copies,
-        );
+        const protectedRegions = [...nativeObstacles, ...peers.map(([, peerBox]) => peerBox)];
+        const constraintKey = `${rectKey(box)}|${protectedRegions.map(rectKey).join(';')}`;
+        const constraints =
+          group.constraints?.key === constraintKey
+            ? group.constraints.plan
+            : readTranslationTextConstraints(
+                flow?.parent ?? root,
+                flow?.children,
+                protectedRegions,
+                this.geometry,
+                box,
+                group.copies,
+              );
+        group.constraints = { key: constraintKey, plan: constraints };
         let incomplete = applyTranslationTextConstraints(
           constraints,
           group.copies,
@@ -577,12 +696,25 @@ export class TranslationStructureLayout {
           group.layer.replaceWith(next.layer);
           this.groups.set(root, next);
           group = next;
+          group.constraints = { key: constraintKey, plan: constraints };
           incomplete = applyTranslationTextConstraints(
             constraints,
             group.copies,
             [...group.applied.values()].map(({ element }) => element),
           );
         }
+        const settledGroup = group;
+        settledGroup.originalRows =
+          settledGroup.original.size > 0
+            ? constraints.rows
+                .filter((row) =>
+                  translated.some(
+                    (entry) =>
+                      settledGroup.original.has(entry.id) && row.source.contains(entry.owner),
+                  ),
+                )
+                .map((row) => row.source)
+            : undefined;
         for (const id of group.original.keys()) this.rejections.set(id, 'label-overflow');
         // Native sticky/fixed controls need not be mirrored to retain their source
         // stacking order. Cache their identity; scroll only remeasures these boxes.
@@ -676,6 +808,7 @@ export class TranslationStructureLayout {
           this.groups.delete(root);
           const children = flow ? [] : this.split(root, members);
           if (children.length) {
+            this.splitCache.set(root, { width: box.width, children });
             for (const child of children) {
               const next = { root: child };
               sourceBoxes.set(next, this.sourceBox(next));
@@ -1206,21 +1339,120 @@ export class TranslationStructureLayout {
     return { surfaces, complete };
   }
 
-  private style(source: Element, target: Element) {
+  private copyComputedStyles(
+    style: CSSStyleDeclaration,
+    dest: CSSStyleDeclaration,
+    typed: { get(name: string): { toString(): string } | undefined } | null,
+    isSvg: boolean,
+    isReplaced: boolean,
+  ) {
+    for (const key of coreVisualProperties) {
+      const value = style.getPropertyValue(key);
+      if (value) dest.setProperty(key, value);
+    }
+    if (style.backgroundImage && style.backgroundImage !== 'none') {
+      for (const key of backgroundImageProperties) {
+        const value = style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    if (style.maskImage && style.maskImage !== 'none') {
+      for (const key of maskProperties) {
+        const value = style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    if (isSvg) {
+      for (const key of svgVisualProperties) {
+        const value = style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    if (isReplaced) {
+      for (const key of replacedProperties) {
+        const value = style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    const display = style.display;
+    const isGrid = display === 'grid' || display === 'inline-grid';
+    if (
+      display === 'flex' ||
+      display === 'inline-flex' ||
+      display === '-webkit-box' ||
+      display === '-webkit-inline-box'
+    ) {
+      for (const key of flexContainerProperties) {
+        const value = style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    if (isGrid) {
+      for (const key of gridContainerVisualProperties) {
+        const value = style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    if (display === 'table' || display === 'inline-table') {
+      const value = style.getPropertyValue('table-layout');
+      if (value) dest.setProperty('table-layout', value);
+    }
+    for (const [key, initial] of optionalVisualDefaults) {
+      const value = style.getPropertyValue(key);
+      if (value && value !== initial) dest.setProperty(key, value);
+    }
+    const boxOrient = style.getPropertyValue('-webkit-box-orient');
+    if (
+      boxOrient &&
+      (boxOrient !== 'horizontal' || (style.webkitLineClamp && style.webkitLineClamp !== 'none'))
+    ) {
+      dest.setProperty('-webkit-box-orient', boxOrient);
+    }
+    if (style.outlineStyle && style.outlineStyle !== 'none') {
+      const outline = style.getPropertyValue('outline');
+      if (outline) dest.setProperty('outline', outline);
+    }
+    const transform = style.getPropertyValue('transform');
+    if (transform && transform !== 'none') {
+      dest.setProperty('transform', transform);
+      const origin = style.getPropertyValue('transform-origin');
+      if (origin) dest.setProperty('transform-origin', origin);
+    }
+    for (const key of ['grid-column', 'grid-row'] as const) {
+      const value = style.getPropertyValue(key);
+      if (value && value !== 'auto' && value !== 'auto / auto') dest.setProperty(key, value);
+    }
+    for (const key of coreLayoutProperties) {
+      const value = typed?.get(key)?.toString() ?? style.getPropertyValue(key);
+      if (value) dest.setProperty(key, value);
+    }
+    const flexBasis = typed?.get('flex-basis')?.toString() ?? style.getPropertyValue('flex-basis');
+    if (flexBasis && flexBasis !== 'auto') dest.setProperty('flex-basis', flexBasis);
+    for (const key of ['row-gap', 'column-gap'] as const) {
+      const value = typed?.get(key)?.toString() ?? style.getPropertyValue(key);
+      if (value && value !== 'normal') dest.setProperty(key, value);
+    }
+    if (style.position && style.position !== 'static') {
+      for (const key of positionLayoutProperties) {
+        const value = typed?.get(key)?.toString() ?? style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+    if (isGrid) {
+      for (const key of gridContainerLayoutProperties) {
+        const value = typed?.get(key)?.toString() ?? style.getPropertyValue(key);
+        if (value) dest.setProperty(key, value);
+      }
+    }
+  }
+
+  private style(source: Element, target: Element): CSSStyleDeclaration {
     const style = this.view.getComputedStyle(source);
     const dest = (target as HTMLElement | SVGElement).style;
-    const typed =
-      'computedStyleMap' in source
-        ? (
-            source as Element & {
-              computedStyleMap(): {
-                get(name: string): { toString(): string } | undefined;
-              };
-            }
-          ).computedStyleMap()
-        : undefined;
-    for (const key of visualProperties) dest.setProperty(key, style.getPropertyValue(key));
-    for (const key of maskProperties) dest.setProperty(key, style.getPropertyValue(key));
+    const typed = this.styleMap(source);
+    const isSvg = source.namespaceURI === 'http://www.w3.org/2000/svg';
+    const isReplaced = replacedTags.has(source.tagName.toUpperCase());
+    this.copyComputedStyles(style, dest, typed, isSvg, isReplaced);
     // Intrinsic graphics are not spare space for a longer translated label.
     if (
       source.matches('img,svg') ||
@@ -1228,13 +1460,6 @@ export class TranslationStructureLayout {
       (style.backgroundImage !== 'none' && !/[\p{L}\p{N}]/u.test(source.textContent ?? ''))
     )
       dest.flexShrink = '0';
-    dest.clipPath = style.clipPath;
-    dest.clip = style.clip;
-    // Individual translate is independent of transform; omitting it stacks otherwise
-    // clipped slides at the same origin and incorrectly exposes offscreen text.
-    dest.translate = style.translate;
-    for (const key of layoutProperties)
-      dest.setProperty(key, typed?.get(key)?.toString() ?? style.getPropertyValue(key));
     // A virtual list's percentage/flex height needs the original scrollport constraint,
     // not the content height of a detached absolute island. Otherwise scrollTop clamps
     // to zero and the mirrored sidebar shows a different, mostly empty part of the list.
@@ -1256,6 +1481,7 @@ export class TranslationStructureLayout {
     // A mirror is a static reading surface; it cannot run source transitions or animations.
     dest.animation = 'none';
     dest.transition = 'none';
+    return style;
   }
 
   private anchor(source: Element) {
@@ -1412,7 +1638,7 @@ export class TranslationStructureLayout {
         const value = source.getAttribute(name);
         if (value !== null) target.setAttribute(name, value);
       }
-      this.style(source, target);
+      const s = this.style(source, target);
       if (this.hidden(source)) {
         target.setAttribute('inert', '');
         target.setAttribute('aria-hidden', 'true');
@@ -1425,23 +1651,21 @@ export class TranslationStructureLayout {
         target.loading = 'eager';
         target.decoding = 'sync';
         if (source instanceof HTMLObjectElement) {
-          const s = this.view.getComputedStyle(source);
           target.style.width = s.width;
           target.style.height = s.height;
         }
       }
       // Generated decoration is local data, never HTML. Editable carets/handles are not copied.
       const pseudo = (kind: '::before' | '::after') => {
-        const s = this.view.getComputedStyle(source, kind);
-        if (!s.content || ['none', 'normal'].includes(s.content) || s.display === 'none') return;
-        if (!/^"(?:[^"\\]|\\.)*"$/.test(s.content)) return;
+        const ps = this.view.getComputedStyle(source, kind);
+        if (!ps.content || ['none', 'normal'].includes(ps.content) || ps.display === 'none') return;
+        if (!/^"(?:[^"\\]|\\.)*"$/.test(ps.content)) return;
         const el = this.doc.createElement('span');
         el.dataset.translationDecoration = kind;
-        for (const key of [...visualProperties, ...layoutProperties, ...maskProperties])
-          el.style.setProperty(key, s.getPropertyValue(key));
+        this.copyComputedStyles(ps, el.style, null, false, false);
         el.style.pointerEvents = 'none';
         try {
-          el.textContent = JSON.parse(s.content);
+          el.textContent = JSON.parse(ps.content);
         } catch {
           return;
         }
@@ -1456,7 +1680,6 @@ export class TranslationStructureLayout {
         if (childCopy) target.append(childCopy);
       }
       if (!svg) pseudo('::after');
-      const s = this.view.getComputedStyle(source);
       if (/^(auto|scroll|hidden)$/.test(s.overflowX) || /^(auto|scroll|hidden)$/.test(s.overflowY))
         scrolls.push([source, target]);
       if (source !== root && s.position === 'sticky') {
@@ -2066,6 +2289,7 @@ export class TranslationStructureLayout {
       );
     }
     if (clips.length > 128) return null;
+    group.clips = clips;
     group.layer.style.clipPath =
       covers.length || group.opaqueCover
         ? `path("${

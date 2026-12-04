@@ -32,6 +32,9 @@ function buildChromeApi() {
   type ActivatedListener = Parameters<
     NonNullable<BackgroundChromeApi['tabs']['onActivated']>['addListener']
   >[0];
+  type FocusChangedListener = Parameters<
+    NonNullable<NonNullable<BackgroundChromeApi['windows']>['onFocusChanged']>['addListener']
+  >[0];
 
   const events = {
     installed: new TestChromeEvent<InstalledListener>(),
@@ -41,10 +44,12 @@ function buildChromeApi() {
     removed: new TestChromeEvent<RemovedListener>(),
     updated: new TestChromeEvent<UpdatedListener>(),
     activated: new TestChromeEvent<ActivatedListener>(),
+    focusChanged: new TestChromeEvent<FocusChangedListener>(),
   };
   const createAlarm = vi.fn();
   const getAlarm = vi.fn<BackgroundChromeApi['alarms']['get']>(async () => undefined);
   const setPanelBehavior = vi.fn(async () => undefined);
+  const queryTabs = vi.fn<NonNullable<BackgroundChromeApi['tabs']['query']>>(async () => []);
   const api: BackgroundChromeApi = {
     runtime: {
       id: 'extension-under-test',
@@ -57,11 +62,16 @@ function buildChromeApi() {
       onRemoved: events.removed,
       onUpdated: events.updated,
       onActivated: events.activated,
+      query: queryTabs,
+    },
+    windows: {
+      WINDOW_ID_NONE: -1,
+      onFocusChanged: events.focusChanged,
     },
     sidePanel: { setPanelBehavior },
   };
 
-  return { api, events, createAlarm, getAlarm, setPanelBehavior };
+  return { api, events, createAlarm, getAlarm, setPanelBehavior, queryTabs };
 }
 
 describe('registerBackground', () => {
@@ -91,6 +101,33 @@ describe('registerBackground', () => {
     chromeApi.events.activated.listeners[0]?.({ tabId: 12 });
     expect(invalidated).toEqual([8, 9, 10]);
     expect(activated).toEqual([12]);
+  });
+
+  it('ignores OS window blur (WINDOW_ID_NONE) and tabless windows while still tracking active tabs across Chrome windows', async () => {
+    const chromeApi = buildChromeApi();
+    const activated: (number | null)[] = [];
+    await registerBackground({
+      api: chromeApi.api,
+      router: vi.fn(),
+      recovery: {
+        requestRecoveryScan: async () => undefined,
+        handleBrowserStartup: async () => undefined,
+      },
+      credentialStore: { initialize: async () => undefined },
+      onActiveTabChanged: async (id) => {
+        activated.push(id);
+      },
+    }).ready;
+
+    chromeApi.events.focusChanged.listeners[0]?.(-1);
+    chromeApi.queryTabs.mockResolvedValueOnce([]);
+    chromeApi.events.focusChanged.listeners[0]?.(101);
+    chromeApi.queryTabs.mockResolvedValueOnce([{ id: 42 }]);
+    chromeApi.events.focusChanged.listeners[0]?.(202);
+
+    await vi.waitFor(() => {
+      expect(activated).toEqual([42]);
+    });
   });
   it('distinguishes our extension document in a tab from injected page scripts', async () => {
     const chromeApi = buildChromeApi();

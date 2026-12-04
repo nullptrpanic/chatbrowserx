@@ -708,3 +708,37 @@ it.each(['complete', 'fail', 'cancel'] as const)(
     }
   },
 );
+
+it('accepts incremental delta previews and skips redundant layout render when final text matches preview', async () => {
+  const lens = setup('<p data-y="220">First paragraph.</p><p data-y="260">Second paragraph.</p>');
+  await vi.advanceTimersByTimeAsync(300);
+  const read = lens.reads[0];
+  if (!read || read.message.payload.texts.length !== 2) throw new Error('Missing two-block batch');
+  const [first, second] = read.message.payload.texts;
+  if (!first || !second) throw new Error('Missing blocks');
+
+  const render = vi.spyOn(TranslationStructureLayout.prototype, 'render');
+  lens.progress(0, '', { result: { blocks: [{ id: first.id, translation: '第一段译文' }] } });
+  lens.progress(0, '', { result: { blocks: [{ id: second.id, translation: '第二段译文' }] } });
+  expect(render).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(render).toHaveBeenCalledTimes(2);
+  expect(lens.shadow.textContent).toContain('第一段译文');
+  expect(lens.shadow.textContent).toContain('第二段译文');
+
+  render.mockClear();
+  read.finish({
+    version: 1,
+    requestId: read.message.requestId,
+    ok: true,
+    data: {
+      blocks: [
+        { id: first.id, translation: '第一段译文' },
+        { id: second.id, translation: '第二段译文' },
+      ],
+    },
+  });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(lens.host.dataset.status).toBe('ready');
+  expect(render).not.toHaveBeenCalled();
+});

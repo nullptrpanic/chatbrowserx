@@ -1752,4 +1752,110 @@ describe('PanelClient', () => {
     expect(client.getSnapshot().regionTranslationActive).toBe(false);
     client.dispose();
   });
+
+  it('overlays live panel.streamDraft text and reasoning without flicker until durable completion', async () => {
+    let notify: ((value: unknown) => void) | undefined;
+    let current = snapshot(1);
+    const send = vi.fn<RuntimePort['send']>(async (message) => ({
+      version: 1,
+      requestId: message.requestId,
+      ok: true,
+      data: message.type === 'panel.getSnapshot' ? current : {},
+    }));
+    const client = new PanelClient(
+      {
+        send,
+        subscribe(listener) {
+          notify = listener;
+          return () => {
+            notify = undefined;
+          };
+        },
+      },
+      { getActiveTab: vi.fn(async () => snapshot().tab) },
+      { pollIntervalMs: 60_000 },
+    );
+    await client.connect();
+    expect(send.mock.calls.filter(([m]) => m.type === 'panel.getSnapshot')).toHaveLength(1);
+
+    // Live reasoning + first text token render immediately without another panel.getSnapshot round-trip.
+    notify?.({
+      version: 1,
+      type: 'panel.streamDraft',
+      conversationId: 'conversation_1',
+      taskId: 'task_1',
+      runId: 'run_1',
+      messageId: 'message_stream_1',
+      text: '你好，',
+      reasoningSummary: '正在思考回答',
+    });
+    expect(client.getSnapshot().snapshot?.task?.reasoningSummary).toBe('正在思考回答');
+    expect(client.getSnapshot().snapshot?.messages.at(-1)).toMatchObject({
+      id: 'message_stream_1',
+      role: 'assistant',
+      status: 'streaming',
+      text: '你好，',
+    });
+    expect(send.mock.calls.filter(([m]) => m.type === 'panel.getSnapshot')).toHaveLength(1);
+
+    // An older durable snapshot arriving mid-stream must not rewind the live streamed text.
+    current = {
+      ...snapshot(2),
+      messages: [
+        ...snapshot(2).messages,
+        {
+          id: 'message_stream_1',
+          taskId: 'task_1',
+          runId: 'run_1',
+          role: 'assistant',
+          status: 'streaming',
+          text: '',
+          attachmentIds: [],
+          createdAt: 20,
+          updatedAt: 20,
+        },
+      ],
+    };
+    await client.refresh();
+    expect(client.getSnapshot().snapshot?.messages.at(-1)?.text).toBe('你好，');
+
+    // Authoritative terminal snapshot replaces and clears the live draft cleanly.
+    notify?.({
+      version: 1,
+      type: 'panel.streamDraft',
+      conversationId: 'conversation_1',
+      taskId: 'task_1',
+      runId: 'run_1',
+      done: true,
+    });
+    const baseSnapshot = snapshot(3);
+    const baseTask = baseSnapshot.task;
+    if (baseTask === null) throw new Error('Expected active task in fixture');
+    current = {
+      ...baseSnapshot,
+      task: { ...baseTask, status: 'completed' },
+      tasks: [{ ...baseTask, status: 'completed' }],
+      messages: [
+        ...snapshot(3).messages,
+        {
+          id: 'message_stream_1',
+          taskId: 'task_1',
+          runId: 'run_1',
+          role: 'assistant',
+          status: 'complete',
+          text: '你好，最终回复已完成。',
+          attachmentIds: [],
+          createdAt: 20,
+          updatedAt: 30,
+        },
+      ],
+    };
+    await client.refresh();
+    expect(client.getSnapshot().snapshot?.messages.at(-1)).toMatchObject({
+      id: 'message_stream_1',
+      status: 'complete',
+      text: '你好，最终回复已完成。',
+    });
+    client.dispose();
+  });
 });

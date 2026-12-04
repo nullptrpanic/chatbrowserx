@@ -40,7 +40,10 @@ import { isProviderError, providerErrorFromCode } from '../providers/provider-er
 import type { ModelActivity, ModelUsage } from '../providers/model-events';
 import type { ModelRequest as GenerationRequest } from './model/model-provider';
 import type { ModelStreamEvent } from '../providers/model-events';
+import type { PanelStreamDraftNotification } from '../shared/protocol/message-types';
 import { prepareModelInput } from './model/model-input-preparation-error';
+
+export type AgentStreamDraft = Omit<PanelStreamDraftNotification, 'version' | 'type'>;
 
 export interface AgentRuntimeDependencies {
   readonly providers: Pick<ProviderRegistry, 'resolve'>;
@@ -50,6 +53,7 @@ export interface AgentRuntimeDependencies {
   readonly attachments: Pick<AttachmentRepository, 'get'>;
   readonly clock: Clock;
   readonly ids: IdGenerator;
+  readonly onStreamDraft?: ((draft: AgentStreamDraft) => void) | undefined;
 }
 
 function reportedUsage(raw: unknown): ModelUsage | null {
@@ -638,17 +642,71 @@ export class AgentRuntime implements AgentRuntimePort {
         const streamedHostedCalls = new Set<string>();
         let summarySaved = '';
         let summarySavedAt = 0;
+        let draftText = '';
+        let draftMessageId: string | undefined;
+        let draftTimer: ReturnType<typeof setTimeout> | null = null;
+        let draftEmitted = false;
+        let draftDirty = false;
+        const publishDraft = (done = false) => {
+          if (draftTimer !== null) {
+            clearTimeout(draftTimer);
+            draftTimer = null;
+          }
+          draftDirty = false;
+          if (!d.onStreamDraft) return;
+          if (done) {
+            if (draftEmitted) {
+              d.onStreamDraft({
+                conversationId: snapshot.task.conversationId,
+                taskId: snapshot.task.id,
+                runId: snapshot.checkpoint.runId,
+                done: true,
+              });
+            }
+            return;
+          }
+          draftEmitted = true;
+          const reasoningText = [...summary.values()].join('\n\n').slice(-20_000);
+          d.onStreamDraft({
+            conversationId: snapshot.task.conversationId,
+            taskId: snapshot.task.id,
+            runId: snapshot.checkpoint.runId,
+            ...(draftMessageId ? { messageId: draftMessageId } : {}),
+            ...(draftText ? { text: draftText.slice(0, 200_000) } : {}),
+            ...(reasoningText ? { reasoningSummary: reasoningText } : {}),
+          });
+        };
+        const scheduleDraft = (immediate: boolean) => {
+          if (!d.onStreamDraft) return;
+          if (immediate || !draftEmitted) {
+            publishDraft(false);
+            return;
+          }
+          draftDirty = true;
+          if (draftTimer !== null) return;
+          draftTimer = setTimeout(() => {
+            draftTimer = null;
+            if (draftDirty) publishDraft(false);
+          }, 50);
+        };
         const appendText = async (text: string, itemId?: string) => {
           const isFinalAnswer = itemId !== undefined && finalAnswerItems.has(itemId);
           if (!text || (finalAnswerStarted && !isFinalAnswer)) return;
           firstText ??= d.clock.now();
           const buffer = await ensureReply();
+          draftMessageId = reply?.message.id;
           if (isFinalAnswer && !finalAnswerStarted) {
+            draftText = text;
+            scheduleDraft(true);
             await buffer.startFinalAnswer(text);
             finalAnswerStarted = true;
           } else {
             const newItem = hasDraftText && itemId !== lastTextItem;
-            await buffer.append(newItem ? `\n\n${text}` : text);
+            const wasEmpty = draftText.length === 0;
+            const appended = newItem ? `\n\n${text}` : text;
+            draftText = `${draftText}${appended}`;
+            scheduleDraft(wasEmpty);
+            await buffer.append(appended);
           }
           if (itemId !== undefined) displayedItems.add(itemId);
           lastTextItem = itemId;
@@ -664,6 +722,7 @@ export class AgentRuntime implements AgentRuntimePort {
                 ? `${summary.get(activity.key) ?? ''}${activity.delta}`
                 : activity.text;
             summary.set(activity.key, text.slice(0, 20_000));
+            scheduleDraft(!summarySaved || activity.type === 'reasoning_summary_done');
             if (
               activity.type === 'reasoning_summary_done' ||
               !summarySaved ||
@@ -832,6 +891,8 @@ export class AgentRuntime implements AgentRuntimePort {
             if (outcome.checkpoint) snapshot = { ...outcome, checkpoint: outcome.checkpoint };
           }
           throw error;
+        } finally {
+          publishDraft(true);
         }
       },
     };

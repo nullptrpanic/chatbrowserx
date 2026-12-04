@@ -17,9 +17,14 @@ const clip = (text: string, limit: number) =>
 type Passage = { owner: Element; text: string };
 
 /** Request-local, DOM-anchored context. Never scans body.innerText or changes the page/cache. */
-export function collectTranslationContext(doc: Document, sources: readonly Node[]): string {
+export function collectTranslationContext(
+  doc: Document,
+  sources: readonly Node[],
+  maxChars = MAX_TRANSLATION_CONTEXT_CHARS,
+): string {
   const view = doc.defaultView;
-  if (!doc.body || !view) return '';
+  const budget = Math.max(0, Math.min(MAX_TRANSLATION_CONTEXT_CHARS, Math.floor(maxChars)));
+  if (!doc.body || !view || budget === 0) return '';
   const geometry = createTranslationGeometry(view);
   const visibility = new Map<Element, boolean>();
   const visible = (el: Element, depth = 0): boolean => {
@@ -135,7 +140,8 @@ export function collectTranslationContext(doc: Document, sources: readonly Node[
   const seen = new Set<string>();
   const title = normalize(doc.title.slice(0, 200));
   const prefix = title ? `Page title: ${title}\n\n` : '';
-  const perGroup = Math.floor((MAX_TRANSLATION_CONTEXT_CHARS - prefix.length) / anchors.length) - 2;
+  const perGroup = Math.floor((budget - prefix.length) / anchors.length) - 2;
+  if (perGroup <= 0) return prefix.slice(0, budget);
   function take(passages: Passage[], budget: number, reverse: boolean) {
     const parts: string[] = [];
     for (const { text } of passages) {
@@ -178,5 +184,5 @@ export function collectTranslationContext(doc: Document, sources: readonly Node[
     if (following) result += `\nAfter:\n${following}`;
     return result;
   });
-  return (prefix + groups.join('\n\n')).slice(0, MAX_TRANSLATION_CONTEXT_CHARS);
+  return (prefix + groups.join('\n\n')).slice(0, budget);
 }

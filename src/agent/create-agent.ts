@@ -20,7 +20,7 @@ import { browserService } from '../tools/browser/service';
 import { historyService } from '../tools/history/service';
 import { createSandboxToolService, sandboxService } from '../tools/sandbox/service';
 import { AgentFacade, type Agent } from './agent';
-import { AgentRuntime } from './agent-runtime';
+import { AgentRuntime, type AgentStreamDraft } from './agent-runtime';
 import { TaskExecutor } from './task-executor';
 
 /** Host-owned services needed to bind one isolated Agent runtime. */
@@ -37,6 +37,7 @@ export interface AgentHost {
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly onExecutionError?: (taskId: string, error: unknown) => void;
+  readonly onStreamDraft?: ((draft: AgentStreamDraft) => void) | undefined;
 }
 
 /** Composes the backend, framework runtime, durable executor, scheduler, and recovery behind one Agent. */
@@ -62,6 +63,7 @@ export async function createAgent(host: AgentHost): Promise<Agent> {
     attachments: host.attachments,
     ids: host.ids,
     clock: host.clock,
+    ...(host.onStreamDraft === undefined ? {} : { onStreamDraft: host.onStreamDraft }),
   });
   const executor = new TaskExecutor({
     repository: host.tasks,

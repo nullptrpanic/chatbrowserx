@@ -220,16 +220,13 @@ export function registerBackground(
     const onActiveTabChanged = dependencies.onActiveTabChanged;
     if (!onActiveTabChanged) return;
     const noneId = api.windows?.WINDOW_ID_NONE ?? -1;
-    if (windowId === noneId) {
-      observeOperation(onActiveTabChanged(null), onError);
-      return;
-    }
+    if (windowId === noneId) return;
     const query = api.tabs.query;
     if (!query) return;
     observeOperation(
       query({ active: true, windowId }).then((tabs) => {
         const activeId = tabs[0]?.id;
-        return onActiveTabChanged(typeof activeId === 'number' ? activeId : null);
+        return typeof activeId === 'number' ? onActiveTabChanged(activeId) : undefined;
       }),
       onError,
     );

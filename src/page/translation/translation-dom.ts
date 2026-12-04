@@ -833,6 +833,7 @@ export class TranslationDom {
       previousRefreshing: boolean | undefined;
       previousPreview: string | undefined;
     }[] = [];
+    let visualChanged = false;
     for (const block of result.blocks) {
       const entry = this.entriesById.get(block.id);
       if (
@@ -851,6 +852,7 @@ export class TranslationDom {
       }
       if (preview) {
         if (entry.translation !== undefined) continue;
+        const previousDisplayed = entry.preview;
         staged.push({
           entry,
           translation: block.translation,
@@ -859,7 +861,9 @@ export class TranslationDom {
           previousPreview: entry.preview,
         });
         entry.preview = block.translation;
+        if (previousDisplayed !== block.translation) visualChanged = true;
       } else {
+        const previousDisplayed = entry.translation ?? entry.preview;
         staged.push({
           entry,
           translation: block.translation,
@@ -870,9 +874,27 @@ export class TranslationDom {
         entry.translation = block.translation;
         delete entry.refreshing;
         delete entry.preview;
+        if (
+          previousDisplayed !== block.translation ||
+          this.layoutErrors.has(entry.id) ||
+          (this.visible.includes(entry) &&
+            !this.painted.has(entry.id) &&
+            normalize(
+              translationSegments(block.translation)
+                .map((segment) => segment.text)
+                .join(''),
+            ) !== entry.plain)
+        ) {
+          visualChanged = true;
+        }
       }
     }
-    this.reconcile();
+    if (visualChanged || this.needsReconcile) {
+      this.reconcile(preview);
+    } else if (!preview && staged.length > 0) {
+      this.discoverRevealed();
+      this.prune();
+    }
     for (const item of staged) {
       if (this.layoutErrors.has(item.entry.id)) {
         if (preview) {
@@ -934,39 +956,41 @@ export class TranslationDom {
     for (const [id, reason] of rejections) this.layoutUnsupported.set(id, reason);
   }
 
-  private reconcile() {
-    this.needsReconcile = false;
-    this.paint();
+  private discoverRevealed() {
     // Short translations can expose source blocks that were below the original viewport.
     // Discover only text actually revealed in the bounded mirror, through the same source
     // privacy/visibility checks. The existing scheduler requests these IDs on its next pass.
-    if (this.area && !this.scrolling) {
-      const known = new Set(this.visible.flatMap((entry) => entry.nodes));
-      const revealed = this.layout.revealed(this.area, known);
-      if (revealed.size) {
-        const keys = new Set(this.visible.map((entry) => entry.key));
-        const source = collect(this.doc, this.view, this.area, revealed, this.deferred);
-        for (const [reason, nodes] of source.boundaries) {
-          const saved = this.boundaries.get(reason) ?? new Set<Node>();
-          for (const node of nodes) saved.add(node);
-          this.boundaries.set(reason, saved);
-        }
-        const extra = source.blocks.filter(
-          (block) => !keys.has(block.key) && block.nodes.some((node) => revealed.has(node)),
-        );
-        const remaining = Math.max(0, MAX_DISCOVERY_NODES - this.visible.length);
-        if (extra.length > remaining || source.boundaries.has('node-budget')) {
-          this.boundaries.set('node-budget', new Set([this.doc]));
-          this.unsupported.push(this.area);
-        }
-        const added = this.register(extra.slice(0, remaining));
-        this.visible.push(...added);
-        // Cached newly exposed entries need a paint, not another provider request.
-        // Yield through the existing scheduler; each pass must add new identities,
-        // and both per-pass scanning and the observation's target set are bounded.
-        this.needsReconcile = added.some((entry) => entry.translation !== undefined);
-      }
+    if (!this.area || this.scrolling) return;
+    const known = new Set(this.visible.flatMap((entry) => entry.nodes));
+    const revealed = this.layout.revealed(this.area, known);
+    if (!revealed.size) return;
+    const keys = new Set(this.visible.map((entry) => entry.key));
+    const source = collect(this.doc, this.view, this.area, revealed, this.deferred);
+    for (const [reason, nodes] of source.boundaries) {
+      const saved = this.boundaries.get(reason) ?? new Set<Node>();
+      for (const node of nodes) saved.add(node);
+      this.boundaries.set(reason, saved);
     }
+    const extra = source.blocks.filter(
+      (block) => !keys.has(block.key) && block.nodes.some((node) => revealed.has(node)),
+    );
+    const remaining = Math.max(0, MAX_DISCOVERY_NODES - this.visible.length);
+    if (extra.length > remaining || source.boundaries.has('node-budget')) {
+      this.boundaries.set('node-budget', new Set([this.doc]));
+      this.unsupported.push(this.area);
+    }
+    const added = this.register(extra.slice(0, remaining));
+    this.visible.push(...added);
+    // Cached newly exposed entries need a paint, not another provider request.
+    // Yield through the existing scheduler; each pass must add new identities,
+    // and both per-pass scanning and the observation's target set are bounded.
+    this.needsReconcile = added.some((entry) => entry.translation !== undefined);
+  }
+
+  private reconcile(skipRevealed = false) {
+    this.needsReconcile = false;
+    this.paint();
+    if (!skipRevealed) this.discoverRevealed();
     this.prune();
   }
 }

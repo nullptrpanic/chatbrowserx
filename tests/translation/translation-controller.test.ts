@@ -545,4 +545,60 @@ describe('translation authorization', () => {
     expect(codexCalls).toEqual([{ model: 'gpt-5-codex', reasoningEffort: 'high' }]);
     expect(geminiCalls).toEqual([]);
   });
+
+  it('caches verified active sessions after toggle, invalidates on cancel, and streams incremental progress deltas', async () => {
+    let activeSession: string | null = null;
+    const getSession = vi.fn(async () => activeSession);
+    const progressUpdates: unknown[] = [];
+    const controller = new TranslationController({
+      getSession,
+      toggle: async (_tab, opts) => {
+        activeSession = opts.sessionId;
+        return true;
+      },
+      settings: { get: async () => translationSettings },
+      progress: async (_tab, value) => {
+        progressUpdates.push(value.result.blocks);
+      },
+      provider: {
+        async *stream() {
+          yield { type: 'text.delta', delta: '{"blocks":[{"id":"p","translation":"第一段"}' };
+          yield { type: 'text.delta', delta: ',{"id":"q","translation":"第二段"}]}' };
+          yield { type: 'response.completed', responseId: 'r-delta', usage: null };
+        },
+      },
+    });
+
+    await controller.toggle(7);
+    if (!activeSession) throw new Error('Expected active session after toggle');
+    const sid = activeSession;
+
+    // Session opened via toggle skips redundant getSession IPC round-trip.
+    const result = await controller.read(
+      7,
+      {
+        sessionId: sid,
+        texts: [
+          { id: 'p', text: 'First.' },
+          { id: 'q', text: 'Second.' },
+        ],
+      },
+      'req-delta',
+    );
+    expect(getSession).not.toHaveBeenCalled();
+    expect(result.blocks).toHaveLength(2);
+    // Second progress message contains only the incremental delta block, not the cumulative prefix.
+    expect(progressUpdates).toEqual([
+      [{ id: 'p', translation: '第一段' }],
+      [{ id: 'q', translation: '第二段' }],
+    ]);
+
+    // Cancelling invalidates cached auth immediately so fail-closed revalidation runs.
+    controller.cancel(7, sid);
+    activeSession = null;
+    await expect(
+      controller.read(7, { sessionId: sid, texts: [{ id: 'p', text: 'First.' }] }),
+    ).rejects.toThrow('not enabled');
+    expect(getSession).toHaveBeenCalledTimes(1);
+  });
 });

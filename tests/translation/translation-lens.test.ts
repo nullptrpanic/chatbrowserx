@@ -95,6 +95,42 @@ it('closes immediately on background page.translation.close push without polling
   expect(getTranslationSession()).toBeNull();
 });
 
+it('preserves cached translations across background page.translation.close and clears them on full dispose', async () => {
+  vi.useFakeTimers();
+  const send = vi.fn<RuntimePort['send']>(async (m) => ({
+    version: 1,
+    requestId: m.requestId,
+    ok: true,
+    data:
+      m.type === 'translation.read'
+        ? {
+            cacheKey: 'k1',
+            blocks: m.payload.texts.map((t) => ({ id: t.id, translation: '已缓存译文' })),
+          }
+        : {},
+  }));
+  toggleTranslationLens({ ...options('s1'), cacheKey: 'k1' }, document, window, { send });
+  await vi.advanceTimersByTimeAsync(900);
+  expect(send.mock.calls.filter(([m]) => m.type === 'translation.read')).toHaveLength(1);
+
+  await handlePageCommand(
+    { version: 1, requestId: 'close-retain', type: 'page.translation.close', payload: {} },
+    { document, window },
+  );
+  expect(getTranslationSession()).toBeNull();
+
+  // Reopening after background tab-switch close reuses retained cache with zero new API calls.
+  toggleTranslationLens({ ...options('s2'), cacheKey: 'k1' }, document, window, { send });
+  await vi.advanceTimersByTimeAsync(900);
+  expect(send.mock.calls.filter(([m]) => m.type === 'translation.read')).toHaveLength(1);
+
+  // Full content-script dispose (no retainCache) wipes retained cache cleanly.
+  closeTranslationLens(document);
+  toggleTranslationLens({ ...options('s3'), cacheKey: 'k1' }, document, window, { send });
+  await vi.advanceTimersByTimeAsync(900);
+  expect(send.mock.calls.filter(([m]) => m.type === 'translation.read')).toHaveLength(2);
+});
+
 afterEach(() => {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   vi.useRealTimers();

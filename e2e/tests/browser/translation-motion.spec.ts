@@ -611,3 +611,34 @@ extensionTest(
     expect(f.requests).toHaveLength(1);
   },
 );
+
+extensionTest(
+  'keeps prose and inline link translated when hovering triggers a decorative background-size underline animation',
+  async ({ extensionSession }) => {
+    const f = await setup(
+      extensionSession,
+      `<style>
+        @keyframes underline-sweep{0%{background-size:0 1.4px}100%{background-size:100% 1.4px}}
+        li a{background:linear-gradient(to right,currentColor,currentColor) 0 100%/100% 1.4px no-repeat;text-decoration:none}
+        li a:hover{animation:underline-sweep .6s linear}
+      </style><main><ul><li><strong><a href="#iam">IAM Access Analyzer</a></strong>&nbsp;analyzes access paths across your accounts.</li></ul></main>`,
+      {
+        '<m0>IAM Access Analyzer</m0> analyzes access paths across your accounts.':
+          '<m0>IAM Access Analyzer</m0> 分析跨账户访问路径。',
+      },
+    );
+    await f.toggle(false);
+    const linkBox = await f.page.locator('li a').boundingBox();
+    if (!linkBox) throw new Error('Expected link box');
+    // Sweep the cursor directly across the link so :hover triggers animationstart while the lens moves.
+    await f.page.mouse.move(linkBox.x + 20, linkBox.y + linkBox.height / 2);
+    await f.page.waitForTimeout(150);
+    await expect(f.lens).toHaveAttribute('data-status', 'ready');
+    expect((await f.read()).map((r) => r.text)).toEqual([
+      'IAM Access Analyzer 分析跨账户访问路径。',
+    ]);
+    expect(f.requests.flatMap((r) => r.texts)).toEqual([
+      '<m0>IAM Access Analyzer</m0> analyzes access paths across your accounts.',
+    ]);
+  },
+);

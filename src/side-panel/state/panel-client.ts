@@ -89,6 +89,65 @@ function readPushedStateVersion(value: unknown): number | null {
   return readStateVersion(value);
 }
 
+interface LiveStreamDraft {
+  readonly conversationId: string;
+  readonly taskId: string;
+  readonly runId: string;
+  readonly messageId?: string | undefined;
+  readonly text?: string | undefined;
+  readonly reasoningSummary?: string | undefined;
+  readonly done?: boolean | undefined;
+}
+
+function readPushedStreamDraft(value: unknown): LiveStreamDraft | null {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('version' in value) ||
+    value.version !== PROTOCOL_VERSION ||
+    !('type' in value) ||
+    value.type !== 'panel.streamDraft'
+  ) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.conversationId !== 'string' ||
+    record.conversationId.length === 0 ||
+    record.conversationId.length > 256 ||
+    typeof record.taskId !== 'string' ||
+    record.taskId.length === 0 ||
+    record.taskId.length > 256 ||
+    typeof record.runId !== 'string' ||
+    record.runId.length === 0 ||
+    record.runId.length > 256
+  ) {
+    return null;
+  }
+  const messageId =
+    typeof record.messageId === 'string' &&
+    record.messageId.length > 0 &&
+    record.messageId.length <= 256
+      ? record.messageId
+      : undefined;
+  const text =
+    typeof record.text === 'string' && record.text.length <= 200_000 ? record.text : undefined;
+  const reasoningSummary =
+    typeof record.reasoningSummary === 'string' && record.reasoningSummary.length <= 20_000
+      ? record.reasoningSummary
+      : undefined;
+  const done = record.done === true ? true : undefined;
+  return {
+    conversationId: record.conversationId,
+    taskId: record.taskId,
+    runId: record.runId,
+    ...(messageId === undefined ? {} : { messageId }),
+    ...(text === undefined ? {} : { text }),
+    ...(reasoningSummary === undefined ? {} : { reasoningSummary }),
+    ...(done === undefined ? {} : { done }),
+  };
+}
+
 function readSandboxConsoleUrl(value: unknown): string | null {
   if (
     typeof value !== 'object' ||
@@ -164,6 +223,7 @@ export class PanelClient {
   #requestedStateVersion = -1;
   #disposed = false;
   #featuresEnsuredKey: string | null = null;
+  #liveDraft: LiveStreamDraft | null = null;
   readonly #detailedTasks = new Map<string, NonNullable<PanelSnapshot['task']>>();
   readonly #taskDetailLoads = new Map<string, Promise<void>>();
   readonly #taskDetailTargets = new Map<string, number>();
@@ -229,7 +289,7 @@ export class PanelClient {
       });
       if (this.#disposed || generation !== this.#generation) return;
       const activeConversationId = this.#state.activeConversationId;
-      let snapshot = this.#mergeDetailedTasks(parsePanelSnapshot(data));
+      let snapshot = this.#applyLiveDraft(this.#mergeDetailedTasks(parsePanelSnapshot(data)), true);
       if (activeConversationId === null) {
         snapshot = {
           ...snapshot,
@@ -281,6 +341,7 @@ export class PanelClient {
   /** Switches to an existing global conversation and refreshes its full durable state. */
   async selectConversation(conversationId: string): Promise<void> {
     const selectionChanged = conversationId !== this.#selectedConversationId();
+    if (selectionChanged) this.#liveDraft = null;
     this.#setState({
       ...this.#state,
       activeConversationId: conversationId,
@@ -310,6 +371,7 @@ export class PanelClient {
 
   /** Starts a clean local draft while retaining the history list from the latest snapshot. */
   newConversation(): void {
+    this.#liveDraft = null;
     this.#detailedTasks.clear();
     const snapshot = this.#state.snapshot;
     // The initial read still supplies the tab, settings, and history for an empty draft.
@@ -562,6 +624,7 @@ export class PanelClient {
     this.#unsubscribeRuntime?.();
     this.#unsubscribeRuntime = null;
     this.#featuresEnsuredKey = null;
+    this.#liveDraft = null;
     this.#detailedTasks.clear();
     this.#taskDetailLoads.clear();
     this.#taskDetailTargets.clear();
@@ -580,6 +643,51 @@ export class PanelClient {
       // Treat the event as an invalidation only; never trust its payload as UI state.
       this.#translationRevision++;
       this.#queueTranslationRefresh();
+      return;
+    }
+    const streamDraft = readPushedStreamDraft(value);
+    if (streamDraft !== null) {
+      if (this.#disposed) return;
+      if (streamDraft.done) {
+        if (
+          this.#liveDraft !== null &&
+          this.#liveDraft.taskId === streamDraft.taskId &&
+          this.#liveDraft.runId === streamDraft.runId
+        ) {
+          this.#liveDraft = { ...this.#liveDraft, done: true };
+        }
+        return;
+      }
+      const sameActiveTurn =
+        this.#liveDraft !== null &&
+        this.#liveDraft.done !== true &&
+        this.#liveDraft.conversationId === streamDraft.conversationId &&
+        this.#liveDraft.taskId === streamDraft.taskId &&
+        this.#liveDraft.runId === streamDraft.runId &&
+        (streamDraft.messageId === undefined ||
+          this.#liveDraft.messageId === undefined ||
+          streamDraft.messageId === this.#liveDraft.messageId);
+      const mergedText = streamDraft.text ?? (sameActiveTurn ? this.#liveDraft?.text : undefined);
+      const mergedReasoning =
+        streamDraft.reasoningSummary ??
+        (sameActiveTurn ? this.#liveDraft?.reasoningSummary : undefined);
+      const mergedMessageId =
+        streamDraft.messageId ?? (sameActiveTurn ? this.#liveDraft?.messageId : undefined);
+      this.#liveDraft = {
+        conversationId: streamDraft.conversationId,
+        taskId: streamDraft.taskId,
+        runId: streamDraft.runId,
+        ...(mergedMessageId === undefined ? {} : { messageId: mergedMessageId }),
+        ...(mergedText === undefined ? {} : { text: mergedText }),
+        ...(mergedReasoning === undefined ? {} : { reasoningSummary: mergedReasoning }),
+      };
+      const snapshot = this.#state.snapshot;
+      if (snapshot !== null) {
+        const updated = this.#applyLiveDraft(snapshot, false);
+        if (updated !== snapshot) {
+          this.#setState({ ...this.#state, snapshot: updated });
+        }
+      }
       return;
     }
     const stateVersion = readPushedStateVersion(value);
@@ -725,6 +833,88 @@ export class PanelClient {
         task: snapshot.task?.id === taskId ? taskWithDetails : snapshot.task,
       },
     });
+  }
+
+  /** Overlays ephemeral live streaming text/reasoning onto a running durable snapshot without flicker. */
+  #applyLiveDraft(snapshot: PanelSnapshot, prune: boolean): PanelSnapshot {
+    const draft = this.#liveDraft;
+    if (draft === null) return snapshot;
+    if (snapshot.conversation?.id !== draft.conversationId) {
+      if (prune) this.#liveDraft = null;
+      return snapshot;
+    }
+    const matchingTask = snapshot.tasks.find((task) => task.id === draft.taskId);
+    if (
+      matchingTask === undefined ||
+      (matchingTask.status !== 'queued' && matchingTask.status !== 'planning')
+    ) {
+      if (prune) this.#liveDraft = null;
+      return snapshot;
+    }
+    let changed = false;
+    let tasks = snapshot.tasks;
+    let task = snapshot.task;
+    if (
+      draft.reasoningSummary !== undefined &&
+      draft.reasoningSummary.length > (matchingTask.reasoningSummary?.length ?? 0)
+    ) {
+      const updatedTask = { ...matchingTask, reasoningSummary: draft.reasoningSummary };
+      tasks = snapshot.tasks.map((item) => (item.id === matchingTask.id ? updatedTask : item));
+      if (task?.id === matchingTask.id) task = updatedTask;
+      changed = true;
+    }
+    let messages = snapshot.messages;
+    if (draft.text !== undefined && draft.text.length > 0) {
+      const draftText = draft.text;
+      const existingIndex =
+        draft.messageId !== undefined
+          ? messages.findIndex((m) => m.id === draft.messageId)
+          : messages.findLastIndex(
+              (m) =>
+                m.taskId === draft.taskId &&
+                m.role === 'assistant' &&
+                m.status === 'streaming' &&
+                (m.runId === undefined || m.runId === draft.runId),
+            );
+      if (existingIndex >= 0) {
+        const existing = messages[existingIndex];
+        if (
+          existing !== undefined &&
+          existing.status === 'streaming' &&
+          draftText.length > existing.text.length
+        ) {
+          messages = messages.map((item, idx) =>
+            idx === existingIndex ? { ...item, text: draftText } : item,
+          );
+          changed = true;
+        } else if (
+          prune &&
+          draft.done === true &&
+          existing !== undefined &&
+          (existing.status !== 'streaming' || existing.text.length >= draftText.length)
+        ) {
+          this.#liveDraft = null;
+        }
+      } else if (draft.done !== true) {
+        const syntheticId = draft.messageId ?? `run-reply:${draft.runId}`;
+        messages = [
+          ...messages,
+          {
+            id: syntheticId,
+            taskId: draft.taskId,
+            runId: draft.runId,
+            role: 'assistant',
+            status: 'streaming',
+            text: draftText,
+            attachmentIds: [],
+            createdAt: matchingTask.updatedAt,
+            updatedAt: matchingTask.updatedAt,
+          },
+        ];
+        changed = true;
+      }
+    }
+    return changed ? { ...snapshot, tasks, task, messages } : snapshot;
   }
 
   /** Keeps loaded detail nodes mounted until a newer full projection replaces them. */

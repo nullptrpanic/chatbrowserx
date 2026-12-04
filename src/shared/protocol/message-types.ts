@@ -71,6 +71,18 @@ export interface PanelStateChangedNotification {
   readonly stateVersion: number;
 }
 
+export interface PanelStreamDraftNotification {
+  readonly version: typeof PROTOCOL_VERSION;
+  readonly type: 'panel.streamDraft';
+  readonly conversationId: string;
+  readonly taskId: string;
+  readonly runId: string;
+  readonly messageId?: string | undefined;
+  readonly text?: string | undefined;
+  readonly reasoningSummary?: string | undefined;
+  readonly done?: boolean | undefined;
+}
+
 export interface TranslationStateChangedNotification {
   readonly version: typeof PROTOCOL_VERSION;
   readonly type: 'translation.stateChanged';
