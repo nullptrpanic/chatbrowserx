@@ -12,6 +12,7 @@ describe('extension manifest', () => {
       'alarms',
       'contextMenus',
       'debugger',
+      'declarativeNetRequestWithHostAccess',
       'scripting',
       'sidePanel',
       'storage',

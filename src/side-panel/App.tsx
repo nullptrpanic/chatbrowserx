@@ -1,5 +1,6 @@
 import { AlertCircle, KeyRound, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { RequestHeadersState } from '../headers/header-types';
 import { ChromeRuntimePort, type RuntimePort } from '../platform/chrome/runtime-port';
 import { createTranslator, resolveLanguage } from '../shared/i18n/i18n';
 import type { PanelMessage, PanelMessageSourcePage } from '../shared/protocol/panel-types';
@@ -11,6 +12,8 @@ import {
 } from './chat/use-image-draft';
 import { AppShell } from './components/AppShell';
 import type { PanelView } from './components/TopBar';
+import { RequestHeadersView } from './headers/RequestHeadersView';
+import { useRequestHeaders } from './headers/use-request-headers';
 import { HistoryView } from './history/HistoryView';
 import { SettingsView } from './settings/SettingsView';
 import {
@@ -70,6 +73,17 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
     (providerId?: string) => client.getSettings(providerId),
     [client],
   );
+  const loadRequestHeaders = useCallback(() => client.getRequestHeaders(), [client]);
+  const saveRequestHeaders = useCallback(
+    (next: RequestHeadersState) => client.saveRequestHeaders(next),
+    [client],
+  );
+  const headersController = useRequestHeaders({
+    active: view === 'headers' && snapshot !== null,
+    stateVersion: snapshot?.stateVersion,
+    onLoad: loadRequestHeaders,
+    onSave: saveRequestHeaders,
+  });
   const handleDraftTextChange = useCallback((value: string) => {
     draftTextRef.current = value;
   }, []);
@@ -144,6 +158,7 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
         return client.clearActiveConversation(conversationId);
       }}
       onViewChange={setView}
+      headersSummary={snapshot?.headers}
     >
       {state.status === 'loading' && snapshot === null ? (
         <div className="panel-loading" role="status">
@@ -249,6 +264,13 @@ export function App({ runtimePort, environment, panelClient, attachmentClient }:
           onLoad={loadSettings}
           onSave={(input) => client.saveSettings(input)}
           onSyncToken={(selection) => client.syncProviderToken(selection)}
+        />
+      ) : null}
+      {snapshot !== null && view === 'headers' ? (
+        <RequestHeadersView
+          controller={headersController}
+          currentPageUrl={snapshot.tab.url}
+          t={t}
         />
       ) : null}
     </AppShell>

@@ -6,6 +6,7 @@ import {
   translationLensOptionsSchema,
 } from '../../translation/region-translation';
 import { selectionTranslationPageOptionsSchema } from '../../translation/selection-translation';
+import { requestHeadersStateSchema } from '../../headers/header-types';
 
 const requestIdSchema = z.string().trim().min(1).max(128);
 const identifierSchema = z.string().trim().min(1).max(256);
@@ -127,6 +128,8 @@ export const extensionMessageSchema: z.ZodType<ExtensionMessage> = z.discriminat
   ),
   messageEnvelope('translation.read', translationTextsSchema),
   messageEnvelope('translation.cancel', z.object({ sessionId: requestIdSchema }).strict()),
+  messageEnvelope('headers.get', emptyPayloadSchema),
+  messageEnvelope('headers.save', requestHeadersStateSchema),
 ]);
 
 const pointerCoordinateSchema = z.number().finite().min(0).max(1_000_000);

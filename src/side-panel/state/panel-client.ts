@@ -9,12 +9,14 @@ import type {
 } from '../../shared/protocol/panel-types';
 import { PROTOCOL_VERSION, type ExtensionMessage } from '../../shared/protocol/message-types';
 import type { SavePanelSettingsInput } from '../../tasks/panel-service';
+import type { RequestHeadersState } from '../../headers/header-types';
 import {
   credentialSyncStatusSchema,
   parsePanelEditableSettings,
   parsePanelSettings,
   parsePanelSnapshot,
   parsePanelTaskDetails,
+  parseRequestHeadersState,
 } from './panel-state';
 
 export type PanelConnectionStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -561,6 +563,30 @@ export class PanelClient {
     });
     await this.refresh();
     return parsePanelSettings(data);
+  }
+
+  /** Loads full request-header profiles when the trusted headers screen opens. */
+  async getRequestHeaders(): Promise<RequestHeadersState> {
+    const data = await this.#send({
+      version: PROTOCOL_VERSION,
+      requestId: requestId(),
+      type: 'headers.get',
+      payload: {},
+    });
+    return parseRequestHeadersState(data);
+  }
+
+  /** Validates, syncs to Chrome DNR, persists request headers, and refreshes badge state. */
+  async saveRequestHeaders(state: RequestHeadersState): Promise<RequestHeadersState> {
+    const data = await this.#send({
+      version: PROTOCOL_VERSION,
+      requestId: requestId(),
+      type: 'headers.save',
+      payload: state,
+    });
+    const saved = parseRequestHeadersState(data);
+    await this.refresh();
+    return saved;
   }
 
   /** Clears the active (or pinned) conversation and returns to a clean local draft. */

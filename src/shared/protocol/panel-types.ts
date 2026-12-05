@@ -1,6 +1,7 @@
 import type { ReasoningEffort } from '../reasoning-effort';
 import type { CredentialSyncStatus, ProviderModel } from '../../providers/provider';
 import type { ProviderDescriptor } from '../../providers/registry';
+import type { RequestHeadersSummary } from '../../headers/header-types';
 
 export type PanelTaskStatus =
   'queued' | 'planning' | 'waiting_for_auth' | 'paused' | 'completed' | 'failed' | 'cancelled';
@@ -184,4 +185,5 @@ export interface PanelSnapshot {
   readonly tasks: readonly PanelTask[];
   readonly task: PanelTask | null;
   readonly settings: PanelSettingsSnapshot;
+  readonly headers?: RequestHeadersSummary | undefined;
 }

@@ -1,4 +1,5 @@
 import type { BrowserExecutionPort } from '../browser/browser-execution-types';
+import type { RequestHeadersService } from '../headers/headers-service';
 import type { AttachmentRepository } from '../persistence/attachment-repository';
 import type { ConversationRepository } from '../persistence/conversation-repository';
 import type { CredentialStore } from '../persistence/credential-store';
@@ -17,6 +18,7 @@ import { discoverTools } from '../tools/discover';
 import { bindToolRuntime } from '../tools/registry';
 import { ToolServiceResolver } from '../tools/service-resolver';
 import { browserService } from '../tools/browser/service';
+import { headersService } from '../tools/headers/service';
 import { historyService } from '../tools/history/service';
 import { createSandboxToolService, sandboxService } from '../tools/sandbox/service';
 import { AgentFacade, type Agent } from './agent';
@@ -34,6 +36,7 @@ export interface AgentHost {
   readonly sandbox?: SandboxExecutionPort;
   readonly sandboxClient?: Pick<SandboxClient, 'configurationKey' | 'readCredential'>;
   readonly history?: TaskHistoryReaderPort;
+  readonly headers?: RequestHeadersService;
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly onExecutionError?: (taskId: string, error: unknown) => void;
@@ -44,6 +47,7 @@ export interface AgentHost {
 export async function createAgent(host: AgentHost): Promise<Agent> {
   const services = new ToolServiceResolver();
   services.bind(browserService, host.browser);
+  if (host.headers !== undefined) services.bind(headersService, host.headers);
   if (host.history !== undefined) services.bind(historyService, host.history);
   if (host.sandbox !== undefined) {
     services.bind(sandboxService, createSandboxToolService(host.sandbox));

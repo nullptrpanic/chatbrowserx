@@ -1,4 +1,13 @@
-import { ArrowLeft, History, Settings, SquarePen, SquareTerminal, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  History,
+  Settings,
+  SlidersHorizontal,
+  SquarePen,
+  SquareTerminal,
+  X,
+} from 'lucide-react';
+import type { RequestHeadersSummary } from '../../headers/header-types';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { PanelTabContext } from '../../shared/protocol/panel-types';
 import { BrandMark } from './BrandMark';
@@ -6,7 +15,7 @@ import { ClearConversationButton } from './ClearConversationButton';
 import { IconButton } from './IconButton';
 import { PageContext } from './PageContext';
 
-export type PanelView = 'conversation' | 'history' | 'settings';
+export type PanelView = 'conversation' | 'history' | 'settings' | 'headers';
 export type SandboxConsoleStatus = 'hidden' | 'checking' | 'connected' | 'unavailable';
 
 export interface TopBarProps {
@@ -22,6 +31,7 @@ export interface TopBarProps {
   readonly conversationRevision?: number | undefined;
   readonly onClearConversation: (conversationId?: string) => Promise<void>;
   readonly onViewChange: (view: PanelView) => void;
+  readonly headersSummary?: RequestHeadersSummary | undefined;
 }
 
 /** Renders the compact product navigation and background connection indicator. */
@@ -38,7 +48,12 @@ export function TopBar({
   conversationRevision,
   onClearConversation,
   onViewChange,
+  headersSummary,
 }: TopBarProps) {
+  const activeHeaderCount = headersSummary?.activeHeaderCount ?? 0;
+  const headersPaused = headersSummary?.paused === true;
+  const subviewTitleKey =
+    view === 'history' ? 'historyTitle' : view === 'headers' ? 'headersTitle' : 'settingsTitle';
   return (
     <header className="top-bar" aria-label={t('brand')}>
       {view === 'conversation' ? (
@@ -54,9 +69,7 @@ export function TopBar({
           <IconButton label={t('back')} onClick={() => onViewChange('conversation')}>
             <ArrowLeft size={16} strokeWidth={1.75} />
           </IconButton>
-          <span className="top-bar-subview-title">
-            {t(view === 'history' ? 'historyTitle' : 'settingsTitle')}
-          </span>
+          <span className="top-bar-subview-title">{t(subviewTitleKey)}</span>
         </div>
       )}
       <div className="top-bar-actions">
@@ -86,6 +99,18 @@ export function TopBar({
                 onClear={onClearConversation}
               />
             ) : null}
+            <IconButton label={t('headersTitle')} onClick={() => onViewChange('headers')}>
+              <span className="headers-entry-icon" aria-hidden="true">
+                <SlidersHorizontal size={16} strokeWidth={1.75} />
+                {headersPaused ? (
+                  <span className="headers-entry-badge is-paused">Ⅱ</span>
+                ) : activeHeaderCount > 0 ? (
+                  <span className="headers-entry-badge is-active">
+                    {activeHeaderCount > 99 ? '99+' : String(activeHeaderCount)}
+                  </span>
+                ) : null}
+              </span>
+            </IconButton>
             <IconButton label={t('newTask')} onClick={onNewTask}>
               <SquarePen size={16} strokeWidth={1.75} />
             </IconButton>

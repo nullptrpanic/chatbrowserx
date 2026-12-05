@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { RequestHeadersSummary } from '../../headers/header-types';
 import type { Translator } from '../../shared/i18n/i18n';
 import type { PanelTabContext } from '../../shared/protocol/panel-types';
 import { TopBar, type PanelView, type SandboxConsoleStatus } from './TopBar';
@@ -16,6 +17,7 @@ export interface AppShellProps {
   readonly conversationRevision?: number | undefined;
   readonly onClearConversation: (conversationId?: string) => Promise<void>;
   readonly onViewChange: (view: PanelView) => void;
+  readonly headersSummary?: RequestHeadersSummary | undefined;
   readonly children: ReactNode;
 }
 
@@ -33,6 +35,7 @@ export function AppShell({
   conversationRevision,
   onClearConversation,
   onViewChange,
+  headersSummary,
   children,
 }: AppShellProps) {
   return (
@@ -50,6 +53,7 @@ export function AppShell({
         conversationRevision={conversationRevision}
         onClearConversation={onClearConversation}
         onViewChange={onViewChange}
+        headersSummary={headersSummary}
       />
       <div className={`panel-view panel-view-${view}`}>{children}</div>
     </main>

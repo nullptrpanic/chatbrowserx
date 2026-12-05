@@ -25,6 +25,7 @@ import type { IdGenerator } from '../shared/ids';
 import { bytesToBase64 } from '../shared/base64';
 import type { Clock } from '../shared/time';
 import type { Agent } from '../agent/agent';
+import type { RequestHeadersService } from '../headers/headers-service';
 import type { CredentialSyncSelection } from '../providers/provider';
 import type { MessageRecord, TaskMessageDraft } from './message-types';
 import type { TaskSnapshot } from './task-command-service';
@@ -99,6 +100,7 @@ export interface PanelServiceDependencies {
     readonly get: () => number;
     readonly changed: () => void;
   };
+  readonly headers?: Pick<RequestHeadersService, 'getSummary'> | undefined;
 }
 
 export interface SubmitPanelMessageInput {
@@ -141,11 +143,12 @@ export class PanelService {
   /** Builds a fresh global-conversation snapshot with current-tab page context. */
   async getSnapshot(tabId: number, conversationId?: string): Promise<PanelSnapshot> {
     const stateVersion = this.#dependencies.stateVersion.get();
-    const [tab, conversations, settings, allTasks] = await Promise.all([
+    const [tab, conversations, settings, allTasks, headersSummary] = await Promise.all([
       this.#dependencies.tabs.get(tabId),
       this.#dependencies.conversations.listAll(),
       this.#readSettings(),
       this.#dependencies.tasks.listAll(),
+      this.#dependencies.headers?.getSummary().catch(() => undefined) ?? Promise.resolve(undefined),
     ]);
     const url = (tab.url ?? '').slice(0, 4_096);
     const webOrigin = readWebOrigin(url);
@@ -365,6 +368,7 @@ export class PanelService {
       tasks: panelTasks,
       task: panelTask,
       settings,
+      ...(headersSummary === undefined ? {} : { headers: headersSummary }),
     };
   }
 

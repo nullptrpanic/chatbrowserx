@@ -1,4 +1,9 @@
 import { IMAGE_POLICY } from '../../attachments/attachment-policy';
+import {
+  requestHeadersStateSchema,
+  requestHeadersSummarySchema,
+  type RequestHeadersState,
+} from '../../headers/header-types';
 import { z } from 'zod';
 import type {
   PanelEditableSettings,
@@ -241,6 +246,7 @@ export const panelSnapshotSchema: z.ZodType<PanelSnapshot> = z
     tasks: z.array(panelTaskSchema).max(500),
     task: panelTaskSchema.nullable(),
     settings: settingsSchema,
+    headers: requestHeadersSummarySchema.optional(),
   })
   .strict();
 
@@ -271,5 +277,12 @@ export function parsePanelSettings(value: unknown): PanelSettingsSnapshot {
 export function parsePanelEditableSettings(value: unknown): PanelEditableSettings {
   const parsed = editableSettingsSchema.safeParse(value);
   if (!parsed.success) throw new Error('Editable panel settings are invalid.');
+  return parsed.data;
+}
+
+/** Parses the request-header profiles state returned by the trusted headers screen. */
+export function parseRequestHeadersState(value: unknown): RequestHeadersState {
+  const parsed = requestHeadersStateSchema.safeParse(value);
+  if (!parsed.success) throw new Error('Request headers state is invalid.');
   return parsed.data;
 }

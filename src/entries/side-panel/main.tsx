@@ -8,6 +8,7 @@ import '../../side-panel/styles/conversation.css';
 import '../../side-panel/styles/task-card.css';
 import '../../side-panel/styles/composer.css';
 import '../../side-panel/styles/forms.css';
+import '../../side-panel/styles/headers.css';
 
 const root = document.getElementById('root');
 

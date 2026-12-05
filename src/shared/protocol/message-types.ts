@@ -5,6 +5,7 @@ import type {
 import type { ReasoningEffort } from '../reasoning-effort';
 import type { SelectionTranslationPageOptions } from '../../translation/selection-translation';
 import type { CredentialSyncSelection } from '../../providers/provider';
+import type { RequestHeadersState } from '../../headers/header-types';
 
 export const PROTOCOL_VERSION = 1 as const;
 
@@ -63,7 +64,9 @@ export type ExtensionMessage =
   | Message<'translation.toggle', { tabId: number }>
   | Message<'translation.getState', { tabId: number } | { sessionId: string }>
   | Message<'translation.read', TranslationTexts>
-  | Message<'translation.cancel', { sessionId: string }>;
+  | Message<'translation.cancel', { sessionId: string }>
+  | Message<'headers.get', Record<string, never>>
+  | Message<'headers.save', RequestHeadersState>;
 
 export interface PanelStateChangedNotification {
   readonly version: typeof PROTOCOL_VERSION;

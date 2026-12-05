@@ -27,6 +27,8 @@ describe('built-in tool discovery', () => {
       'network.get',
       'sandbox.read',
       'sandbox.exec',
+      'headers.get',
+      'headers.manage',
       'history.search',
       'history.read',
       'attachment.read',

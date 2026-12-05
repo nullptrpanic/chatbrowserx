@@ -34,6 +34,8 @@ import {
 } from '../platform/chrome/register-background';
 import { SandboxClient } from '../sandbox/sandbox-client';
 import { SandboxToolExecutor } from '../sandbox/sandbox-tool-executor';
+import { ChromeDnrRulesPort, RequestHeadersService } from '../headers/headers-service';
+import { ChromeRequestHeadersStore } from '../headers/headers-store';
 import type { IdGenerator } from '../shared/ids';
 import { createTranslator, resolveLanguage } from '../shared/i18n/i18n';
 import type { Clock } from '../shared/time';
@@ -177,6 +179,14 @@ async function createBackgroundServices(
     sessions: browserSessions,
     refs: browserRefs,
   });
+  const headers = new RequestHeadersService({
+    store: new ChromeRequestHeadersStore(),
+    dnr: new ChromeDnrRulesPort(),
+    ids: cryptoIds,
+    excludedInitiatorDomains: chrome.runtime?.id ? [chrome.runtime.id] : [],
+    onChanged: () => panelChanges.changed(),
+  });
+  await headers.syncDnr().catch(() => undefined);
   const agent = await createAgent({
     tasks: repository,
     conversations,
@@ -187,6 +197,7 @@ async function createBackgroundServices(
     sandbox,
     sandboxClient,
     history,
+    headers,
     clock: systemClock,
     ids: cryptoIds,
     onExecutionError: reportTaskExecutionFailure,
@@ -233,9 +244,11 @@ async function createBackgroundServices(
       get: () => panelChanges.getVersion(),
       changed: () => panelChanges.changed(),
     },
+    headers,
   });
   const router = createMessageRouter({
     translation,
+    headers,
     agent,
     panel,
     screenshots,

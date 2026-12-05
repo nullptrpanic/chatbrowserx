@@ -19,6 +19,7 @@ export const manifest = {
     'alarms',
     'contextMenus',
     'debugger',
+    'declarativeNetRequestWithHostAccess',
     'scripting',
     'sidePanel',
     'storage',

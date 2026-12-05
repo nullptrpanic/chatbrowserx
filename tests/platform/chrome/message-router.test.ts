@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ScreenshotError } from '../../../src/attachments/screenshot-error';
 import type { Agent } from '../../../src/agent/agent';
+import {
+  DEFAULT_REQUEST_HEADERS_STATE,
+  RequestHeadersError,
+} from '../../../src/headers/header-types';
 import { PROTOCOL_VERSION } from '../../../src/shared/protocol/message-types';
 import { TaskCommandError, type TaskSnapshot } from '../../../src/tasks/task-command-service';
 import { createMessageRouter } from '../../../src/platform/chrome/message-router';
@@ -734,6 +738,8 @@ describe('createMessageRouter', () => {
     { type: 'task.clearContext', payload: { taskId: 'task_1' } },
     { type: 'screenshot.capture', payload: { tabId: 7, mode: 'viewport' } },
     { type: 'page.features.ensure', payload: { tabId: 7 } },
+    { type: 'headers.get', payload: {} },
+    { type: 'headers.save', payload: DEFAULT_REQUEST_HEADERS_STATE },
   ])('rejects privileged route $type from a content-script sender', async (command) => {
     const panel = buildPanel();
     const agent = buildAgent(buildSnapshot());
@@ -741,11 +747,16 @@ describe('createMessageRouter', () => {
     const pageFeatures = {
       ensure: vi.fn(async () => ({ status: 'installed' })),
     };
+    const headers = {
+      getState: vi.fn(async () => DEFAULT_REQUEST_HEADERS_STATE),
+      saveState: vi.fn(async (next) => next),
+    };
     const router = createMessageRouter({
       agent,
       panel,
       screenshots,
       pageFeatures,
+      headers,
     });
 
     const response = await router(
@@ -762,5 +773,47 @@ describe('createMessageRouter', () => {
     expect(agent.cancel).not.toHaveBeenCalled();
     expect(screenshots.captureViewport).not.toHaveBeenCalled();
     expect(pageFeatures.ensure).not.toHaveBeenCalled();
+    expect(headers.getState).not.toHaveBeenCalled();
+    expect(headers.saveState).not.toHaveBeenCalled();
+  });
+
+  it('routes headers.get and headers.save for trusted extension senders and maps RequestHeadersError', async () => {
+    const headers = {
+      getState: vi.fn(async () => DEFAULT_REQUEST_HEADERS_STATE),
+      saveState: vi.fn(async () => {
+        throw new RequestHeadersError('HEADERS_INVALID', 'Invalid URL pattern.');
+      }),
+    };
+    const router = createMessageRouter({
+      agent: buildAgent(buildSnapshot()),
+      panel: buildPanel(),
+      screenshots: buildScreenshots(),
+      headers,
+    });
+
+    const getResponse = await router({
+      version: PROTOCOL_VERSION,
+      requestId: 'req_headers_get',
+      type: 'headers.get',
+      payload: {},
+    });
+    expect(getResponse).toMatchObject({
+      ok: true,
+      data: DEFAULT_REQUEST_HEADERS_STATE,
+    });
+
+    const saveResponse = await router({
+      version: PROTOCOL_VERSION,
+      requestId: 'req_headers_save',
+      type: 'headers.save',
+      payload: DEFAULT_REQUEST_HEADERS_STATE,
+    });
+    expect(saveResponse).toMatchObject({
+      ok: false,
+      error: {
+        code: 'HEADERS_INVALID',
+        message: 'Invalid URL pattern.',
+      },
+    });
   });
 });

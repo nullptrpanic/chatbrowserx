@@ -13,6 +13,8 @@ import type { TranslationController } from '../../translation/translation-contro
 import { TranslationResponseError } from '../../translation/region-translation';
 import { isProviderError } from '../../providers/provider-error';
 import { TranslationStateError } from '../../translation/translation-state-error';
+import { RequestHeadersError } from '../../headers/header-types';
+import type { RequestHeadersService } from '../../headers/headers-service';
 
 export interface RuntimeMessageContext {
   readonly senderTabId: number | null;
@@ -48,6 +50,7 @@ export interface MessageRouterDependencies {
   };
   readonly sandboxConsole?: SandboxConsoleClientPort;
   readonly translation?: Pick<TranslationController, 'toggle' | 'getState' | 'read' | 'cancel'>;
+  readonly headers?: Pick<RequestHeadersService, 'getState' | 'saveState'>;
   readonly pageFeatures?: {
     ensure(tabId: number): Promise<unknown>;
   };
@@ -267,6 +270,15 @@ async function routeMessage(
         message.requestId,
         await dependencies.pageFeatures.ensure(message.payload.tabId),
       );
+    case 'headers.get':
+      if (dependencies.headers === undefined) throw new Error('Request headers unavailable.');
+      return successResponse(message.requestId, await dependencies.headers.getState());
+    case 'headers.save':
+      if (dependencies.headers === undefined) throw new Error('Request headers unavailable.');
+      return successResponse(
+        message.requestId,
+        await dependencies.headers.saveState(message.payload),
+      );
   }
 }
 
@@ -294,7 +306,8 @@ export function createMessageRouter(dependencies: MessageRouterDependencies): Me
         error instanceof TaskCommandError ||
         error instanceof ScreenshotError ||
         error instanceof TranslationResponseError ||
-        error instanceof TranslationStateError
+        error instanceof TranslationStateError ||
+        error instanceof RequestHeadersError
       ) {
         return errorResponse(message.requestId, error.code, error.message);
       }

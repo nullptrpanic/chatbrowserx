@@ -6,6 +6,7 @@ const APPROVED_PERMISSIONS = [
   'alarms',
   'contextMenus',
   'debugger',
+  'declarativeNetRequestWithHostAccess',
   'scripting',
   'sidePanel',
   'storage',
