@@ -1148,6 +1148,42 @@ describe('PanelClient', () => {
     client.dispose();
   });
 
+  it('falls back to a full browser preview tab when the active tab cannot run page overlays', async () => {
+    const openImagePreviewTab = vi.fn(async () => undefined);
+    const send = vi.fn<RuntimePort['send']>(async (message) =>
+      message.type === 'image.preview.open'
+        ? {
+            version: 1,
+            requestId: message.requestId,
+            ok: false,
+            error: { code: 'PAGE_ACCESS_UNAVAILABLE', message: 'Unavailable' },
+          }
+        : {
+            version: 1,
+            requestId: message.requestId,
+            ok: true,
+            data: message.type === 'panel.getSnapshot' ? snapshot() : {},
+          },
+    );
+    const client = new PanelClient(
+      { send },
+      {
+        getActiveTab: vi.fn(async () => ({
+          id: 9,
+          title: 'Extensions',
+          url: 'chrome://extensions/',
+        })),
+        openImagePreviewTab,
+      },
+      { pollIntervalMs: 60_000 },
+    );
+    await client.connect();
+
+    await expect(client.openImagePreview('attachment_1')).resolves.toBe(true);
+    expect(openImagePreviewTab).toHaveBeenCalledWith('attachment_1');
+    client.dispose();
+  });
+
   it('keeps an explicitly selected global conversation when the active tab changes', async () => {
     let activeTabId = 7;
     const sentSnapshots: Array<{

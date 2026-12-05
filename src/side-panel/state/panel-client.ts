@@ -37,6 +37,7 @@ export interface PanelEnvironment {
   getActiveTab(): Promise<Pick<PanelSnapshot['tab'], 'id' | 'title' | 'url'> | null>;
   openSourcePage?(source: PanelMessageSourcePage): Promise<void>;
   openSandboxConsole?(url: string): Promise<void>;
+  openImagePreviewTab?(attachmentId: string): Promise<void>;
 }
 
 export interface PanelClientOptions {
@@ -194,6 +195,12 @@ export function createChromePanelEnvironment(): PanelEnvironment {
       await chrome.tabs.create({ url: source.url, active: true });
     },
     async openSandboxConsole(url) {
+      await chrome.tabs.create({ url, active: true });
+    },
+    async openImagePreviewTab(attachmentId) {
+      const url = chrome.runtime.getURL(
+        `src/entries/image-preview/index.html#${encodeURIComponent(attachmentId)}`,
+      );
       await chrome.tabs.create({ url, active: true });
     },
   };
@@ -492,21 +499,33 @@ export class PanelClient {
     return data.id;
   }
 
-  /** Opens an attachment on the current page, falling back to the Side Panel when unavailable. */
+  /** Opens an attachment across the active web page, falling back to a full browser preview tab. */
   async openImagePreview(attachmentId: string): Promise<boolean> {
     try {
       const activeTab = await this.#environment.getActiveTab();
-      if (activeTab === null) return false;
-      const data = await this.#send({
-        version: PROTOCOL_VERSION,
-        requestId: requestId(),
-        type: 'image.preview.open',
-        payload: { tabId: activeTab.id, attachmentId },
-      });
-      return typeof data === 'object' && data !== null && 'opened' in data && data.opened === true;
+      if (activeTab !== null) {
+        const data = await this.#send({
+          version: PROTOCOL_VERSION,
+          requestId: requestId(),
+          type: 'image.preview.open',
+          payload: { tabId: activeTab.id, attachmentId },
+        });
+        if (typeof data === 'object' && data !== null && 'opened' in data && data.opened === true) {
+          return true;
+        }
+      }
     } catch {
-      return false;
+      // Fall through to a dedicated full-window preview tab when page injection is unavailable.
     }
+    if (this.#environment.openImagePreviewTab !== undefined) {
+      try {
+        await this.#environment.openImagePreviewTab(attachmentId);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   /** Opens the immutable URL captured when one user message was submitted. */

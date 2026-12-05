@@ -92,6 +92,15 @@ export class ChromeScreenshotPagePort {
   /** Displays one already validated image across the current page viewport. */
   async openImagePreview(tabId: number, preview: PageImagePreview): Promise<void> {
     await this.#ensurePage(tabId);
+    try {
+      await this.#sendOpenImagePreview(tabId, preview);
+    } catch {
+      await this.#ensurePage(tabId, true);
+      await this.#sendOpenImagePreview(tabId, preview);
+    }
+  }
+
+  async #sendOpenImagePreview(tabId: number, preview: PageImagePreview): Promise<void> {
     const requestId = this.#dependencies.ids.create('page_request');
     const response = await sendTabMessageWithTimeout(
       this.#dependencies.tabs,
@@ -148,11 +157,12 @@ export class ChromeScreenshotPagePort {
   }
 
   /** Ensures the on-demand page bundle is available under an already granted origin permission. */
-  async #ensurePage(tabId: number): Promise<void> {
+  async #ensurePage(tabId: number, replaceExisting = false): Promise<void> {
     const installation = await ensureTabContentScript(
       this.#dependencies.tabs,
       this.#dependencies.installer,
       tabId,
+      replaceExisting ? { replaceExisting: true } : undefined,
     );
     if (
       installation.status === 'permission_required' ||

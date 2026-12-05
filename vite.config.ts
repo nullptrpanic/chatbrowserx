@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { crx } from '@crxjs/vite-plugin';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
@@ -15,6 +16,9 @@ export default defineConfig(({ command }) => ({
     // CRXJS uses Rollup to generate the dev extension shell.
     ...(command === 'build' && {
       rolldownOptions: {
+        input: {
+          imagePreview: resolve(import.meta.dirname, 'src/entries/image-preview/index.html'),
+        },
         output: {
           // MV3 workers support static module imports. Keep the framework's vendor code separate
           // from extension entrypoints without runtime dynamic-import initialization.

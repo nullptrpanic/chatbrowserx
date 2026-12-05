@@ -565,13 +565,14 @@ export class PanelService {
     }
     const attachment = await this.#dependencies.attachments.get(attachmentId);
     const mimeType = attachment?.mimeType.toLowerCase() ?? '';
+    const blobType = attachment?.blob.type.toLowerCase() ?? '';
     if (
       attachment === undefined ||
       !previewImageTypes.has(mimeType) ||
       attachment.byteSize <= 0 ||
       attachment.byteSize > IMAGE_POLICY.maxBytesPerImage ||
       attachment.byteSize !== attachment.blob.size ||
-      attachment.blob.type.toLowerCase() !== mimeType
+      (blobType.length > 0 && blobType !== mimeType)
     ) {
       throw new Error('Image preview attachment is invalid.');
     }

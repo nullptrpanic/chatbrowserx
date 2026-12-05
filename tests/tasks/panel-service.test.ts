@@ -1426,6 +1426,29 @@ describe('PanelService', () => {
     });
   });
 
+  it('still previews a valid persisted image when deserialized Blob omits blob.type', async () => {
+    const fixture = buildFixture();
+    fixture.dependencies.attachments.get.mockResolvedValueOnce({
+      id: 'attachment_typeless',
+      blob: new Blob(['png']),
+      mimeType: 'image/png',
+      byteSize: 3,
+      width: 1,
+      height: 1,
+      source: 'file',
+      fileName: 'clip.png',
+      createdAt: 1,
+    });
+    const service = new PanelService(fixture.dependencies);
+
+    await service.openImagePreview(9, 'attachment_typeless');
+
+    expect(fixture.dependencies.imagePreview.open).toHaveBeenCalledWith(9, {
+      src: 'data:image/png;base64,cG5n',
+      alt: 'clip.png',
+    });
+  });
+
   it('delegates one complete conversation submission through the Agent boundary', async () => {
     const fixture = buildFixture();
     fixture.dependencies.conversations.get.mockResolvedValueOnce(undefined);

@@ -131,6 +131,19 @@ describe('ContentScriptInstaller', () => {
     });
   });
 
+  it('strips explicit ports when constructing Chrome origin match patterns', async () => {
+    const dependencies = buildDependencies();
+    const installer = new ContentScriptInstaller(dependencies);
+
+    await expect(installer.ensureInstalled(7, 'http://localhost:3000/dashboard')).resolves.toEqual({
+      status: 'already_installed',
+      originPattern: 'http://localhost/*',
+    });
+    expect(dependencies.permissions.contains).toHaveBeenCalledWith({
+      origins: ['http://localhost/*'],
+    });
+  });
+
   it('rejects unsupported browser origins without checking permissions', async () => {
     const dependencies = buildDependencies();
     const installer = new ContentScriptInstaller(dependencies);

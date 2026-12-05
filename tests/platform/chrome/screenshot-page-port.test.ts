@@ -160,4 +160,46 @@ describe('ChromeScreenshotPagePort image preview', () => {
       { frameId: 0 },
     );
   });
+
+  it('reinstalls the page bundle and retries once when an existing content script fails preview', async () => {
+    let seq = 0;
+    const installer = {
+      ensureInstalled: vi.fn(async () => ({
+        status: 'installed' as const,
+        originPattern: 'https://example.com/*',
+      })),
+    };
+    const tabs = {
+      get: vi.fn(async () => ({ url: 'https://example.com/page' })),
+      sendMessage: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Receiving end does not exist'))
+        .mockResolvedValueOnce({
+          version: 1,
+          requestId: 'page_request_2',
+          ok: true,
+          data: { opened: true },
+        }),
+    };
+    const port = new ChromeScreenshotPagePort({
+      installer,
+      tabs,
+      ids: { create: () => `page_request_${String(++seq)}` },
+    });
+
+    await port.openImagePreview(7, {
+      src: 'data:image/png;base64,cG5n',
+      alt: 'photo.png',
+    });
+
+    expect(installer.ensureInstalled).toHaveBeenNthCalledWith(1, 7, 'https://example.com/page');
+    expect(installer.ensureInstalled).toHaveBeenNthCalledWith(
+      2,
+      7,
+      'https://example.com/page',
+      true,
+      0,
+    );
+    expect(tabs.sendMessage).toHaveBeenCalledTimes(2);
+  });
 });
