@@ -84,7 +84,8 @@ describe('backend-driven settings', () => {
       />,
     );
     await screen.findByDisplayValue('manual-secret');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Model provider' }), 'second');
+    await user.click(screen.getByRole('combobox', { name: 'Model provider' }));
+    await user.click(screen.getByRole('option', { name: 'second' }));
     expect(screen.getByRole('textbox', { name: 'Model' })).toHaveValue('second-model');
     expect(screen.getByLabelText('Reasoning effort')).toHaveValue('deep');
     await user.click(screen.getByRole('button', { name: 'Save settings' }));
@@ -144,12 +145,15 @@ describe('backend-driven settings', () => {
       />,
     );
     const model = await screen.findByRole('combobox', { name: 'Model' });
-    expect(model.tagName).toBe('SELECT');
+    await user.click(model);
     expect(screen.getAllByRole('option', { name: 'discovered-model' })).toHaveLength(1);
     expect(screen.getByRole('textbox', { name: 'Custom model' })).toHaveValue(settings.model);
-    await user.selectOptions(model, 'discovered-model');
-    expect(screen.getByRole('combobox', { name: 'Reasoning effort' })).toHaveValue('deep');
+    await user.click(screen.getByRole('option', { name: 'discovered-model' }));
+    const effort = screen.getByRole('combobox', { name: 'Reasoning effort' });
+    expect(effort).toHaveAttribute('data-value', 'deep');
+    await user.click(effort);
     expect(screen.queryByRole('option', { name: 'ultra' })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() =>
       expect(onSave).toHaveBeenCalledWith(
@@ -178,11 +182,16 @@ describe('backend-driven settings', () => {
       />,
     );
     await screen.findByDisplayValue('manual-secret');
+    await user.click(screen.getByRole('combobox', { name: 'Model' }));
     expect(screen.queryByRole('option', { name: hidden.id })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
     const model = screen.getByRole('textbox', { name: 'Custom model' });
     await user.clear(model);
     await user.type(model, hidden.id);
-    expect(screen.getByRole('combobox', { name: 'Reasoning effort' })).toHaveValue('deep');
+    expect(screen.getByRole('combobox', { name: 'Reasoning effort' })).toHaveAttribute(
+      'data-value',
+      'deep',
+    );
   });
 
   it('saves the Sandbox source and custom path without submitting the manual token', async () => {
@@ -405,7 +414,8 @@ describe('backend-driven settings', () => {
     expect(screen.getByRole('radio', { name: 'Sync from Sandbox' })).toBeChecked();
     expect(screen.getByRole('button', { name: 'Sync Token' })).toBeVisible();
 
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Model provider' }), 'gemini');
+    await user.click(screen.getByRole('combobox', { name: 'Model provider' }));
+    await user.click(screen.getByRole('option', { name: 'Gemini' }));
 
     expect(screen.queryByRole('radio', { name: 'Sync from Sandbox' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Sync Token' })).not.toBeInTheDocument();
@@ -518,7 +528,8 @@ describe('backend-driven settings', () => {
     expect(screen.getByLabelText(/API Key/)).toHaveValue('');
 
     // User in Window A changes only the language and clicks Save — must NOT send codex-secret-token!
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Language' }), 'ja');
+    await user.click(screen.getByRole('combobox', { name: 'Language' }));
+    await user.click(screen.getByRole('option', { name: '日本語' }));
     await user.click(screen.getByRole('button', { name: 'Save settings' }));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());

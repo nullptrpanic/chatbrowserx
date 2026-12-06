@@ -5,6 +5,7 @@ import { ImagePreviewOverlay } from './ImagePreviewOverlay';
 export interface PageImagePreviewInput {
   readonly src: string;
   readonly alt: string;
+  readonly language?: 'zh-CN' | 'en' | 'ja' | undefined;
 }
 
 const activePreviews = new WeakMap<Document, () => void>();
@@ -49,6 +50,12 @@ export function openPageImagePreview(
   view.addEventListener('keydown', handleKeyDown, true);
   activePreviews.set(document, close);
   root.render(
-    <ImagePreviewOverlay src={preview.src} alt={preview.alt} view={view} onClose={close} />,
+    <ImagePreviewOverlay
+      src={preview.src}
+      alt={preview.alt}
+      language={preview.language}
+      view={view}
+      onClose={close}
+    />,
   );
 }

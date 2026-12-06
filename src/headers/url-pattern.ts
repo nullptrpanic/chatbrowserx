@@ -87,6 +87,24 @@ export function compileUrlPattern(rawPattern: string): NormalizedUrlPattern {
   return { normalized, regexFilter };
 }
 
+/**
+ * Extracts a bare lowercase hostname when a URL pattern represents a scheme-agnostic,
+ * port-free, host-wide rule (`*://example.com/*` or `example.com`), suitable for
+ * Chrome DNR `excludedRequestDomains` without affecting other profiles.
+ */
+const PLAIN_DOMAIN_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
+
+export function extractDomainWideExclude(rawPattern: string): string | null {
+  const { normalized } = compileUrlPattern(rawPattern);
+  if (!normalized.startsWith('*://') || !normalized.endsWith('/*')) return null;
+  const host = normalized.slice(4, -2).toLowerCase();
+  if (host.length === 0 || host.includes('/') || !PLAIN_DOMAIN_PATTERN.test(host)) {
+    return null;
+  }
+  return host;
+}
+
 /** Tests whether a concrete HTTP(S) URL matches a compiled RE2 regexFilter case-insensitively. */
 export function matchesCompiledRegex(regexFilter: string, url: string): boolean {
   try {

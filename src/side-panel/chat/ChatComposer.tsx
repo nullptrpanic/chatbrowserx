@@ -233,7 +233,11 @@ export function ChatComposer({
         {replyTarget === null ? null : (
           <div className="composer-reply-reference">
             <div>
-              <span>{t('replyingTo')}</span>
+              <span>
+                {t('replyingTo', {
+                  author: replyTarget.role === 'user' ? t('userMessage') : t('assistantMessage'),
+                })}
+              </span>
               <p>
                 {replyTarget.text.length > 0
                   ? replyTarget.text

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Translator } from '../../shared/i18n/i18n';
 
@@ -12,10 +12,15 @@ export interface ImagePreviewDialogProps {
 
 /** Renders an accessible modal image preview and restores focus to its invoking control. */
 export function ImagePreviewDialog({ open, src, alt, onClose, t }: ImagePreviewDialogProps) {
+  const [zoomed, setZoomed] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const invokerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  useEffect(() => {
+    setZoomed(false);
+  }, [open, src]);
 
   useEffect(() => {
     if (!open) return;
@@ -43,12 +48,26 @@ export function ImagePreviewDialog({ open, src, alt, onClose, t }: ImagePreviewD
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="image-preview-toolbar">
+          <button
+            type="button"
+            className="image-preview-close"
+            aria-pressed={zoomed}
+            onClick={() => setZoomed((current) => !current)}
+          >
+            {t(zoomed ? 'imagePreviewZoomOut' : 'imagePreviewZoomIn')}
+          </button>
           <button ref={closeRef} type="button" className="image-preview-close" onClick={onClose}>
             {t('closePreview')}
           </button>
         </div>
-        <div className="image-preview-canvas" onMouseDown={onClose}>
-          <img src={src} alt={alt} onMouseDown={(event) => event.stopPropagation()} />
+        <div className={`image-preview-canvas${zoomed ? ' is-zoomed' : ''}`} onMouseDown={onClose}>
+          <img
+            src={src}
+            alt={alt}
+            className={zoomed ? 'is-zoomed' : undefined}
+            onMouseDown={(event) => event.stopPropagation()}
+            onClick={() => setZoomed((current) => !current)}
+          />
         </div>
       </div>
     </div>,

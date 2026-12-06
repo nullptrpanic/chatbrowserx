@@ -13,6 +13,7 @@ export interface MessageSourcePage {
 export interface MessageReplyReference {
   readonly messageId: MessageId;
   readonly taskId: TaskId;
+  readonly role?: 'user' | 'assistant' | undefined;
   readonly excerpt: string;
   readonly attachmentCount: number;
   readonly createdAt: number;

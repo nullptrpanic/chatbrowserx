@@ -985,10 +985,8 @@ extensionTest(
       .locator('article.message-assistant')
       .filter({ hasText: targetAnswer });
     await expect(targetArticle).toHaveCount(1);
-    await targetArticle.getByRole('button', { name: 'Reply' }).click();
-    await expect(
-      extensionSession.sidePanelPage.getByText('Replying to ChatBrowserX'),
-    ).toBeVisible();
+    await targetArticle.getByRole('button', { name: 'Quote' }).click();
+    await expect(extensionSession.sidePanelPage.getByText('Quoting ChatBrowserX')).toBeVisible();
     await extensionSession.sidePanelPage
       .getByRole('textbox')
       .fill('Explain the exact old answer and inspect its original task history.');

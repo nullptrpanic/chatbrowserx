@@ -233,7 +233,8 @@
   gap: 6px;
 }
 
-.form-field > span {
+.form-field > span,
+.form-field > label {
   font-size: 12.5px;
   font-weight: 500;
 }
@@ -267,7 +268,7 @@
   height: 15px;
   margin: 0;
   padding: 0;
-  accent-color: var(--cbx-accent);
+  accent-color: var(--cbx-primary);
 }
 
 .form-field small {
@@ -323,10 +324,196 @@
 }
 
 .form-field input:focus,
+.form-field input:focus-visible,
 .form-field select:focus,
-.form-field textarea:focus {
+.form-field select:focus-visible,
+.form-field textarea:focus,
+.form-field textarea:focus-visible {
+  outline: none;
   border-color: var(--cbx-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--cbx-accent) 12%, transparent);
+}
+
+/* Shared custom Graphite SelectMenu (compact row & full-width form field) */
+.cbx-select {
+  position: relative;
+  min-width: 0;
+}
+
+.cbx-select.is-compact {
+  flex: 0 0 auto;
+}
+
+.cbx-select.is-field {
+  width: 100%;
+}
+
+.cbx-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--cbx-divider);
+  color: var(--cbx-text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    color 120ms ease;
+}
+
+.cbx-select-trigger.is-compact {
+  height: 30px;
+  gap: 3px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
+  background: var(--cbx-subtle);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.cbx-select-trigger.is-field {
+  width: 100%;
+  min-height: 34px;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--cbx-radius-sm);
+  background: var(--cbx-raised);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.cbx-select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cbx-select-trigger:hover:not(:disabled),
+.cbx-select-trigger.is-open {
+  border-color: var(--cbx-strong-divider);
+}
+
+.cbx-select-trigger.is-compact:hover:not(:disabled),
+.cbx-select-trigger.is-compact.is-open {
+  background: var(--cbx-hover);
+}
+
+.cbx-select-trigger:focus,
+.cbx-select-trigger:focus-visible {
+  outline: none;
+  border-color: var(--cbx-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cbx-accent) 12%, transparent);
+}
+
+.cbx-select-trigger.is-danger {
+  border-color: color-mix(in srgb, var(--cbx-danger) 32%, var(--cbx-divider));
+  color: var(--cbx-danger);
+  background: var(--cbx-danger-soft);
+}
+
+.cbx-select-trigger.is-danger:hover:not(:disabled),
+.cbx-select-trigger.is-danger.is-open {
+  border-color: color-mix(in srgb, var(--cbx-danger) 50%, var(--cbx-divider));
+}
+
+.cbx-select-chevron {
+  flex: 0 0 auto;
+  color: var(--cbx-faint);
+  transition: transform 140ms ease;
+}
+
+.cbx-select-trigger.is-danger .cbx-select-chevron {
+  color: color-mix(in srgb, var(--cbx-danger) 75%, transparent);
+}
+
+.cbx-select-trigger.is-open .cbx-select-chevron {
+  transform: rotate(180deg);
+}
+
+.cbx-select-menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  display: grid;
+  max-height: 220px;
+  gap: 2px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--cbx-divider);
+  border-radius: 9px;
+  background: var(--cbx-raised);
+  box-shadow: var(--cbx-shadow);
+}
+
+.cbx-select-menu.is-compact {
+  min-width: 88px;
+}
+
+.cbx-select-menu.is-field {
+  min-width: 100%;
+  max-width: 100%;
+}
+
+.cbx-select-menu.is-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.cbx-select-option {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--cbx-text);
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.cbx-select-menu.is-field .cbx-select-option {
+  padding: 7px 9px;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+.cbx-select-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cbx-select-option svg {
+  flex: 0 0 auto;
+}
+
+.cbx-select-option:hover {
+  background: var(--cbx-hover);
+}
+
+.cbx-select-option.is-selected {
+  background: var(--cbx-subtle);
+  font-weight: 500;
+}
+
+.cbx-select-option.is-danger {
+  color: var(--cbx-danger);
+}
+
+.cbx-select-option.is-danger:hover {
+  background: var(--cbx-danger-soft);
 }
 
 .form-field input[readonly] {

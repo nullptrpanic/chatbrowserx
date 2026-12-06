@@ -102,12 +102,14 @@ export function TopBar({
             <IconButton label={t('headersTitle')} onClick={() => onViewChange('headers')}>
               <span className="headers-entry-icon" aria-hidden="true">
                 <SlidersHorizontal size={16} strokeWidth={1.75} />
-                {headersPaused ? (
-                  <span className="headers-entry-badge is-paused">Ⅱ</span>
-                ) : activeHeaderCount > 0 ? (
-                  <span className="headers-entry-badge is-active">
-                    {activeHeaderCount > 99 ? '99+' : String(activeHeaderCount)}
-                  </span>
+                {activeHeaderCount > 0 ? (
+                  headersPaused ? (
+                    <span className="headers-entry-badge is-paused">Ⅱ</span>
+                  ) : (
+                    <span className="headers-entry-badge is-active">
+                      {activeHeaderCount > 99 ? '99+' : String(activeHeaderCount)}
+                    </span>
+                  )
                 ) : null}
               </span>
             </IconButton>

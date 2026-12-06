@@ -149,10 +149,10 @@ describe('MessageItem', () => {
     expect(screen.queryByText(/点击继续/)).not.toBeInTheDocument();
   });
 
-  it('offers Reply beside Copy for a completed assistant answer', async () => {
+  it('offers Quote beside Copy for both assistant answers and user prompts', async () => {
     const user = userEvent.setup();
     const onReply = vi.fn();
-    const message = {
+    const assistantMessage = {
       id: 'assistant_reply_target',
       taskId: 'task_reply_target',
       role: 'assistant' as const,
@@ -163,18 +163,36 @@ describe('MessageItem', () => {
       updatedAt: 1_000,
     };
 
-    render(<MessageItem message={message} attachments={attachments} t={t} onReply={onReply} />);
+    const { rerender } = render(
+      <MessageItem message={assistantMessage} attachments={attachments} t={t} onReply={onReply} />,
+    );
 
     const actions = screen.getByRole('button', { name: '复制' }).parentElement;
     expect(actions).not.toBeNull();
-    expect(within(actions as HTMLElement).getByRole('button', { name: '回复' })).toBeVisible();
+    expect(within(actions as HTMLElement).getByRole('button', { name: '引用' })).toBeVisible();
 
-    await user.click(screen.getByRole('button', { name: '回复' }));
-    expect(onReply).toHaveBeenCalledWith(message);
+    await user.click(screen.getByRole('button', { name: '引用' }));
+    expect(onReply).toHaveBeenCalledWith(assistantMessage);
+
+    const userMessage = {
+      id: 'user_reply_target',
+      taskId: 'task_reply_target',
+      role: 'user' as const,
+      status: 'complete' as const,
+      text: '这是之前的用户提问。',
+      attachmentIds: [],
+      createdAt: 900,
+      updatedAt: 900,
+    };
+    rerender(
+      <MessageItem message={userMessage} attachments={attachments} t={t} onReply={onReply} />,
+    );
+    await user.click(screen.getByRole('button', { name: '引用' }));
+    expect(onReply).toHaveBeenCalledWith(userMessage);
   });
 
-  it('renders the replied answer snapshot inside the sent user bubble', () => {
-    render(
+  it('renders the quoted message snapshot inside the sent user bubble with author role', () => {
+    const { rerender } = render(
       <MessageItem
         message={{
           id: 'user_reply',
@@ -199,8 +217,38 @@ describe('MessageItem', () => {
     );
 
     const quote = screen.getByText('这是之前回答中需要继续讨论的部分。');
-    expect(quote.closest('.message-reply-reference')).not.toBeNull();
+    const quoteBox = quote.closest('.message-reply-reference');
+    expect(quoteBox).not.toBeNull();
+    expect(within(quoteBox as HTMLElement).getByText('ChatBrowserX')).toBeVisible();
     expect(quote.closest('.message-bubble')).not.toBeNull();
+
+    rerender(
+      <MessageItem
+        message={{
+          id: 'user_reply_to_user',
+          taskId: 'task_reply',
+          role: 'user',
+          status: 'complete',
+          text: '顺着我刚才的问题补充下',
+          attachmentIds: [],
+          replyTo: {
+            messageId: 'user_older',
+            taskId: 'task_older',
+            role: 'user',
+            excerpt: '我之前问过的问题。',
+            attachmentCount: 0,
+            createdAt: 850,
+          },
+          createdAt: 1_000,
+          updatedAt: 1_000,
+        }}
+        attachments={attachments}
+        t={t}
+      />,
+    );
+    const userQuoteBox = screen.getByText('我之前问过的问题。').closest('.message-reply-reference');
+    expect(userQuoteBox).not.toBeNull();
+    expect(within(userQuoteBox as HTMLElement).getByText('你')).toBeVisible();
   });
 
   it('renders assistant content inside a left-aligned message bubble', () => {
@@ -774,7 +822,7 @@ describe('MessageItem', () => {
       (actions as HTMLElement).compareDocumentPosition(taskCard as HTMLElement) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: '回复' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '引用' })).toHaveAttribute('aria-pressed', 'true');
 
     await user.click(screen.getByRole('button', { name: '清除任务上下文' }));
     expect(screen.getByRole('button', { name: '确认清除' })).toBeVisible();

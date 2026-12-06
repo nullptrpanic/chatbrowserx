@@ -272,8 +272,8 @@ describe('App background connection', () => {
     const user = userEvent.setup();
 
     render(<App runtimePort={{ send }} environment={environment} attachmentClient={attachments} />);
-    await user.click(await screen.findByRole('button', { name: '回复' }));
-    expect(screen.getByText('回复 ChatBrowserX')).toBeVisible();
+    await user.click(await screen.findByRole('button', { name: '引用' }));
+    expect(screen.getByText('引用 ChatBrowserX')).toBeVisible();
     await user.type(screen.getByRole('textbox'), 'Follow-up question');
     await user.click(screen.getByRole('button', { name: '发送' }));
 
@@ -286,7 +286,7 @@ describe('App background connection', () => {
         },
       }),
     ]);
-    expect(screen.queryByText('回复 ChatBrowserX')).not.toBeInTheDocument();
+    expect(screen.queryByText('引用 ChatBrowserX')).not.toBeInTheDocument();
   });
 
   it('preserves an arbitrary model ID without a fixed history-count setting', async () => {

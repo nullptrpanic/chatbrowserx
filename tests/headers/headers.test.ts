@@ -246,6 +246,48 @@ describe('dnr-compiler and URL evaluator', () => {
     expect(excludedHealth.matchedHeaders).toEqual([]);
   });
 
+  it('isolates domain-wide excludes to excludedRequestDomains without suppressing earlier profiles', () => {
+    const state: RequestHeadersState = {
+      paused: false,
+      profiles: [
+        {
+          id: 'p1',
+          name: 'Base',
+          enabled: true,
+          headers: [{ id: 'h1', enabled: true, operation: 'set', name: 'X-Base', value: '1' }],
+          filters: [{ id: 'f1', enabled: true, mode: 'include', pattern: '*://*.example.com/*' }],
+        },
+        {
+          id: 'p2',
+          name: 'Extra',
+          enabled: true,
+          headers: [{ id: 'h2', enabled: true, operation: 'set', name: 'X-Extra', value: '2' }],
+          filters: [
+            { id: 'f2', enabled: true, mode: 'include', pattern: '*://*.example.com/*' },
+            { id: 'f3', enabled: true, mode: 'exclude', pattern: '*://health.example.com/*' },
+          ],
+        },
+      ],
+    };
+
+    const rules = compileHeaderDnrRules(state);
+    expect(rules).toHaveLength(2);
+    expect(rules.every((rule) => rule.action.type === 'modifyHeaders')).toBe(true);
+    expect(rules[0]?.condition.excludedRequestDomains).toBeUndefined();
+    expect(rules[1]?.condition.excludedRequestDomains).toEqual(['health.example.com']);
+
+    const onHealth = evaluateRequestHeadersForUrl(state, 'https://health.example.com/status');
+    expect(onHealth.matchedHeaders).toEqual([
+      { name: 'X-Base', operation: 'set', value: '1', profileId: 'p1', profileName: 'Base' },
+    ]);
+
+    const onApi = evaluateRequestHeadersForUrl(state, 'https://api.example.com/v1');
+    expect(onApi.matchedHeaders).toEqual([
+      { name: 'X-Base', operation: 'set', value: '1', profileId: 'p1', profileName: 'Base' },
+      { name: 'X-Extra', operation: 'set', value: '2', profileId: 'p2', profileName: 'Extra' },
+    ]);
+  });
+
   it('detects sensitive headers and summarizes active profiles', () => {
     expect(isSensitiveHeaderName('Authorization')).toBe(true);
     expect(isSensitiveHeaderName('x-api-key')).toBe(true);

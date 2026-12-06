@@ -88,9 +88,9 @@ export const zhCN = {
   openSourcePage: '打开来源页面：{title}',
   copy: '复制',
   copied: '已复制',
-  reply: '回复',
-  replyingTo: '回复 ChatBrowserX',
-  cancelReply: '取消回复',
+  reply: '引用',
+  replyingTo: '引用 {author}',
+  cancelReply: '取消引用',
   replyImageCount: '{count} 张图片',
   streaming: '正在生成',
   interrupted: '本次输出已中断；下一次提交将在当前任务中继续。',
@@ -268,6 +268,13 @@ export const zhCN = {
   headersOpRemove: '删除',
   headersHeaderOperation: '请求头操作',
   headersRemoveHeaderPlaceholder: '要删除的 Header（如 Referer）',
+  headersMoveLeft: '左移（降低优先级）',
+  headersMoveRight: '右移（提高优先级）',
+  headersSaving: '同步中…',
+  headersSaved: '已同步',
+  imagePreviewUnavailable: '图片预览不可用。',
+  imagePreviewZoomIn: '1:1 原图',
+  imagePreviewZoomOut: '适应窗口',
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

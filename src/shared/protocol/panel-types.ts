@@ -33,6 +33,7 @@ export interface PanelMessageSourcePage {
 export interface PanelMessageReplyReference {
   readonly messageId: string;
   readonly taskId: string;
+  readonly role?: 'user' | 'assistant' | undefined;
   readonly excerpt: string;
   readonly attachmentCount: number;
   readonly createdAt: number;

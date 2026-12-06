@@ -26,6 +26,7 @@ export interface ScreenshotPagePortDependencies {
 export interface PageImagePreview {
   readonly src: string;
   readonly alt: string;
+  readonly language?: 'zh-CN' | 'en' | 'ja' | undefined;
 }
 
 /** Checks the complete finite geometry returned by the isolated selection overlay. */

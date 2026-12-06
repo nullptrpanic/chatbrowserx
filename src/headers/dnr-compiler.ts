@@ -6,7 +6,7 @@ import {
   type RequestHeaderOperation,
   type RequestHeadersState,
 } from './header-types';
-import { compileUrlPattern, matchesCompiledRegex } from './url-pattern';
+import { compileUrlPattern, extractDomainWideExclude, matchesCompiledRegex } from './url-pattern';
 
 export const HEADER_DNR_RULE_ID_BASE = 10_000;
 export const HEADER_DNR_RULE_ID_LIMIT = 19_999;
@@ -61,6 +61,7 @@ export interface HeaderDnrCondition {
   readonly regexFilter: string;
   readonly isUrlFilterCaseSensitive: false;
   readonly resourceTypes: readonly HeaderDnrResourceType[];
+  readonly excludedRequestDomains?: readonly string[] | undefined;
   readonly excludedInitiatorDomains?: readonly string[] | undefined;
 }
 
@@ -187,16 +188,22 @@ export function compileHeaderDnrRulesDetailed(
 
     const includeRegexes: string[] = [];
     const excludeRegexes: string[] = [];
+    const excludedDomainSet = new Set<string>();
     for (const filter of profile.filters) {
       if (!filter.enabled) continue;
       if (filter.pattern.trim().length === 0) continue;
-      const { regexFilter } = compileUrlPattern(filter.pattern);
-      if (filter.mode === 'include') includeRegexes.push(regexFilter);
-      else excludeRegexes.push(regexFilter);
+      if (filter.mode === 'include') {
+        includeRegexes.push(compileUrlPattern(filter.pattern).regexFilter);
+      } else {
+        const domainWide = extractDomainWideExclude(filter.pattern);
+        if (domainWide !== null) excludedDomainSet.add(domainWide);
+        else excludeRegexes.push(compileUrlPattern(filter.pattern).regexFilter);
+      }
     }
 
     const basePriority = (profileIndex + 1) * 10;
     const matchRegexes = includeRegexes.length > 0 ? includeRegexes : [ANY_WEB_URL_REGEX];
+    const excludedRequestDomains = [...excludedDomainSet];
 
     const baseCondition = {
       isUrlFilterCaseSensitive: false as const,
@@ -215,6 +222,7 @@ export function compileHeaderDnrRulesDetailed(
         condition: {
           ...baseCondition,
           regexFilter,
+          ...(excludedRequestDomains.length > 0 ? { excludedRequestDomains } : {}),
         },
       });
     }
@@ -244,9 +252,21 @@ export function compileHeaderDnrRules(
   return compileHeaderDnrRulesDetailed(state, options).map((entry) => entry.rule);
 }
 
+function matchesExcludedRequestDomains(
+  domains: readonly string[] | undefined,
+  hostname: string,
+): boolean {
+  if (domains === undefined || domains.length === 0) return false;
+  const lower = hostname.toLowerCase();
+  return domains.some((domain) => {
+    const target = domain.toLowerCase();
+    return lower === target || lower.endsWith(`.${target}`);
+  });
+}
+
 /**
  * Evaluates which request headers Chrome DNR will inject for a concrete HTTP(S) URL,
- * using the exact compiled rule precedence (including `allow` exclusion semantics).
+ * using the exact compiled rule precedence (including `excludedRequestDomains` and `allow`).
  */
 export function evaluateRequestHeadersForUrl(
   state: RequestHeadersState,
@@ -254,9 +274,11 @@ export function evaluateRequestHeadersForUrl(
 ): UrlEvaluationResult {
   const trimmedUrl = url.trim();
   let validUrl: boolean;
+  let hostname = '';
   try {
     const parsed = new URL(trimmedUrl);
     validUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    hostname = parsed.hostname;
   } catch {
     validUrl = false;
   }
@@ -288,6 +310,7 @@ export function evaluateRequestHeadersForUrl(
       (entry) =>
         entry.rule.action.type === 'modifyHeaders' &&
         entry.rule.priority > highestMatchingAllowPriority &&
+        !matchesExcludedRequestDomains(entry.rule.condition.excludedRequestDomains, hostname) &&
         matchesCompiledRegex(entry.rule.condition.regexFilter, trimmedUrl),
     )
     .sort((left, right) => left.rule.priority - right.rule.priority);

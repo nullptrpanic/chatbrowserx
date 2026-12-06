@@ -24,23 +24,24 @@ for (const reasoningEffort of ['low', 'max', 'ultra']) {
       await panel.reload();
       await panel.getByRole('button', { name: 'Settings', exact: true }).click();
       const modelPicker = panel.getByRole('combobox', { name: 'Model', exact: true });
-      await modelPicker.selectOption({ label: 'Custom model…' });
+      await modelPicker.click();
+      await panel.getByRole('option', { name: 'Custom model…', exact: true }).click();
       await panel
         .getByRole('textbox', { name: 'Custom model', exact: true })
         .fill('custom/model:latest');
-      await panel
-        .getByRole('combobox', { name: 'Reasoning effort', exact: true })
-        .selectOption(reasoningEffort);
+      await panel.getByRole('combobox', { name: 'Reasoning effort', exact: true }).click();
+      await panel.getByRole('option', { name: reasoningEffort, exact: true }).click();
       await panel.getByRole('button', { name: 'Save settings', exact: true }).click();
       await expect(panel.getByText('Settings saved', { exact: true })).toBeVisible();
       await panel.reload();
       await panel.getByRole('button', { name: 'Settings', exact: true }).click();
-      await expect(panel.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue(
+      await expect(panel.getByRole('combobox', { name: 'Model', exact: true })).toHaveAttribute(
+        'data-value',
         'custom/model:latest',
       );
       await expect(
         panel.getByRole('combobox', { name: 'Reasoning effort', exact: true }),
-      ).toHaveValue(reasoningEffort);
+      ).toHaveAttribute('data-value', reasoningEffort);
 
       const requests: unknown[] = [];
       await context.route('https://chatgpt.com/backend-api/codex/responses', async (route) => {

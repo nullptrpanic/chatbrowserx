@@ -206,8 +206,8 @@ describe('RequestHeadersView & TopBar integration', () => {
     expect(screen.getByText('命中 2 条 Header')).toBeVisible();
     expect(screen.getByText(/X-Env: staging \| Authorization: \[REDACTED\]/)).toBeVisible();
 
-    // Switching a header row via custom CompactSelect to "删除" hides its Value input and previews `-HeaderName`.
-    const opTriggers = screen.getAllByRole('button', { name: '请求头操作' });
+    // Switching a header row via shared SelectMenu to "删除" hides its Value input and previews `-HeaderName`.
+    const opTriggers = screen.getAllByRole('combobox', { name: '请求头操作' });
     const firstTrigger = opTriggers[0];
     expect(opTriggers).toHaveLength(2);
     if (firstTrigger === undefined) throw new Error('Expected header operation dropdown trigger');
@@ -218,8 +218,8 @@ describe('RequestHeadersView & TopBar integration', () => {
     });
     expect(screen.getByText(/-X-Env \| Authorization: \[REDACTED\]/)).toBeVisible();
 
-    // Custom CompactSelect works for URL filter mode (包含 / 排除) as well.
-    const filterModeTrigger = screen.getByRole('button', { name: 'URL Filters' });
+    // Shared SelectMenu works for URL filter mode (包含 / 排除) as well.
+    const filterModeTrigger = screen.getByRole('combobox', { name: 'URL Filters' });
     expect(filterModeTrigger).toHaveTextContent('包含');
     await user.click(filterModeTrigger);
     await user.click(screen.getByRole('option', { name: '排除' }));
@@ -285,6 +285,27 @@ describe('RequestHeadersView & TopBar integration', () => {
     await waitFor(() => {
       expect(screen.queryByRole('tab', { name: /Canary Copy/ })).not.toBeInTheDocument();
     });
+
+    // Reorder Canary left (ahead of Profile 1) so Profile 1 now overrides Canary on X-Env.
+    await user.click(screen.getByRole('tab', { name: /Canary/ }));
+    await user.click(screen.getByRole('button', { name: '左移（降低优先级）' }));
+    await waitFor(() => {
+      expect(screen.getByText(/X-Env: staging/)).toBeVisible();
+    });
+
+    // 2-step clear rules: cancel keeps rules, confirm clears all headers and filters.
+    await user.click(screen.getByRole('button', { name: '清空规则' }));
+    expect(screen.getByRole('button', { name: '确认清空' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('button', { name: '确认清空' })).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('X-Env')).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: '清空规则' }));
+    await user.click(screen.getByRole('button', { name: '确认清空' }));
+    await waitFor(() => {
+      expect(screen.queryByDisplayValue('X-Env')).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/已同步/)).toBeVisible();
   });
 
   it('pauses globally from TopBar, reflects paused badge in conversation view, and live-syncs AI updates', async () => {
@@ -357,5 +378,31 @@ describe('RequestHeadersView & TopBar integration', () => {
     );
     // Draft profile remains visible so the user can correct or retry.
     expect(screen.getByRole('tab', { name: /Profile 2/ })).toBeVisible();
+  });
+
+  it('hides the TopBar pause badge when globally paused with zero active headers', async () => {
+    const harness = createHarness({
+      paused: true,
+      profiles: [
+        {
+          id: 'p_empty',
+          name: 'Profile 1',
+          enabled: true,
+          headers: [],
+          filters: [],
+        },
+      ],
+    });
+
+    render(
+      <App
+        runtimePort={harness.runtimePort}
+        environment={harness.environment}
+        attachmentClient={harness.attachments}
+      />,
+    );
+
+    const entryButton = await screen.findByRole('button', { name: '请求头改包' });
+    expect(entryButton.textContent).not.toContain('Ⅱ');
   });
 });

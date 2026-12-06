@@ -180,6 +180,7 @@ export const pageCommandSchema: z.ZodType<PageCommand> = z.discriminatedUnion('t
             ].some((prefix) => value.startsWith(prefix)),
           ),
         alt: z.string().max(500),
+        language: z.enum(['zh-CN', 'en', 'ja']).optional(),
       })
       .strict(),
   ),

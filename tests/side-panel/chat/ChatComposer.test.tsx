@@ -140,6 +140,7 @@ describe('ChatComposer', () => {
       />,
     );
 
+    expect(screen.getByText('引用 ChatBrowserX')).toBeVisible();
     expect(screen.getByText('目标回答的完整内容')).toBeVisible();
     await user.click(screen.getByRole('button', { name: '发送' }));
 
@@ -148,6 +149,45 @@ describe('ChatComposer', () => {
       taskId: 'task_target',
     });
     expect(onCancelReply).toHaveBeenCalledOnce();
+  });
+
+  it('shows the user author label when quoting a previous user message', () => {
+    const client = {
+      submit: vi.fn(async () => undefined),
+      captureScreenshot: vi.fn(async () => null),
+      cancelTask: vi.fn(async () => undefined),
+    } as unknown as PanelClient;
+
+    render(
+      <ChatComposer
+        client={client}
+        attachments={{
+          addFiles: vi.fn(async () => []),
+          get: vi.fn(async () => undefined),
+        }}
+        text=""
+        running={false}
+        taskLocked={false}
+        hasToken
+        replyTarget={{
+          id: 'user_target',
+          taskId: 'task_target',
+          role: 'user',
+          status: 'complete',
+          text: '之前提过的问题',
+          attachmentIds: [],
+          createdAt: 900,
+          updatedAt: 900,
+        }}
+        t={createTranslator('zh-CN')}
+        onTextChange={vi.fn()}
+        onCancelReply={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('引用 你')).toBeVisible();
+    expect(screen.getByText('之前提过的问题')).toBeVisible();
   });
 
   it('keeps the reply selection when sending fails', async () => {

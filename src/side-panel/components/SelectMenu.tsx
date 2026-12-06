@@ -1,31 +1,48 @@
 import { Check, ChevronDown } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-export interface CompactSelectOption<T extends string> {
+export interface SelectMenuOption<T extends string> {
   readonly value: T;
   readonly label: string;
   readonly tone?: 'default' | 'danger';
 }
 
-export interface CompactSelectProps<T extends string> {
+export interface SelectMenuProps<T extends string> {
+  readonly id?: string | undefined;
   readonly value: T;
-  readonly options: readonly CompactSelectOption<T>[];
-  readonly label: string;
+  readonly options: readonly SelectMenuOption<T>[];
+  readonly label?: string | undefined;
+  readonly labelledBy?: string | undefined;
+  readonly variant?: 'compact' | 'field';
+  readonly disabled?: boolean | undefined;
   readonly onChange: (value: T) => void;
 }
 
-/** Custom Graphite-styled compact dropdown replacing bulky native OS `<select>` elements. */
-export function CompactSelect<T extends string>({
+/** Shared Graphite-styled custom dropdown replacing bulky native OS `<select>` menus. */
+export function SelectMenu<T extends string>({
+  id,
   value,
   options,
   label,
+  labelledBy,
+  variant = 'compact',
+  disabled = false,
   onChange,
-}: CompactSelectProps<T>) {
+}: SelectMenuProps<T>) {
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listboxId = useId();
   const selected = options.find((option) => option.value === value) ?? options[0];
+
+  useLayoutEffect(() => {
+    if (!open || triggerRef.current === null) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    setOpenUp(spaceBelow < 180 && spaceAbove > spaceBelow);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -53,12 +70,17 @@ export function CompactSelect<T extends string>({
   if (selected === undefined) return null;
 
   return (
-    <div className="headers-select" ref={rootRef}>
+    <div className={`cbx-select is-${variant}`} ref={rootRef}>
       <button
         ref={triggerRef}
+        id={id}
         type="button"
-        className={`headers-select-trigger${selected.tone === 'danger' ? ' is-danger' : ''}${open ? ' is-open' : ''}`}
+        role="combobox"
+        disabled={disabled}
+        data-value={value}
+        className={`cbx-select-trigger is-${variant}${selected.tone === 'danger' ? ' is-danger' : ''}${open ? ' is-open' : ''}`}
         aria-label={label}
+        aria-labelledby={labelledBy}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
@@ -73,16 +95,22 @@ export function CompactSelect<T extends string>({
           }
         }}
       >
-        <span className="headers-select-value">{selected.label}</span>
+        <span className="cbx-select-value">{selected.label}</span>
         <ChevronDown
-          className="headers-select-chevron"
-          size={11}
-          strokeWidth={2}
+          className="cbx-select-chevron"
+          size={variant === 'field' ? 14 : 11}
+          strokeWidth={variant === 'field' ? 1.85 : 2}
           aria-hidden="true"
         />
       </button>
       {open ? (
-        <div id={listboxId} role="listbox" aria-label={label} className="headers-select-menu">
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label={label}
+          aria-labelledby={labelledBy}
+          className={`cbx-select-menu is-${variant}${openUp ? ' is-up' : ''}`}
+        >
           {options.map((option) => {
             const isSelected = option.value === value;
             return (
@@ -91,14 +119,14 @@ export function CompactSelect<T extends string>({
                 type="button"
                 role="option"
                 aria-selected={isSelected}
-                className={`headers-select-option${option.tone === 'danger' ? ' is-danger' : ''}${isSelected ? ' is-selected' : ''}`}
+                className={`cbx-select-option${option.tone === 'danger' ? ' is-danger' : ''}${isSelected ? ' is-selected' : ''}`}
                 onClick={() => {
                   setOpen(false);
                   if (option.value !== value) onChange(option.value);
                   triggerRef.current?.focus();
                 }}
               >
-                <span>{option.label}</span>
+                <span className="cbx-select-option-label">{option.label}</span>
                 {isSelected ? <Check size={12} strokeWidth={2} aria-hidden="true" /> : null}
               </button>
             );

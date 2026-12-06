@@ -1,6 +1,8 @@
 import {
   AlertCircle,
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
@@ -31,7 +33,7 @@ import {
 } from '../../headers/header-types';
 import { compileUrlPattern, urlPatternForPageUrl } from '../../headers/url-pattern';
 import type { Translator } from '../../shared/i18n/i18n';
-import { CompactSelect, type CompactSelectOption } from './CompactSelect';
+import { SelectMenu, type SelectMenuOption } from '../components/SelectMenu';
 import type { RequestHeadersController } from './use-request-headers';
 
 export interface RequestHeadersViewProps {
@@ -103,16 +105,18 @@ function GroupCheckbox({ checked, indeterminate, disabled, label, onChange }: Gr
 
 /** Renders the Request Headers management view in the native Graphite settings style. */
 export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHeadersViewProps) {
-  const { state, selectedProfileId, loading, loadFailed, saveError } = controller;
+  const { state, selectedProfileId, loading, loadFailed, saveError, saveStatus } = controller;
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmClearId, setConfirmClearId] = useState<string | null>(null);
   const [revealedIds, setRevealedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [testUrl, setTestUrl] = useState(() => defaultTestUrl(currentPageUrl));
   const [testUrlTouched, setTestUrlTouched] = useState(false);
 
   const renameInputRef = useRef<HTMLInputElement>(null);
   const deleteConfirmRef = useRef<HTMLDivElement>(null);
+  const clearConfirmRef = useRef<HTMLDivElement>(null);
 
   const selectedProfile = useMemo(() => {
     if (state === null || state.profiles.length === 0) return null;
@@ -138,6 +142,7 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
   useEffect(() => {
     setEditingName(false);
     setConfirmDeleteId(null);
+    setConfirmClearId(null);
     setRevealedIds(new Set());
   }, [selectedProfile?.id]);
 
@@ -149,16 +154,23 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
     }
   }, [editingName]);
 
-  // Dismiss 2-step delete confirmation on Escape or outside click.
+  // Dismiss 2-step delete / clear confirmations on Escape or outside click.
   useEffect(() => {
-    if (confirmDeleteId === null) return;
+    if (confirmDeleteId === null && confirmClearId === null) return;
     function handleKeyDown(event: KeyboardEvent): void {
-      if (event.key === 'Escape') setConfirmDeleteId(null);
+      if (event.key === 'Escape') {
+        setConfirmDeleteId(null);
+        setConfirmClearId(null);
+      }
     }
     function handlePointerDown(event: PointerEvent): void {
       const target = event.target;
-      if (target instanceof Node && !deleteConfirmRef.current?.contains(target)) {
+      if (!(target instanceof Node)) return;
+      if (confirmDeleteId !== null && !deleteConfirmRef.current?.contains(target)) {
         setConfirmDeleteId(null);
+      }
+      if (confirmClearId !== null && !clearConfirmRef.current?.contains(target)) {
+        setConfirmClearId(null);
       }
     }
     document.addEventListener('keydown', handleKeyDown);
@@ -167,7 +179,7 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('pointerdown', handlePointerDown);
     };
-  }, [confirmDeleteId]);
+  }, [confirmClearId, confirmDeleteId]);
 
   const evaluation = useMemo(
     () =>
@@ -201,6 +213,10 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
   if (state === null) return null;
 
   const profiles = state.profiles;
+  const selectedProfileIndex =
+    selectedProfile === null
+      ? -1
+      : profiles.findIndex((profile) => profile.id === selectedProfile.id);
   const activeHeaders = selectedProfile === null ? 0 : countActiveHeaders(selectedProfile);
   const activeFilters = selectedProfile === null ? 0 : countActiveFilters(selectedProfile);
   const allHeadersChecked =
@@ -220,11 +236,11 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
     !allFiltersChecked &&
     selectedProfile.filters.some((filter) => filter.enabled);
 
-  const headerOperationOptions: readonly CompactSelectOption<RequestHeaderOperation>[] = [
+  const headerOperationOptions: readonly SelectMenuOption<RequestHeaderOperation>[] = [
     { value: 'set', label: t('headersOpSet') },
     { value: 'remove', label: t('headersOpRemove'), tone: 'danger' },
   ];
-  const filterModeOptions: readonly CompactSelectOption<UrlFilterMode>[] = [
+  const filterModeOptions: readonly SelectMenuOption<UrlFilterMode>[] = [
     { value: 'include', label: t('headersFilterInclude') },
     { value: 'exclude', label: t('headersFilterExclude'), tone: 'danger' },
   ];
@@ -266,7 +282,15 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
         {/* Native View Heading (matches SettingsView & HistoryView) */}
         <div className="view-heading">
           <div>
-            <span className="eyebrow">{t('brand')}</span>
+            <span className="eyebrow">
+              {t('brand')}
+              {saveStatus === 'saving' || saveStatus === 'saved' ? (
+                <span className={`headers-sync-status is-${saveStatus}`} role="status">
+                  {' · '}
+                  {t(saveStatus === 'saving' ? 'headersSaving' : 'headersSaved')}
+                </span>
+              ) : null}
+            </span>
             <h1 id="headers-title">{t('headersTitle')}</h1>
           </div>
           <div className="headers-heading-actions">
@@ -415,6 +439,33 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
                     </>
                   ) : (
                     <>
+                      {profiles.length > 1 ? (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={t('headersMoveLeft')}
+                            title={t('headersMoveLeft')}
+                            disabled={selectedProfileIndex <= 0}
+                            onClick={() => controller.moveProfile(selectedProfile.id, -1)}
+                          >
+                            <ChevronLeft size={14} strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button"
+                            aria-label={t('headersMoveRight')}
+                            title={t('headersMoveRight')}
+                            disabled={
+                              selectedProfileIndex < 0 ||
+                              selectedProfileIndex >= profiles.length - 1
+                            }
+                            onClick={() => controller.moveProfile(selectedProfile.id, 1)}
+                          >
+                            <ChevronRight size={14} strokeWidth={1.75} />
+                          </button>
+                        </>
+                      ) : null}
                       <button
                         type="button"
                         className="icon-button"
@@ -430,7 +481,10 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
                         className="history-delete"
                         aria-label={t('headersDeleteProfile')}
                         title={t('headersDeleteProfile')}
-                        onClick={() => setConfirmDeleteId(selectedProfile.id)}
+                        onClick={() => {
+                          setConfirmClearId(null);
+                          setConfirmDeleteId(selectedProfile.id);
+                        }}
                       >
                         <Trash2 size={14} strokeWidth={1.75} />
                       </button>
@@ -521,7 +575,7 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
                                   )
                                 }
                               />
-                              <CompactSelect
+                              <SelectMenu
                                 value={header.operation}
                                 options={headerOperationOptions}
                                 label={t('headersHeaderOperation')}
@@ -685,7 +739,7 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
                                   )
                                 }
                               />
-                              <CompactSelect
+                              <SelectMenu
                                 value={filter.mode}
                                 options={filterModeOptions}
                                 label={t('headersUrlFilters')}
@@ -757,16 +811,47 @@ export function RequestHeadersView({ controller, currentPageUrl, t }: RequestHea
                   >
                     <Filter size={13} strokeWidth={1.75} /> {t('headersAddFilter')}
                   </button>
-                  <button
-                    type="button"
-                    className="headers-quick-clear"
-                    disabled={
-                      selectedProfile.headers.length === 0 && selectedProfile.filters.length === 0
-                    }
-                    onClick={() => controller.clearProfileRules(selectedProfile.id)}
-                  >
-                    {t('headersClearRules')}
-                  </button>
+                  <div className="headers-clear-confirm" ref={clearConfirmRef}>
+                    {confirmClearId === selectedProfile.id ? (
+                      <>
+                        <button
+                          type="button"
+                          className="history-cancel-confirm"
+                          aria-label={t('cancelAction')}
+                          title={t('cancelAction')}
+                          onClick={() => setConfirmClearId(null)}
+                        >
+                          <X size={13} strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          className="history-delete is-confirming"
+                          onClick={() => {
+                            const idToClear = selectedProfile.id;
+                            setConfirmClearId(null);
+                            controller.clearProfileRules(idToClear);
+                          }}
+                        >
+                          {t('confirmClearConversation')}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="headers-quick-clear"
+                        disabled={
+                          selectedProfile.headers.length === 0 &&
+                          selectedProfile.filters.length === 0
+                        }
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          setConfirmClearId(selectedProfile.id);
+                        }}
+                      >
+                        {t('headersClearRules')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </>
             ) : null}

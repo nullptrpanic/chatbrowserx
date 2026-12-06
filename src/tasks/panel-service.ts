@@ -92,7 +92,14 @@ export interface PanelServiceDependencies {
     contains(permissions: { readonly origins: readonly string[] }): Promise<boolean>;
   };
   readonly imagePreview: {
-    open(tabId: number, preview: { readonly src: string; readonly alt: string }): Promise<void>;
+    open(
+      tabId: number,
+      preview: {
+        readonly src: string;
+        readonly alt: string;
+        readonly language?: 'zh-CN' | 'en' | 'ja' | undefined;
+      },
+    ): Promise<void>;
   };
   readonly clock: Clock;
   readonly ids: IdGenerator;
@@ -481,7 +488,7 @@ export class PanelService {
     });
   }
 
-  /** Resolves one client-supplied lookup hint to a bounded canonical assistant reply reference. */
+  /** Resolves one client-supplied lookup hint to a bounded canonical message quote reference. */
   async #readReplyReference(
     conversationId: string,
     input: { readonly messageId: string; readonly taskId: string },
@@ -504,7 +511,7 @@ export class PanelService {
       target.taskId !== taskId ||
       target.conversationId !== conversationId ||
       target.kind !== 'conversation' ||
-      target.role !== 'assistant' ||
+      (target.role !== 'assistant' && target.role !== 'user') ||
       target.status === 'streaming' ||
       (target.text.length === 0 && target.attachmentIds.length === 0)
     ) {
@@ -513,6 +520,7 @@ export class PanelService {
     return {
       messageId: target.id,
       taskId: target.taskId,
+      role: target.role,
       excerpt: target.text.slice(0, 1_000),
       attachmentCount: target.attachmentIds.length,
       createdAt: target.createdAt,
@@ -576,10 +584,16 @@ export class PanelService {
     ) {
       throw new Error('Image preview attachment is invalid.');
     }
-    const bytes = new Uint8Array(await attachment.blob.arrayBuffer());
+    const [bytes, appSettings] = await Promise.all([
+      attachment.blob.arrayBuffer().then((buffer) => new Uint8Array(buffer)),
+      this.#dependencies.settings.get().catch(() => null),
+    ]);
+    const language =
+      appSettings !== null && appSettings.language !== 'system' ? appSettings.language : undefined;
     await this.#dependencies.imagePreview.open(tabId, {
       src: `data:${mimeType};base64,${bytesToBase64(bytes)}`,
       alt: (attachment.fileName ?? 'Image preview').slice(0, 500),
+      ...(language === undefined ? {} : { language }),
     });
     return { opened: true };
   }

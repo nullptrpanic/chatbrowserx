@@ -1,4 +1,4 @@
-import { Check, Copy, Eraser, ExternalLink, Globe2, Reply } from 'lucide-react';
+import { Check, Copy, Eraser, ExternalLink, Globe2, Quote } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import type { Translator } from '../../shared/i18n/i18n';
 import type {
@@ -160,7 +160,7 @@ export const MessageItem = memo(function MessageItem({
   const canClearTaskContext =
     message.role === 'assistant' && taskInteractive && task?.status === 'cancelled';
   const canReply =
-    message.role === 'assistant' &&
+    (message.role === 'assistant' || message.role === 'user') &&
     message.status !== 'streaming' &&
     (message.text.length > 0 || message.attachmentIds.length > 0) &&
     onReply !== undefined;
@@ -206,7 +206,9 @@ export const MessageItem = memo(function MessageItem({
         </header>
         {message.replyTo === undefined ? null : (
           <div className="message-reply-reference">
-            <span>{t('assistantMessage')}</span>
+            <span>
+              {message.replyTo.role === 'user' ? t('userMessage') : t('assistantMessage')}
+            </span>
             <p>
               {message.replyTo.excerpt.length > 0
                 ? message.replyTo.excerpt
@@ -297,7 +299,7 @@ export const MessageItem = memo(function MessageItem({
             </button>
             {canReply ? (
               <button type="button" aria-pressed={replyActive} onClick={() => onReply(message)}>
-                <Reply size={13} />
+                <Quote size={13} />
                 {t('reply')}
               </button>
             ) : null}

@@ -18,8 +18,15 @@
   --cbx-accent: light-dark(#4c5be8, #7f8dff);
   --cbx-accent-hover: light-dark(#3c4bd6, #98a4ff);
   --cbx-accent-soft: light-dark(#eef0ff, #1f2440);
-  --cbx-user-surface: light-dark(#e9ecf3, #222836);
-  --cbx-user-border: light-dark(#dce1ec, #30384b);
+  --cbx-user-surface: light-dark(#eef1ff, #1c223d);
+  --cbx-user-border: light-dark(#d6defc, #2f3966);
+  --cbx-user-muted: light-dark(#424d78, #b5c0ee);
+  --cbx-user-faint: light-dark(#626d96, #8694c9);
+  --cbx-user-hover: light-dark(rgba(76, 91, 232, 0.08), rgba(127, 141, 255, 0.14));
+  --cbx-user-chip-bg: light-dark(rgba(255, 255, 255, 0.88), rgba(11, 14, 28, 0.48));
+  --cbx-user-chip-hover: light-dark(#ffffff, rgba(11, 14, 28, 0.68));
+  --cbx-user-chip-border: light-dark(rgba(76, 91, 232, 0.18), rgba(127, 141, 255, 0.24));
+  --cbx-user-link: light-dark(#3c4bd6, #98a4ff);
   --cbx-reply-bg: light-dark(#f3f5f9, #1b202b);
   --cbx-code-bg: light-dark(#f6f8fb, #111620);
   --cbx-code-header: light-dark(#edf0f5, #171e2b);

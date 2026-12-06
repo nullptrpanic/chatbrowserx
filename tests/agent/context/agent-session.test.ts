@@ -839,4 +839,84 @@ describe('conversation model window', () => {
     expect(JSON.stringify(continued.items).match(/Task page context:/g)).toHaveLength(1);
     expect(continued.admittedEventIds).toEqual(['ev_cancel_1', 'ev_cancel_2']);
   });
+
+  it('admits a quoted historical user message with user role metadata and rejects mismatched roles', () => {
+    const olderTask: Task = {
+      ...task,
+      id: 'task_older',
+      status: 'completed',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const currentTask: Task = {
+      ...task,
+      id: 'task_current',
+      createdAt: 10,
+      updatedAt: 10,
+    };
+    const quotedUserMessage: MessageRecord = {
+      ...message('msg_user_old'),
+      taskId: olderTask.id,
+      role: 'user',
+      text: 'Check the staging headers.',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const followUp: MessageRecord = {
+      ...message('msg_user_new'),
+      taskId: currentTask.id,
+      role: 'user',
+      text: 'Do that for production too.',
+      replyTo: {
+        messageId: quotedUserMessage.id,
+        taskId: olderTask.id,
+        role: 'user',
+        excerpt: quotedUserMessage.text,
+        attachmentCount: 0,
+        createdAt: quotedUserMessage.createdAt,
+      },
+      createdAt: 10,
+      updatedAt: 10,
+    };
+
+    const sessionForCurrent: AgentSession = { ...empty, taskId: currentTask.id };
+    const admitted = admitSessionMessages(
+      sessionForCurrent,
+      currentTask,
+      [followUp],
+      [quotedUserMessage, followUp],
+      [olderTask, currentTask],
+    );
+    const replyText =
+      admitted.items[0]?.type === 'message' &&
+      Array.isArray(admitted.items[0].content) &&
+      admitted.items[0].content[0]?.type === 'input_text'
+        ? admitted.items[0].content[0].text
+        : '';
+    expect(replyText).toContain('historical user message');
+    expect(replyText).toContain('"targetRole":"user"');
+    expect(replyText).toContain('Check the staging headers.');
+
+    const mismatchedRole: MessageRecord = {
+      ...followUp,
+      id: 'msg_user_bad_role',
+      replyTo: {
+        messageId: quotedUserMessage.id,
+        taskId: olderTask.id,
+        role: 'assistant',
+        excerpt: quotedUserMessage.text,
+        attachmentCount: 0,
+        createdAt: quotedUserMessage.createdAt,
+      },
+    };
+    expect(() =>
+      admitSessionMessages(
+        sessionForCurrent,
+        currentTask,
+        [mismatchedRole],
+        [quotedUserMessage, mismatchedRole],
+        [olderTask, currentTask],
+      ),
+    ).toThrow('Task reply reference is invalid.');
+  });
 });

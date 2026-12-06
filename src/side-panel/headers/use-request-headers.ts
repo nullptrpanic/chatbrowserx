@@ -13,6 +13,7 @@ import {
 } from '../../headers/header-types';
 
 const SAVE_DEBOUNCE_MS = 250;
+const SAVED_BADGE_DURATION_MS = 2_000;
 
 function nextId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -59,10 +60,12 @@ export interface RequestHeadersController {
   readonly loadFailed: boolean;
   readonly saveError: string | null;
   readonly saving: boolean;
+  readonly saveStatus: 'idle' | 'saving' | 'saved' | 'error';
   readonly reload: () => void;
   readonly selectProfile: (profileId: string) => void;
   readonly toggleGlobalPaused: () => void;
   readonly addProfile: () => void;
+  readonly moveProfile: (profileId: string, direction: -1 | 1) => void;
   readonly toggleProfileEnabled: (profileId: string) => void;
   readonly renameProfile: (profileId: string, name: string) => void;
   readonly duplicateProfile: (profileId: string) => void;
@@ -112,10 +115,12 @@ export function useRequestHeaders({
   const [loadFailed, setLoadFailed] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
 
   const mountedRef = useRef(true);
   const latestStateRef = useRef<RequestHeadersState | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyRef = useRef(false);
   const inFlightSaveCountRef = useRef(0);
   const hasSaveErrorRef = useRef(false);
@@ -131,6 +136,10 @@ export function useRequestHeaders({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (savedBadgeTimerRef.current !== null) {
+        clearTimeout(savedBadgeTimerRef.current);
+        savedBadgeTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -175,7 +184,12 @@ export function useRequestHeaders({
       dirtyRef.current = false;
       inFlightSaveCountRef.current += 1;
       if (mountedRef.current) {
+        if (savedBadgeTimerRef.current !== null) {
+          clearTimeout(savedBadgeTimerRef.current);
+          savedBadgeTimerRef.current = null;
+        }
         setSaving(true);
+        setSaveStatus('saving');
         setSaveError(null);
       }
       void onSaveRef
@@ -189,6 +203,14 @@ export function useRequestHeaders({
             setState(saved);
             syncSelectedProfile(saved);
             setSaveError(null);
+            setSaveStatus('saved');
+            if (savedBadgeTimerRef.current !== null) clearTimeout(savedBadgeTimerRef.current);
+            savedBadgeTimerRef.current = setTimeout(() => {
+              savedBadgeTimerRef.current = null;
+              if (mountedRef.current) {
+                setSaveStatus((current) => (current === 'saved' ? 'idle' : current));
+              }
+            }, SAVED_BADGE_DURATION_MS);
           }
           if (inFlightSaveCountRef.current === 0) setSaving(false);
         })
@@ -200,6 +222,7 @@ export function useRequestHeaders({
             setSaveError(
               error instanceof Error ? error.message : 'Failed to save request headers.',
             );
+            setSaveStatus('error');
           }
           if (inFlightSaveCountRef.current === 0) setSaving(false);
         });
@@ -307,6 +330,24 @@ export function useRequestHeaders({
     setSelectedProfileId(created.id);
     commitState({ ...current, profiles: [...current.profiles, created] }, true);
   }, [commitState]);
+
+  const moveProfile = useCallback(
+    (profileId: string, direction: -1 | 1) => {
+      const current = latestStateRef.current;
+      if (current === null) return;
+      const index = current.profiles.findIndex((profile) => profile.id === profileId);
+      const targetIndex = index + direction;
+      if (index < 0 || targetIndex < 0 || targetIndex >= current.profiles.length) return;
+      const profiles = [...current.profiles];
+      const moved = profiles[index];
+      const swapped = profiles[targetIndex];
+      if (moved === undefined || swapped === undefined) return;
+      profiles[index] = swapped;
+      profiles[targetIndex] = moved;
+      commitState({ ...current, profiles }, true);
+    },
+    [commitState],
+  );
 
   const toggleProfileEnabled = useCallback(
     (profileId: string) => {
@@ -547,10 +588,12 @@ export function useRequestHeaders({
     loadFailed,
     saveError,
     saving,
+    saveStatus,
     reload,
     selectProfile,
     toggleGlobalPaused,
     addProfile,
+    moveProfile,
     toggleProfileEnabled,
     renameProfile,
     duplicateProfile,

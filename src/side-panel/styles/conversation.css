@@ -125,11 +125,82 @@
 }
 
 .message-user .message-bubble {
-  padding: 9px 12px;
+  padding: 10px 13px 8px;
   border: 1px solid var(--cbx-user-border);
   border-radius: 14px 14px 4px 14px;
   background: var(--cbx-user-surface);
   box-shadow: var(--cbx-card-shadow);
+}
+
+.message-user .message-meta {
+  color: var(--cbx-user-faint);
+}
+
+.message-user .message-meta > span {
+  color: var(--cbx-user-muted);
+}
+
+.message-user .message-meta .message-source-page {
+  border-color: var(--cbx-user-chip-border);
+  color: var(--cbx-user-muted);
+  background: var(--cbx-user-chip-bg);
+}
+
+.message-user .message-meta .message-source-page:hover {
+  border-color: var(--cbx-user-chip-border);
+  color: var(--cbx-text);
+  background: var(--cbx-user-chip-hover);
+}
+
+.message-user .message-source-icon,
+.message-user .message-source-external {
+  color: var(--cbx-user-faint);
+}
+
+.message-user .message-reply-reference {
+  border-left-color: var(--cbx-accent);
+  color: var(--cbx-user-muted);
+  background: var(--cbx-user-chip-bg);
+}
+
+.message-user .message-reply-reference span {
+  color: var(--cbx-accent);
+}
+
+.message-user .message-reply-reference small {
+  color: var(--cbx-user-faint);
+}
+
+.message-user .message-markdown .markdown-inline-code {
+  border-color: var(--cbx-user-chip-border);
+  background: var(--cbx-user-chip-bg);
+}
+
+.message-user .message-markdown a {
+  color: var(--cbx-user-link);
+}
+
+.message-user .message-markdown a:hover {
+  color: var(--cbx-user-link);
+  opacity: 0.82;
+}
+
+.message-user .message-actions button {
+  color: var(--cbx-user-faint);
+}
+
+.message-user .message-actions button:hover {
+  color: var(--cbx-text);
+  background: var(--cbx-user-hover);
+}
+
+.message-user .message-actions button[aria-pressed='true'] {
+  color: var(--cbx-accent);
+  background: var(--cbx-user-chip-bg);
+}
+
+.message-user .message-image-button {
+  border-color: var(--cbx-user-chip-border);
 }
 
 .message-assistant .message-bubble {
@@ -653,6 +724,7 @@
 .image-preview-toolbar {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
 }
 
 .image-preview-canvas {
@@ -663,11 +735,22 @@
   overflow: auto;
 }
 
+.image-preview-canvas.is-zoomed {
+  place-items: start center;
+}
+
 .image-preview-dialog img {
   max-width: 100%;
   max-height: calc(100vh - 84px);
   border-radius: 10px;
+  cursor: zoom-in;
   object-fit: contain;
+}
+
+.image-preview-dialog img.is-zoomed {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
 }
 
 .image-preview-close {

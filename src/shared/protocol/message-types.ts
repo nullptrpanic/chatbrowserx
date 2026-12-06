@@ -111,7 +111,10 @@ export type PageCommand =
     >
   | Message<'page.screenshot.select', Record<string, never>>
   | Message<'page.overlays.setHidden', { hidden: boolean }>
-  | Message<'page.imagePreview.open', { src: string; alt: string }>
+  | Message<
+      'page.imagePreview.open',
+      { src: string; alt: string; language?: 'zh-CN' | 'en' | 'ja' | undefined }
+    >
   | Message<'page.translation.toggle', TranslationLensOptions>
   | Message<'page.translation.selection.open', SelectionTranslationPageOptions>
   | Message<'page.translation.getState', Record<string, never>>

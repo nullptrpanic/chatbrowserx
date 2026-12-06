@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { IMAGE_POLICY } from '../../attachments/attachment-policy';
 import { ImagePreviewOverlay } from '../../page/image-preview/ImagePreviewOverlay';
 import { IndexedDbAttachmentRepository } from '../../persistence/attachment-repository';
 import { openChatBrowserDatabase } from '../../persistence/open-database';
+import { ChromeSettingsStore, DEFAULT_APP_SETTINGS } from '../../persistence/settings-store';
+import { createTranslator, resolveLanguage, type ResolvedLanguage } from '../../shared/i18n/i18n';
 
 const acceptedMimeTypes = new Set<string>(IMAGE_POLICY.acceptedMimeTypes);
 
@@ -35,8 +37,12 @@ function closePreviewTab(): void {
 }
 
 function ImagePreviewTabApp() {
+  const [language, setLanguage] = useState<ResolvedLanguage>(() =>
+    resolveLanguage('system', window.navigator.language),
+  );
   const [image, setImage] = useState<{ readonly src: string; readonly alt: string } | null>(null);
   const [missing, setMissing] = useState(false);
+  const t = useMemo(() => createTranslator(language), [language]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -44,6 +50,20 @@ function ImagePreviewTabApp() {
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void new ChromeSettingsStore()
+      .get()
+      .catch(() => DEFAULT_APP_SETTINGS)
+      .then((settings) => {
+        if (!active) return;
+        setLanguage(resolveLanguage(settings.language, window.navigator.language));
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -78,8 +98,7 @@ function ImagePreviewTabApp() {
           return;
         }
         objectUrl = URL.createObjectURL(record.blob);
-        const alt = (record.fileName ?? 'Image preview').slice(0, 500);
-        document.title = alt;
+        const alt = (record.fileName ?? '').trim().slice(0, 500);
         setImage({ src: objectUrl, alt });
       })
       .catch(() => {
@@ -91,11 +110,16 @@ function ImagePreviewTabApp() {
     };
   }, []);
 
+  useEffect(() => {
+    document.title = image !== null && image.alt.length > 0 ? image.alt : t('imagePreviewDialog');
+  }, [image, t]);
+
   if (image !== null) {
     return (
       <ImagePreviewOverlay
         src={image.src}
-        alt={image.alt}
+        alt={image.alt.length > 0 ? image.alt : t('imagePreviewDialog')}
+        language={language}
         view={window}
         onClose={closePreviewTab}
       />
@@ -113,7 +137,7 @@ function ImagePreviewTabApp() {
           font: '13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
         }}
       >
-        <p>Image preview unavailable.</p>
+        <p>{t('imagePreviewUnavailable')}</p>
       </main>
     );
   }

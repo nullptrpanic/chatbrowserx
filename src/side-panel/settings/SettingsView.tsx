@@ -7,6 +7,7 @@ import type {
   PanelSettingsSnapshot,
 } from '../../shared/protocol/panel-types';
 import type { SavePanelSettingsInput } from '../../tasks/panel-service';
+import { SelectMenu } from '../components/SelectMenu';
 import { SecretField } from './SecretField';
 
 export interface SettingsViewProps {
@@ -306,15 +307,21 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
         {activeTab === 'general' ? (
           <div id="general-settings-panel" className="settings-tab-panel" role="tabpanel">
             {providers.length > 1 ? (
-              <label className="form-field" htmlFor="model-provider">
-                <span>{t('modelProvider')}</span>
-                <select
+              <div className="form-field">
+                <label id="model-provider-label" htmlFor="model-provider">
+                  {t('modelProvider')}
+                </label>
+                <SelectMenu
                   id="model-provider"
+                  variant="field"
+                  labelledBy="model-provider-label"
                   value={providerId}
-                  onChange={(event) => {
-                    const selected = providers.find(
-                      (provider) => provider.id === event.target.value,
-                    );
+                  options={providers.map((provider) => ({
+                    value: provider.id,
+                    label: provider.name,
+                  }))}
+                  onChange={(nextProviderId) => {
+                    const selected = providers.find((provider) => provider.id === nextProviderId);
                     if (!selected) return;
                     const targetSupportsSandbox = selected.supportsSandboxSync ?? true;
                     const matchesSaved = selected.id === (settings.providerId ?? '');
@@ -366,14 +373,8 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                         }
                       });
                   }}
-                >
-                  {providers.map((provider) => (
-                    <option key={provider.id} value={provider.id}>
-                      {provider.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
             ) : null}
             {supportsSandboxSync ? (
               <fieldset className="form-field credential-source">
@@ -460,25 +461,25 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
               />
             )}
             {visibleModelIds.length > 0 ? (
-              <label className="form-field" htmlFor="model">
-                <span>{t('model')}</span>
-                <select
+              <div className="form-field">
+                <label id="model-label" htmlFor="model">
+                  {t('model')}
+                </label>
+                <SelectMenu
                   id="model"
+                  variant="field"
+                  labelledBy="model-label"
                   value={customModel ? '' : model}
-                  onChange={(event) => {
-                    const value = event.target.value;
+                  options={[
+                    ...visibleModelIds.map((id) => ({ value: id, label: id })),
+                    { value: '', label: t('customModelOption') },
+                  ]}
+                  onChange={(value) => {
                     setEditingCustomModel(value === '');
                     if (value) selectModel(value);
                   }}
-                >
-                  {visibleModelIds.map((id) => (
-                    <option key={id} value={id}>
-                      {id}
-                    </option>
-                  ))}
-                  <option value="">{t('customModelOption')}</option>
-                </select>
-              </label>
+                />
+              </div>
             ) : null}
             {visibleModelIds.length === 0 || customModel ? (
               <label className="form-field" htmlFor="custom-model">
@@ -501,20 +502,22 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                 <small role="status">{t('modelDiscoveryFailed')}</small>
               </div>
             ) : null}
-            <label className="form-field" htmlFor="reasoning-effort">
-              <span>{t('reasoningEffort')}</span>
+            <div className="form-field">
+              <label id="reasoning-effort-label" htmlFor="reasoning-effort">
+                {t('reasoningEffort')}
+              </label>
               {supportedEfforts?.length ? (
-                <select
+                <SelectMenu
                   id="reasoning-effort"
+                  variant="field"
+                  labelledBy="reasoning-effort-label"
                   value={reasoningEffort}
-                  onChange={(event) => setReasoningEffort(event.target.value)}
-                >
-                  {[...new Set([...supportedEfforts, reasoningEffort])].map((effort) => (
-                    <option key={effort} value={effort}>
-                      {effort}
-                    </option>
-                  ))}
-                </select>
+                  options={[...new Set([...supportedEfforts, reasoningEffort])].map((effort) => ({
+                    value: effort,
+                    label: effort,
+                  }))}
+                  onChange={(value) => setReasoningEffort(value)}
+                />
               ) : (
                 <input
                   id="reasoning-effort"
@@ -525,7 +528,7 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                   onChange={(event) => setReasoningEffort(event.target.value)}
                 />
               )}
-            </label>
+            </div>
             <label className="form-field" htmlFor="system-prompt">
               <span>{t('systemPrompt')}</span>
               <textarea
@@ -536,21 +539,24 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                 onChange={(event) => setSystemPrompt(event.target.value)}
               />
             </label>
-            <label className="form-field" htmlFor="language">
-              <span>{t('language')}</span>
-              <select
+            <div className="form-field">
+              <label id="language-label" htmlFor="language">
+                {t('language')}
+              </label>
+              <SelectMenu
                 id="language"
+                variant="field"
+                labelledBy="language-label"
                 value={language}
-                onChange={(event) =>
-                  setLanguage(event.target.value as PanelSettingsSnapshot['language'])
-                }
-              >
-                <option value="system">{t('languageSystem')}</option>
-                <option value="zh-CN">{t('languageChinese')}</option>
-                <option value="en">{t('languageEnglish')}</option>
-                <option value="ja">{t('languageJapanese')}</option>
-              </select>
-            </label>
+                options={[
+                  { value: 'system', label: t('languageSystem') },
+                  { value: 'zh-CN', label: t('languageChinese') },
+                  { value: 'en', label: t('languageEnglish') },
+                  { value: 'ja', label: t('languageJapanese') },
+                ]}
+                onChange={(value) => setLanguage(value as PanelSettingsSnapshot['language'])}
+              />
+            </div>
           </div>
         ) : (
           <div id="sandbox-settings-panel" className="settings-tab-panel" role="tabpanel">

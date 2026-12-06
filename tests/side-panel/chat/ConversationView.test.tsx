@@ -768,7 +768,7 @@ describe('ConversationView answer execution details', () => {
       />,
     );
 
-    await user.click(screen.getByRole('button', { name: '回复' }));
+    await user.click(screen.getByRole('button', { name: '引用' }));
     expect(onReply).toHaveBeenCalledWith(message);
   });
 

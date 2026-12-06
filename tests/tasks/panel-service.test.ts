@@ -147,7 +147,7 @@ function buildFixture() {
         model: 'gpt-5.6-terra',
         reasoningEffort: 'medium' as const,
         systemPrompt: '',
-        language: 'zh-CN' as const,
+        language: 'zh-CN' as 'system' | 'zh-CN' | 'en' | 'ja',
         sandboxServer: '',
       })),
       save: vi.fn<(next: AppSettings) => Promise<void>>(async () => undefined),
@@ -619,6 +619,7 @@ describe('PanelService', () => {
             replyTo: {
               messageId: target.id,
               taskId: target.taskId,
+              role: 'assistant',
               excerpt: target.text,
               attachmentCount: 1,
               createdAt: target.createdAt,
@@ -627,6 +628,68 @@ describe('PanelService', () => {
         }),
       }),
     );
+  });
+
+  it('persists a validated user quote reference and rejects system messages', async () => {
+    const fixture = buildFixture();
+    const userTarget: MessageRecord = {
+      id: 'message_user_old',
+      kind: 'conversation',
+      conversationId: fixture.conversation.id,
+      taskId: fixture.task.id,
+      role: 'user',
+      status: 'complete',
+      text: 'Earlier user question to quote.',
+      attachmentIds: [],
+      createdAt: 1_050,
+      updatedAt: 1_050,
+    };
+    const systemTarget: MessageRecord = {
+      ...userTarget,
+      id: 'message_system_old',
+      role: 'system',
+    };
+    fixture.dependencies.conversations.listTaskMessages.mockResolvedValue([
+      userTarget,
+      systemTarget,
+    ]);
+    const service = new PanelService(fixture.dependencies);
+
+    await service.submit({
+      tabId: 9,
+      conversationId: fixture.conversation.id,
+      text: 'Please re-run that earlier request.',
+      attachmentIds: [],
+      replyTo: { messageId: userTarget.id, taskId: userTarget.taskId },
+    });
+
+    expect(fixture.dependencies.agent.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'create',
+        submission: expect.objectContaining({
+          message: expect.objectContaining({
+            replyTo: {
+              messageId: userTarget.id,
+              taskId: userTarget.taskId,
+              role: 'user',
+              excerpt: userTarget.text,
+              attachmentCount: 0,
+              createdAt: userTarget.createdAt,
+            },
+          }),
+        }),
+      }),
+    );
+
+    await expect(
+      service.submit({
+        tabId: 9,
+        conversationId: fixture.conversation.id,
+        text: 'Cannot quote system messages.',
+        attachmentIds: [],
+        replyTo: { messageId: systemTarget.id, taskId: systemTarget.taskId },
+      }),
+    ).rejects.toThrow('Reply target is unavailable.');
   });
 
   it('continues the latest cancelled logical task with a new run', async () => {
@@ -1423,6 +1486,7 @@ describe('PanelService', () => {
     expect(fixture.dependencies.imagePreview.open).toHaveBeenCalledWith(9, {
       src: 'data:image/png;base64,cG5n',
       alt: 'photo.png',
+      language: 'zh-CN',
     });
   });
 
@@ -1446,6 +1510,26 @@ describe('PanelService', () => {
     expect(fixture.dependencies.imagePreview.open).toHaveBeenCalledWith(9, {
       src: 'data:image/png;base64,cG5n',
       alt: 'clip.png',
+      language: 'zh-CN',
+    });
+  });
+
+  it('omits language override when app language is set to system', async () => {
+    const fixture = buildFixture();
+    fixture.dependencies.settings.get.mockResolvedValueOnce({
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'medium',
+      systemPrompt: '',
+      language: 'system',
+      sandboxServer: '',
+    });
+    const service = new PanelService(fixture.dependencies);
+
+    await service.openImagePreview(9, 'attachment_1');
+
+    expect(fixture.dependencies.imagePreview.open).toHaveBeenCalledWith(9, {
+      src: 'data:image/png;base64,cG5n',
+      alt: 'photo.png',
     });
   });
 

@@ -231,6 +231,7 @@ export const panelSnapshotSchema: z.ZodType<PanelSnapshot> = z
               .object({
                 messageId: idSchema,
                 taskId: idSchema,
+                role: z.enum(['user', 'assistant']).optional(),
                 excerpt: z.string().max(1_000),
                 attachmentCount: z.number().int().nonnegative().max(64),
                 createdAt: timestampSchema,
