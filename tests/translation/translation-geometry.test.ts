@@ -3,6 +3,8 @@ import { createTranslationGeometry } from '../../src/page/translation/translatio
 
 afterEach(() => {
   document.body.replaceChildren();
+  document.documentElement.style.cssText = '';
+  document.body.style.cssText = '';
   vi.restoreAllMocks();
 });
 
@@ -98,5 +100,77 @@ it('clips overflow content at the padding box without clipping the native border
   expect(geometry.clip(box, text)).toEqual({
     kind: 'visible',
     rect: { x: 101, y: 201, width: 298, height: 38 },
+  });
+});
+
+it('uses viewport coordinates for scrolled root overflow instead of combining scrolled box origin with clientHeight', () => {
+  const html = document.documentElement;
+  html.style.cssText = 'overflow-x:hidden;overflow-y:auto';
+  vi.spyOn(html, 'getBoundingClientRect').mockReturnValue(new DOMRect(-200, -1850, 1280, 9390));
+  vi.spyOn(html, 'clientWidth', 'get').mockReturnValue(1280);
+  vi.spyOn(html, 'clientHeight', 'get').mockReturnValue(820);
+  Object.defineProperty(html, 'currentCSSZoom', { configurable: true, value: 1.5 });
+  try {
+    const el = surface();
+    el.getBoundingClientRect = () => new DOMRect(230, 345, 778, 130);
+    const geometry = createTranslationGeometry(window);
+    expect(geometry.facts(html).contentBox).toEqual({ x: 0, y: 0, width: 1280, height: 820 });
+    expect(geometry.clip({ x: 230, y: 345, width: 778, height: 130 }, el)).toEqual({
+      kind: 'visible',
+      rect: { x: 230, y: 345, width: 778, height: 130 },
+    });
+    expect(geometry.clip({ x: 1400, y: 345, width: 200, height: 130 }, el)).toEqual({
+      kind: 'hidden',
+      reason: 'empty-clip',
+    });
+  } finally {
+    delete (html as unknown as { currentCSSZoom?: number }).currentCSSZoom;
+  }
+});
+
+it('propagates body overflow to the viewport when root overflow is visible, and clips at body otherwise', () => {
+  const html = document.documentElement;
+  const body = document.body;
+  vi.spyOn(html, 'clientWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(html, 'clientHeight', 'get').mockReturnValue(600);
+  vi.spyOn(body, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -1800, 1000, 600));
+  vi.spyOn(body, 'clientWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(body, 'clientHeight', 'get').mockReturnValue(600);
+
+  body.style.cssText = 'overflow-x:hidden;overflow-y:auto';
+  const el = surface();
+  const propagated = createTranslationGeometry(window);
+  expect(propagated.clip({ x: 50, y: 250, width: 400, height: 100 }, el)).toEqual({
+    kind: 'visible',
+    rect: { x: 50, y: 250, width: 400, height: 100 },
+  });
+
+  // Once html has non-visible overflow, body becomes a regular scroll/clip container.
+  html.style.cssText = 'overflow:clip';
+  vi.spyOn(body, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 200));
+  vi.spyOn(body, 'clientHeight', 'get').mockReturnValue(200);
+  body.style.cssText = 'overflow:hidden';
+  const contained = createTranslationGeometry(window);
+  expect(contained.clip({ x: 50, y: 250, width: 400, height: 100 }, el)).toEqual({
+    kind: 'hidden',
+    reason: 'empty-clip',
+  });
+});
+
+it('still clips root paint containment at the root padding box', () => {
+  const html = document.documentElement;
+  html.style.cssText = 'contain:paint;border:20px solid black';
+  vi.spyOn(html, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 240));
+  vi.spyOn(html, 'clientWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(html, 'clientHeight', 'get').mockReturnValue(600);
+  const el = surface();
+  const geometry = createTranslationGeometry(window);
+  expect(geometry.clip({ x: 50, y: 230, width: 400, height: 100 }, el)).toEqual({
+    kind: 'hidden',
+    reason: 'empty-clip',
+  });
+  expect(geometry.clip({ x: 50, y: 100, width: 400, height: 100 }, el)).toEqual({
+    kind: 'visible',
+    rect: { x: 50, y: 100, width: 400, height: 100 },
   });
 });

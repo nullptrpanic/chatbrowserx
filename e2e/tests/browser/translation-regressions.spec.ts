@@ -597,3 +597,57 @@ extensionTest(
     expect((await f.read()).map((row) => row.text)).toContain('Contents');
   },
 );
+
+extensionTest(
+  'translates scrolled body content when html sets overflow-x: hidden',
+  async ({ extensionSession }) => {
+    const f = await setup(
+      extensionSession,
+      '<style>html{overflow-x:hidden}header{position:fixed;top:0;left:0;right:0;height:48px;background:#fff}main{padding:80px 120px}</style><header><nav>顶部导航</nav></header><main><div style="height:1800px"></div><p id="target">滚动后的正文段落</p><div style="height:1200px"></div></main>',
+      { 顶部导航: 'Top navigation', 滚动后的正文段落: 'Scrolled article paragraph' },
+    );
+    await f.page.evaluate(() => {
+      document.getElementById('target')?.scrollIntoView({ block: 'center' });
+    });
+    await expect.poll(() => f.page.evaluate(() => window.scrollY)).toBeGreaterThan(1200);
+    const sourceTop = await f.page.evaluate(() => {
+      const range = document.createRange();
+      const target = document.getElementById('target');
+      if (target?.firstChild) range.selectNodeContents(target.firstChild);
+      return range.getBoundingClientRect().top;
+    });
+    await f.toggle();
+    await expect(f.lens).toHaveAttribute('data-status', 'ready');
+    const rows = await f.read();
+    const paragraph = rows.find((row) => row.text === 'Scrolled article paragraph');
+    expect(paragraph).toBeDefined();
+    expect(Math.abs((paragraph?.box.top ?? 0) - sourceTop)).toBeLessThan(3);
+  },
+);
+
+extensionTest(
+  'translates scrolled body content when body overflow propagates to the viewport',
+  async ({ extensionSession }) => {
+    const f = await setup(
+      extensionSession,
+      '<style>html{height:100%}body{height:100%;margin:0;overflow-x:hidden}main{padding:80px 120px}</style><main><div style="height:1800px"></div><p id="target">主体溢出传播段落</p><div style="height:1200px"></div></main>',
+      { 主体溢出传播段落: 'Viewport-propagated body paragraph' },
+    );
+    await f.page.evaluate(() => {
+      document.getElementById('target')?.scrollIntoView({ block: 'center' });
+    });
+    await expect.poll(() => f.page.evaluate(() => window.scrollY)).toBeGreaterThan(1200);
+    const sourceTop = await f.page.evaluate(() => {
+      const range = document.createRange();
+      const target = document.getElementById('target');
+      if (target?.firstChild) range.selectNodeContents(target.firstChild);
+      return range.getBoundingClientRect().top;
+    });
+    await f.toggle();
+    await expect(f.lens).toHaveAttribute('data-status', 'ready');
+    const rows = await f.read();
+    const paragraph = rows.find((row) => row.text === 'Viewport-propagated body paragraph');
+    expect(paragraph).toBeDefined();
+    expect(Math.abs((paragraph?.box.top ?? 0) - sourceTop)).toBeLessThan(3);
+  },
+);

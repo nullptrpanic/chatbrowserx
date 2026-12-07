@@ -53,7 +53,16 @@ const copyRect = ({ x, y, width, height }: TranslationRect): TranslationRect => 
   height,
 });
 const clipsOverflow = (value: string) => /^(hidden|clip|auto|scroll)$/.test(value);
+const isOverflowVisible = (value: string) => !value || value === 'visible';
 const hasEffect = (value: string) => !!value && value !== 'none';
+const hasPaintContainment = (contain: string) => /\b(paint|strict|content)\b/.test(contain);
+const hasLayoutOrPaintContainment = (contain: string, contentVisibility: string) =>
+  /\b(layout|paint|strict|content)\b/.test(contain) ||
+  (!!contentVisibility && contentVisibility !== 'visible');
+
+interface InternalElementFacts extends TranslationElementFacts {
+  paintBox: TranslationRect | undefined;
+}
 
 /** Target paint must be supported; native protection instead retains uncertain bounds. */
 export const visibleTranslationRect = (result: TranslationClipResult): TranslationRect | null =>
@@ -61,30 +70,82 @@ export const visibleTranslationRect = (result: TranslationClipResult): Translati
 
 /** One synchronous read/paint batch. Never retain this cache across a request or DOM writes. */
 export function createTranslationGeometry(view: Window): TranslationGeometry {
-  const cache = new Map<Element, Readonly<TranslationElementFacts>>();
-  const facts = (el: Element): Readonly<TranslationElementFacts> => {
+  const cache = new Map<Element, Readonly<InternalElementFacts>>();
+  const viewportBox = (doc: Document): TranslationRect => {
+    const scroller = doc.scrollingElement ?? doc.documentElement;
+    return {
+      x: 0,
+      y: 0,
+      width: scroller && scroller.clientWidth > 0 ? scroller.clientWidth : view.innerWidth,
+      height: scroller && scroller.clientHeight > 0 ? scroller.clientHeight : view.innerHeight,
+    };
+  };
+  const paddingBox = (
+    box: TranslationRect,
+    s: CSSStyleDeclaration,
+    zoom: number,
+  ): TranslationRect => {
+    const left = (parseFloat(s.borderLeftWidth) || 0) * zoom;
+    const right = (parseFloat(s.borderRightWidth) || 0) * zoom;
+    const top = (parseFloat(s.borderTopWidth) || 0) * zoom;
+    const bottom = (parseFloat(s.borderBottomWidth) || 0) * zoom;
+    return {
+      x: box.x + left,
+      y: box.y + top,
+      width: Math.max(0, box.width - left - right),
+      height: Math.max(0, box.height - top - bottom),
+    };
+  };
+  const facts = (el: Element): Readonly<InternalElementFacts> => {
     const cached = cache.get(el);
     if (cached) return cached;
+    const doc = el.ownerDocument;
+    const root = doc.documentElement;
     const s = view.getComputedStyle(el);
     const box = copyRect(el.getBoundingClientRect());
     const zoom = el.currentCSSZoom || 1;
     const localClip = translationClipBox(el, s, box, zoom);
-    const result: TranslationElementFacts = {
+    const overflowX = s.overflowX || s.overflow;
+    const overflowY = s.overflowY || s.overflow;
+    // Per CSS Overflow 3 viewport propagation, root overflow (and body overflow when root
+    // overflow is visible without layout/paint containment) applies to the viewport, not the
+    // element's scrolled box. Root clientWidth/clientHeight already report viewport CSS pixels
+    // rather than zoomed document-relative box dimensions.
+    let viewportOverflow = false;
+    if (el === root) {
+      viewportOverflow = true;
+    } else if (el === doc.body && root) {
+      const rootFacts = facts(root);
+      viewportOverflow =
+        isOverflowVisible(rootFacts.overflowX) &&
+        isOverflowVisible(rootFacts.overflowY) &&
+        !hasLayoutOrPaintContainment(rootFacts.contain, rootFacts.contentVisibility) &&
+        !hasLayoutOrPaintContainment(s.contain, s.contentVisibility);
+    }
+    const contentBox = viewportOverflow
+      ? viewportBox(doc)
+      : {
+          x: box.x + el.clientLeft * zoom,
+          y: box.y + el.clientTop * zoom,
+          width: el.clientWidth * zoom,
+          height: el.clientHeight * zoom,
+        };
+    const paintBox =
+      hasPaintContainment(s.contain) && (el === root || el === doc.scrollingElement)
+        ? paddingBox(box, s, zoom)
+        : undefined;
+    const result: InternalElementFacts = {
       box,
-      contentBox: {
-        x: box.x + el.clientLeft * zoom,
-        y: box.y + el.clientTop * zoom,
-        width: el.clientWidth * zoom,
-        height: el.clientHeight * zoom,
-      },
+      contentBox,
+      paintBox,
       zoom,
       display: s.display,
       position: s.position || 'static',
       visibility: s.visibility,
       opacity: s.opacity,
       contentVisibility: s.contentVisibility,
-      overflowX: s.overflowX || s.overflow,
-      overflowY: s.overflowY || s.overflow,
+      overflowX,
+      overflowY,
       contain: s.contain,
       transform: s.transform,
       translate: s.translate || 'none',
@@ -110,8 +171,9 @@ export function createTranslationGeometry(view: Window): TranslationGeometry {
         s.contentVisibility === 'hidden',
       emptyOverflow:
         !['inline', 'contents'].includes(s.display) &&
-        ((clipsOverflow(s.overflowX || s.overflow) && box.width === 0) ||
-          (clipsOverflow(s.overflowY || s.overflow) && box.height === 0)),
+        !viewportOverflow &&
+        ((clipsOverflow(overflowX) && box.width === 0) ||
+          (clipsOverflow(overflowY) && box.height === 0)),
     };
     cache.set(el, result);
     return result;
@@ -157,14 +219,19 @@ export function createTranslationGeometry(view: Window): TranslationGeometry {
         if (!visible) break;
         if (el !== origin && escaped && containingBlock(f, escaped)) escaped = undefined;
         const ownBox = el === origin && node instanceof Element;
-        const paintContainment = /\b(paint|strict|content)\b/.test(f.contain);
+        const paintContainment = hasPaintContainment(f.contain);
         // Overflow/paint containment clips descendants at the padding edge, not
         // this element's own painted border. Local clip-path and ancestor clips
         // still apply to both. Native bounds and foreground cutouts must agree.
         if (!ownBox && (!escaped || paintContainment)) {
-          const x = paintContainment || clipsOverflow(f.overflowX);
+          if (f.paintBox) {
+            visible = intersectRegions(visible, f.paintBox);
+            if (!visible) break;
+          }
+          const x = (paintContainment && !f.paintBox) || clipsOverflow(f.overflowX);
           const y =
-            paintContainment || (clipsOverflow(f.overflowY) && !options.unboundedY?.has(el));
+            (paintContainment && !f.paintBox) ||
+            (clipsOverflow(f.overflowY) && !options.unboundedY?.has(el));
           // Inline boxes do not establish overflow scrollports.
           if ((x || y) && !['inline', 'contents'].includes(f.display))
             visible = intersectRegions(visible, {
