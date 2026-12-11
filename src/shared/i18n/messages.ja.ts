@@ -14,6 +14,8 @@ export const ja = {
     'トークンの同期に失敗しました。Sandbox 接続と認証ファイルのパスを確認してください。',
   customModel: 'カスタムモデル',
   customModelOption: 'カスタムモデル…',
+  modelEndpoint: 'エンドポイント / モデル ID',
+  modelEndpointPlaceholder: '例: ep-xxxxxxxxxx-xxxxx またはモデル ID',
   modelDiscoveryFailed:
     'モデル一覧を取得できませんでした。現在の設定は保持されています。認証を確認して再保存してください。',
   taskCompacting: 'コンテキストを圧縮中…',

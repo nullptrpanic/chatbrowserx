@@ -4,12 +4,14 @@ import type { SandboxClient } from '../sandbox/sandbox-client';
 import type { CredentialSyncSelection, CredentialSyncStatus, Provider } from './provider';
 
 export type ProviderCredentialKind = 'access_token' | 'api_key';
+export type ProviderModelInputKind = 'select' | 'endpoint';
 
 export interface ProviderDescriptor {
   readonly id: string;
   readonly name: string;
   readonly supportsSandboxSync?: boolean;
   readonly credentialKind?: ProviderCredentialKind;
+  readonly modelInputKind?: ProviderModelInputKind | undefined;
   readonly defaults: {
     readonly model: string;
     readonly reasoningEffort: string;
@@ -247,6 +249,7 @@ export class ProviderRegistry {
         name: candidate.name,
         supportsSandboxSync: this.supportsSandboxSync(candidate),
         credentialKind: this.credentialKind(candidate),
+        modelInputKind: this.modelInputKind(candidate),
         defaults: candidate.defaults,
       })),
     };
@@ -274,6 +277,10 @@ export class ProviderRegistry {
 
   private credentialKind(definition: ProviderRegistration): ProviderCredentialKind {
     return definition.credentialKind ?? 'access_token';
+  }
+
+  private modelInputKind(definition: ProviderRegistration): ProviderModelInputKind {
+    return definition.modelInputKind ?? 'select';
   }
 
   private definition(id?: string): ProviderRegistration {

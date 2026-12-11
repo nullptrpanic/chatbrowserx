@@ -11,6 +11,8 @@ export const zhCN = {
   credentialSyncFailed: 'Token 同步失败，请检查 Sandbox 连接和认证文件路径。',
   customModel: '自定义模型',
   customModelOption: '自定义模型…',
+  modelEndpoint: 'Endpoint / 模型 ID',
+  modelEndpointPlaceholder: '例如 ep-xxxxxxxxxx-xxxxx 或模型 ID',
   modelDiscoveryFailed: '未能获取模型列表；保留当前设置。请检查凭证后重新保存。',
   taskCompacting: '正在压缩上下文…',
   taskCompacted: '上下文已压缩',

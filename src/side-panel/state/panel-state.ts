@@ -46,6 +46,7 @@ const providerDescriptorSchema = z
     name: z.string().min(1).max(128),
     supportsSandboxSync: z.boolean().default(true),
     credentialKind: z.enum(['access_token', 'api_key']).default('access_token'),
+    modelInputKind: z.enum(['select', 'endpoint']).default('select'),
     defaults: z
       .object({
         model: z.string(),

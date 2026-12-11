@@ -1,6 +1,5 @@
 import {
   Usage,
-  type AgentInputItem,
   type Model,
   type ModelRequest,
   type ModelResponse,
@@ -21,12 +20,7 @@ import type { ModelUsage } from '../model-events';
 import { isProviderError, providerErrorFromCode } from '../provider-error';
 import { isAbortFailure, isTimeoutFailure } from '../../shared/abort';
 import { retryAfterMs } from '../../shared/net/http-failure';
-import {
-  GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS,
-  MAX_COMPACTION_ATTEMPTS,
-  MIN_COMPACTION_BUDGET_CHARS,
-  planGeminiCompaction,
-} from './compaction';
+import { runSummaryCompaction } from '../compaction';
 import {
   compareGeminiModels,
   GEMINI_API_BASE_URL,
@@ -415,84 +409,11 @@ export class GeminiProvider implements Provider {
   ): Promise<Awaited<ReturnType<Provider['compact']>>> {
     try {
       const model = await this.getModel(selection);
-      const baseInput: AgentInputItem[] =
-        typeof request.input === 'string'
-          ? [
-              {
-                type: 'message',
-                role: 'user',
-                content: [{ type: 'input_text', text: request.input }],
-              },
-            ]
-          : [...request.input];
-
       const modelId = normalizeGeminiModelId(selection.model);
       const contextWindow =
         this.catalog?.models.find((entry) => entry.id === modelId)?.contextWindow ??
         GEMINI_DEFAULT_CONTEXT_WINDOW;
-      let budgetChars = Math.max(MIN_COMPACTION_BUDGET_CHARS, Math.floor(contextWindow * 1.5));
-      let forceBounded = false;
-
-      for (let attempt = 0; attempt < MAX_COMPACTION_ATTEMPTS; attempt += 1) {
-        request.signal?.throwIfAborted();
-        const plan = planGeminiCompaction(baseInput, budgetChars, forceBounded);
-        try {
-          const response = await model.getResponse({
-            ...request,
-            systemInstructions: GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS,
-            input: plan.compactionInput,
-            tools: [],
-            handoffs: [],
-            outputType: 'text',
-            modelSettings: {
-              ...request.modelSettings,
-              toolChoice: 'none',
-            },
-          });
-          const usage = extractReportedUsage(response.rawUsage);
-          const summary = response.output
-            .flatMap((item) =>
-              item.type === 'message' && item.role === 'assistant'
-                ? item.content.flatMap((part) => (part.type === 'output_text' ? [part.text] : []))
-                : [],
-            )
-            .join('\n\n')
-            .trim();
-          if (!summary) {
-            throw providerErrorFromCode('INVALID_RESPONSE', {
-              invalidResponseStage: 'compaction_schema',
-              usage,
-            });
-          }
-          const summaryItem: AgentInputItem = {
-            type: 'message',
-            role: 'user',
-            content: [{ type: 'input_text', text: `[Context Summary]\n\n${summary}` }],
-          };
-          return {
-            items: [summaryItem, ...plan.preservedTail],
-            usage,
-          };
-        } catch (error) {
-          if (
-            isProviderError(error) &&
-            error.code === 'CONTEXT_LIMIT' &&
-            attempt + 1 < MAX_COMPACTION_ATTEMPTS
-          ) {
-            const nextBudgetChars = Math.max(
-              MIN_COMPACTION_BUDGET_CHARS,
-              Math.floor(Math.min(budgetChars, plan.estimatedRequestChars) * 0.5),
-            );
-            if (nextBudgetChars < plan.estimatedRequestChars) {
-              budgetChars = nextBudgetChars;
-              forceBounded = true;
-              continue;
-            }
-          }
-          throw error;
-        }
-      }
-      throw providerErrorFromCode('CONTEXT_LIMIT');
+      return await runSummaryCompaction(model, request, contextWindow, extractReportedUsage);
     } catch (error) {
       return normalizeError(error, request.signal);
     }

@@ -23,5 +23,13 @@ describe('concrete provider boundary', () => {
           : [];
       });
     expect(leaks).toEqual([]);
+
+    const arkLeaks = files('src')
+      .filter((path) => !path.startsWith('src/providers/ark/'))
+      .flatMap((path) => {
+        const text = readFileSync(path, 'utf8');
+        return /providers\/ark|arkApiKey|new ArkProvider/.test(text) ? [relative('.', path)] : [];
+      });
+    expect(arkLeaks).toEqual([]);
   });
 });

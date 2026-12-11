@@ -539,4 +539,130 @@ describe('backend-driven settings', () => {
     });
     expect(onSave.mock.calls[0]?.[0]).not.toHaveProperty('accessToken');
   });
+
+  it('renders plain-text Endpoint and masked API Key inputs for endpoint-mode providers without a Base URL input', async () => {
+    const user = userEvent.setup();
+    const providers = [
+      {
+        id: 'codex',
+        name: 'Codex',
+        supportsSandboxSync: true,
+        credentialKind: 'access_token' as const,
+        modelInputKind: 'select' as const,
+        defaults: {
+          model: 'codex-default',
+          reasoningEffort: 'medium',
+          authPath: '~/.codex/auth.json',
+        },
+      },
+      {
+        id: 'ark',
+        name: 'Volcengine Ark',
+        supportsSandboxSync: false,
+        credentialKind: 'api_key' as const,
+        modelInputKind: 'endpoint' as const,
+        defaults: {
+          model: '',
+          reasoningEffort: 'medium',
+          authPath: '',
+        },
+      },
+    ];
+    let savedArkKey = '';
+    const onLoad = vi.fn(async (targetProviderId?: string) =>
+      targetProviderId === 'ark'
+        ? {
+            ...loaded,
+            providerId: 'ark',
+            providers,
+            model: savedArkKey ? 'ep-20260512195705-abcde' : '',
+            credentialSource: 'manual' as const,
+            authPath: '',
+            hasAccessToken: savedArkKey.length > 0,
+            accessToken: savedArkKey,
+            models: [
+              {
+                id: 'doubao-seed-2-0-pro-260215',
+                name: 'Doubao Seed 2.0 Pro',
+                defaultReasoningEffort: 'medium',
+                reasoningEfforts: ['minimal', 'low', 'medium', 'high'],
+                contextWindow: 256_000,
+              },
+              {
+                id: 'glm-5-4-261123',
+                name: 'GLM 5.4',
+                defaultReasoningEffort: 'max',
+                reasoningEfforts: ['low', 'high', 'max'],
+                contextWindow: 256_000,
+              },
+            ],
+          }
+        : { ...loaded, providers },
+    );
+    const onSave = vi.fn<(input: SavePanelSettingsInput) => Promise<void>>(async (input) => {
+      if (input.accessToken) savedArkKey = input.accessToken;
+    });
+
+    const { rerender } = render(
+      <SettingsView
+        settings={{ ...settings, providerId: 'codex', providers }}
+        t={t}
+        onLoad={onLoad}
+        onSave={onSave}
+        onSyncToken={syncToken}
+      />,
+    );
+
+    await user.click(screen.getByRole('combobox', { name: 'Model provider' }));
+    await user.click(screen.getByRole('option', { name: 'Volcengine Ark' }));
+    await waitFor(() => expect(onLoad).toHaveBeenCalledWith('ark'));
+
+    const apiKeyInput = screen.getByLabelText(/API Key/) as HTMLInputElement;
+    expect(apiKeyInput.type).toBe('password');
+
+    const endpointInput = screen.getByLabelText(/Endpoint \/ Model ID/) as HTMLInputElement;
+    expect(endpointInput.type).toBe('text');
+    expect(endpointInput).toHaveValue('');
+    expect(endpointInput.getAttribute('list')).toBe('provider-model-suggestions');
+    expect(screen.queryByLabelText(/Base URL/i)).not.toBeInTheDocument();
+    const effortSelect = screen.getByRole('combobox', { name: 'Reasoning effort' });
+    expect(effortSelect).toBeInTheDocument();
+    await user.click(effortSelect);
+    expect(screen.getByRole('option', { name: 'max' })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: 'max' }));
+
+    await user.type(apiKeyInput, 'ark-test-api-key');
+    await user.type(endpointInput, 'ep-20260512195705-abcde');
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+    // Simulate the live snapshot broadcast updating settings.providerId to the newly saved provider.
+    rerender(
+      <SettingsView
+        settings={{
+          ...settings,
+          providerId: 'ark',
+          model: 'ep-20260512195705-abcde',
+          reasoningEffort: 'max',
+          hasAccessToken: true,
+          providers,
+        }}
+        t={t}
+        onLoad={onLoad}
+        onSave={onSave}
+        onSyncToken={syncToken}
+      />,
+    );
+    expect(onSave.mock.calls[0]?.[0]).toMatchObject({
+      providerId: 'ark',
+      model: 'ep-20260512195705-abcde',
+      reasoningEffort: 'max',
+      credentialSource: 'manual',
+      authPath: '',
+      accessToken: 'ark-test-api-key',
+    });
+    // API key stays masked in the password input instead of being cleared to empty.
+    expect(apiKeyInput.type).toBe('password');
+    expect(apiKeyInput).toHaveValue('ark-test-api-key');
+  });
 });

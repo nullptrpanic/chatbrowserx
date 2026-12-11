@@ -1,10 +1,13 @@
-import type { AgentInputItem } from '@openai/agents-core';
-import { qualifiedToolName } from '../../shared/tool-name';
+import type { AgentInputItem, Model, ModelRequest } from '@openai/agents-core';
+import { qualifiedToolName } from '../shared/tool-name';
+import type { ModelUsage } from './model-events';
+import type { Provider } from './provider';
+import { isProviderError, providerErrorFromCode } from './provider-error';
 
-export const GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS =
+export const SUMMARY_COMPACTION_SYSTEM_INSTRUCTIONS =
   'You compact conversation history into a concise, factual continuation brief. Do not invoke any tools.';
 
-export const GEMINI_COMPACTION_PROMPT =
+export const SUMMARY_COMPACTION_PROMPT =
   'Summarize the conversation above into a concise, factual continuation brief for resuming the task. ' +
   'Preserve the user goal, constraints, completed actions, key findings (URLs, IDs, data), and pending next steps. ' +
   'Output only the summary text without calling any tools.';
@@ -16,7 +19,7 @@ const MAX_PRESERVED_TAIL_UNITS = 2;
 const TRUNCATION_MARKER = '\n...[truncated for compaction]...\n';
 const IMAGE_WEIGHT_FLOOR_CHARS = 2_048;
 
-export interface GeminiCompactionPlan {
+export interface SummaryCompactionPlan {
   readonly compactionInput: AgentInputItem[];
   readonly preservedTail: AgentInputItem[];
   readonly estimatedRequestChars: number;
@@ -294,11 +297,11 @@ function findGoalUnitIndex(units: readonly (readonly AgentInputItem[])[]): numbe
   return 0;
 }
 
-export function planGeminiCompaction(
+export function planSummaryCompaction(
   baseInput: readonly AgentInputItem[],
   budgetChars: number,
   forceBounded: boolean,
-): GeminiCompactionPlan {
+): SummaryCompactionPlan {
   const units = groupCompactionUnits(baseInput);
   const originalChars = estimateItemsChars(baseInput);
   const goalIndex = findGoalUnitIndex(units);
@@ -337,7 +340,7 @@ export function planGeminiCompaction(
   const preservedTail = tailUnitCount > 0 ? units.slice(units.length - tailUnitCount).flat() : [];
 
   const promptOverhead =
-    GEMINI_COMPACTION_PROMPT.length + GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS.length + 96;
+    SUMMARY_COMPACTION_PROMPT.length + SUMMARY_COMPACTION_SYSTEM_INSTRUCTIONS.length + 96;
   const summarizeBudgetChars = Math.max(256, effectiveBudget - promptOverhead);
 
   const renderedUnits = summarizeUnits.map((unit) =>
@@ -403,8 +406,8 @@ export function planGeminiCompaction(
   }
 
   const promptText = transcript
-    ? `Conversation history to compact:\n\n${transcript}\n\n${GEMINI_COMPACTION_PROMPT}`
-    : GEMINI_COMPACTION_PROMPT;
+    ? `Conversation history to compact:\n\n${transcript}\n\n${SUMMARY_COMPACTION_PROMPT}`
+    : SUMMARY_COMPACTION_PROMPT;
 
   const compactionInput: AgentInputItem[] = [
     {
@@ -417,6 +420,90 @@ export function planGeminiCompaction(
   return {
     compactionInput,
     preservedTail,
-    estimatedRequestChars: promptText.length + GEMINI_COMPACTION_SYSTEM_INSTRUCTIONS.length,
+    estimatedRequestChars: promptText.length + SUMMARY_COMPACTION_SYSTEM_INSTRUCTIONS.length,
   };
+}
+
+/** Runs bounded summary-based compaction for providers without a native compaction endpoint. */
+export async function runSummaryCompaction(
+  model: Model,
+  request: ModelRequest,
+  contextWindow: number,
+  extractUsage: (rawUsage: Record<string, unknown> | undefined) => ModelUsage | null,
+): Promise<Awaited<ReturnType<Provider['compact']>>> {
+  const baseInput: AgentInputItem[] =
+    typeof request.input === 'string'
+      ? [
+          {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: request.input }],
+          },
+        ]
+      : [...request.input];
+
+  let budgetChars = Math.max(MIN_COMPACTION_BUDGET_CHARS, Math.floor(contextWindow * 1.5));
+  let forceBounded = false;
+
+  for (let attempt = 0; attempt < MAX_COMPACTION_ATTEMPTS; attempt += 1) {
+    request.signal?.throwIfAborted();
+    const plan = planSummaryCompaction(baseInput, budgetChars, forceBounded);
+    try {
+      const response = await model.getResponse({
+        ...request,
+        systemInstructions: SUMMARY_COMPACTION_SYSTEM_INSTRUCTIONS,
+        input: plan.compactionInput,
+        tools: [],
+        handoffs: [],
+        outputType: 'text',
+        modelSettings: {
+          ...request.modelSettings,
+          toolChoice: 'none',
+          preserveRawUsage: true,
+        },
+      });
+      const usage = extractUsage(response.rawUsage);
+      const summary = response.output
+        .flatMap((item) =>
+          item.type === 'message' && item.role === 'assistant'
+            ? item.content.flatMap((part) => (part.type === 'output_text' ? [part.text] : []))
+            : [],
+        )
+        .join('\n\n')
+        .trim();
+      if (!summary) {
+        throw providerErrorFromCode('INVALID_RESPONSE', {
+          invalidResponseStage: 'compaction_schema',
+          usage,
+        });
+      }
+      const summaryItem: AgentInputItem = {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: `[Context Summary]\n\n${summary}` }],
+      };
+      return {
+        items: [summaryItem, ...plan.preservedTail],
+        usage,
+      };
+    } catch (error) {
+      if (
+        isProviderError(error) &&
+        error.code === 'CONTEXT_LIMIT' &&
+        attempt + 1 < MAX_COMPACTION_ATTEMPTS
+      ) {
+        const nextBudgetChars = Math.max(
+          MIN_COMPACTION_BUDGET_CHARS,
+          Math.floor(Math.min(budgetChars, plan.estimatedRequestChars) * 0.5),
+        );
+        if (nextBudgetChars < plan.estimatedRequestChars) {
+          budgetChars = nextBudgetChars;
+          forceBounded = true;
+          continue;
+        }
+      }
+      throw error;
+    }
+  }
+  throw providerErrorFromCode('CONTEXT_LIMIT');
 }

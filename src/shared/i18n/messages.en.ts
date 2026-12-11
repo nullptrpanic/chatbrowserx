@@ -14,6 +14,8 @@ export const en = {
     'Token sync failed. Check the Sandbox connection and authentication file path.',
   customModel: 'Custom model',
   customModelOption: 'Custom model…',
+  modelEndpoint: 'Endpoint / Model ID',
+  modelEndpointPlaceholder: 'e.g. ep-xxxxxxxxxx-xxxxx or model ID',
   modelDiscoveryFailed:
     'Model discovery failed; current settings are preserved. Check authentication and save again.',
   taskCompacting: 'Compacting context…',

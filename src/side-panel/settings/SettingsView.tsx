@@ -18,6 +18,35 @@ export interface SettingsViewProps {
   readonly onSyncToken: (selection: CredentialSyncSelection) => Promise<CredentialSyncStatus>;
 }
 
+const EFFORT_SORT_ORDER: Readonly<Record<string, number>> = Object.freeze({
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+});
+
+function discoveredEffortsForEndpoint(
+  models: NonNullable<PanelEditableSettings['models']>,
+): string[] | undefined {
+  const unique = new Set<string>();
+  for (const item of models) {
+    for (const effort of item.reasoningEfforts) {
+      const normalized = effort.trim();
+      if (normalized) unique.add(normalized);
+    }
+  }
+  if (unique.size === 0) return undefined;
+  return [...unique].sort((left, right) => {
+    const rankDiff =
+      (EFFORT_SORT_ORDER[left.toLowerCase()] ?? 99) -
+      (EFFORT_SORT_ORDER[right.toLowerCase()] ?? 99);
+    return rankDiff !== 0 ? rankDiff : left.localeCompare(right);
+  });
+}
+
 function isValidSandboxServerUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
@@ -58,18 +87,23 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
   const loadRequest = useRef(0);
   const accessTokenDirty = useRef(false);
   const sandboxTokenDirty = useRef(false);
+  const pendingOwnSaveProvider = useRef<string | null>(null);
   const prevSettingsProviderId = useRef(settings.providerId ?? '');
   const prevSettingsSandboxServer = useRef(settings.sandboxServer ?? '');
   const mountedRef = useRef(true);
   const selectedProvider = providers.find((provider) => provider.id === providerId);
   const supportsSandboxSync = selectedProvider?.supportsSandboxSync ?? true;
   const credentialKind = selectedProvider?.credentialKind ?? 'access_token';
+  const modelInputKind = selectedProvider?.modelInputKind ?? 'select';
   const effectiveCredentialSource = supportsSandboxSync ? credentialSource : 'manual';
   const visibleModelIds = [
     ...new Set(models.filter((item) => !item.hidden).map((item) => item.id)),
   ];
-  const customModel = editingCustomModel || !visibleModelIds.includes(model);
-  const supportedEfforts = models.find((item) => item.id === model)?.reasoningEfforts;
+  const customModel =
+    modelInputKind === 'endpoint' || editingCustomModel || !visibleModelIds.includes(model);
+  const supportedEfforts =
+    models.find((item) => item.id === model)?.reasoningEfforts ??
+    (modelInputKind === 'endpoint' ? discoveredEffortsForEndpoint(models) : undefined);
   const savedCredential =
     supportsSandboxSync &&
     settings.credentialSource === 'sandbox' &&
@@ -105,27 +139,32 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
       setSandboxToken('');
     }
     if (providerChanged) {
-      accessTokenDirty.current = false;
-      setAccessToken('');
-      setModels([]);
-      setModelDiscoveryFailed(false);
-      syncRequest.current++;
-      setSyncResult(null);
-      const request = ++loadRequest.current;
-      void onLoad(nextProviderId || undefined)
-        .then((loaded) => {
-          if (!mountedRef.current || request !== loadRequest.current) return;
-          if (nextProviderId && loaded.providerId && loaded.providerId !== nextProviderId) return;
-          setLoadFailed(false);
-          if (!accessTokenDirty.current) setAccessToken(loaded.accessToken);
-          if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
-          setModels(loaded.models ?? []);
-          setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
-          if (!sandboxTokenDirty.current) setSandboxToken(loaded.sandboxToken ?? '');
-        })
-        .catch(() => {
-          if (mountedRef.current && request === loadRequest.current) setLoadFailed(true);
-        });
+      const isOwnSave = pendingOwnSaveProvider.current === nextProviderId;
+      if (isOwnSave) {
+        pendingOwnSaveProvider.current = null;
+      } else {
+        accessTokenDirty.current = false;
+        setAccessToken('');
+        setModels([]);
+        setModelDiscoveryFailed(false);
+        syncRequest.current++;
+        setSyncResult(null);
+        const request = ++loadRequest.current;
+        void onLoad(nextProviderId || undefined)
+          .then((loaded) => {
+            if (!mountedRef.current || request !== loadRequest.current) return;
+            if (nextProviderId && loaded.providerId && loaded.providerId !== nextProviderId) return;
+            setLoadFailed(false);
+            if (!accessTokenDirty.current) setAccessToken(loaded.accessToken);
+            if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
+            setModels(loaded.models ?? []);
+            setModelDiscoveryFailed(loaded.modelDiscoveryFailed ?? false);
+            if (!sandboxTokenDirty.current) setSandboxToken(loaded.sandboxToken ?? '');
+          })
+          .catch(() => {
+            if (mountedRef.current && request === loadRequest.current) setLoadFailed(true);
+          });
+      }
     }
   }, [
     onLoad,
@@ -241,9 +280,11 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
           ? { clearSandboxToken: true }
           : {}),
     };
+    pendingOwnSaveProvider.current = providerId || prevSettingsProviderId.current;
     try {
       await onSave(input);
     } catch {
+      pendingOwnSaveProvider.current = null;
       if (mountedRef.current) setStatus('error');
       return;
     }
@@ -256,8 +297,14 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
     try {
       const loaded = await onLoad(providerId || undefined);
       if (!mountedRef.current || request !== loadRequest.current) return;
+      if (!accessTokenDirty.current && loaded.accessToken.length > 0) {
+        setAccessToken(loaded.accessToken);
+      }
       if (loaded.hasAccessToken !== undefined) setHasStoredToken(loaded.hasAccessToken);
       if (loaded.sandboxToken !== undefined) {
+        if (!sandboxTokenDirty.current && loaded.sandboxToken.length > 0) {
+          setSandboxToken(loaded.sandboxToken);
+        }
         setHasStoredSandboxToken(loaded.sandboxToken.trim().length > 0);
       }
       setModels(loaded.models ?? []);
@@ -460,43 +507,71 @@ export function SettingsView({ settings, t, onLoad, onSave, onSyncToken }: Setti
                 t={t}
               />
             )}
-            {visibleModelIds.length > 0 ? (
+            {modelInputKind === 'endpoint' ? (
               <div className="form-field">
-                <label id="model-label" htmlFor="model">
-                  {t('model')}
-                </label>
-                <SelectMenu
-                  id="model"
-                  variant="field"
-                  labelledBy="model-label"
-                  value={customModel ? '' : model}
-                  options={[
-                    ...visibleModelIds.map((id) => ({ value: id, label: id })),
-                    { value: '', label: t('customModelOption') },
-                  ]}
-                  onChange={(value) => {
-                    setEditingCustomModel(value === '');
-                    if (value) selectModel(value);
-                  }}
-                />
-              </div>
-            ) : null}
-            {visibleModelIds.length === 0 || customModel ? (
-              <label className="form-field" htmlFor="custom-model">
-                <span>{t(visibleModelIds.length === 0 ? 'model' : 'customModel')}</span>
+                <label htmlFor="custom-model">{t('modelEndpoint')}</label>
                 <input
                   id="custom-model"
                   value={model}
                   required
                   maxLength={256}
                   spellCheck={false}
+                  placeholder={t('modelEndpointPlaceholder')}
+                  list={visibleModelIds.length > 0 ? 'provider-model-suggestions' : undefined}
                   onChange={(event) => {
                     setEditingCustomModel(true);
                     selectModel(event.target.value);
                   }}
                 />
-              </label>
-            ) : null}
+                {visibleModelIds.length > 0 ? (
+                  <datalist id="provider-model-suggestions">
+                    {visibleModelIds.map((id) => (
+                      <option key={id} value={id} />
+                    ))}
+                  </datalist>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                {visibleModelIds.length > 0 ? (
+                  <div className="form-field">
+                    <label id="model-label" htmlFor="model">
+                      {t('model')}
+                    </label>
+                    <SelectMenu
+                      id="model"
+                      variant="field"
+                      labelledBy="model-label"
+                      value={customModel ? '' : model}
+                      options={[
+                        ...visibleModelIds.map((id) => ({ value: id, label: id })),
+                        { value: '', label: t('customModelOption') },
+                      ]}
+                      onChange={(value) => {
+                        setEditingCustomModel(value === '');
+                        if (value) selectModel(value);
+                      }}
+                    />
+                  </div>
+                ) : null}
+                {visibleModelIds.length === 0 || customModel ? (
+                  <label className="form-field" htmlFor="custom-model">
+                    <span>{t(visibleModelIds.length === 0 ? 'model' : 'customModel')}</span>
+                    <input
+                      id="custom-model"
+                      value={model}
+                      required
+                      maxLength={256}
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setEditingCustomModel(true);
+                        selectModel(event.target.value);
+                      }}
+                    />
+                  </label>
+                ) : null}
+              </>
+            )}
             {modelDiscoveryFailed ? (
               <div className="form-field">
                 <small role="status">{t('modelDiscoveryFailed')}</small>

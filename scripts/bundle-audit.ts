@@ -94,7 +94,7 @@ export async function auditProductionBundle(root: string): Promise<BundleAuditRe
     {
       code: 'EXCLUDED_PROVIDER_OR_MEDIA_FEATURE',
       pattern:
-        /openai[-_ ]?compatible|volcengine|chrome\.(?:tabCapture|offscreen|desktopCapture)|getUserMedia|MediaRecorder|webkitSpeechRecognition|window\.print\s*\(/i,
+        /openai[-_ ]?compatible|chrome\.(?:tabCapture|offscreen|desktopCapture)|getUserMedia|MediaRecorder|webkitSpeechRecognition|window\.print\s*\(/i,
     },
     {
       code: 'CONCRETE_TOOL_RUNTIME_RESIDUE',

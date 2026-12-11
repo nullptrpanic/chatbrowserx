@@ -48,6 +48,7 @@ describe('production bundle audit', () => {
     ['NODE_ENV_RESIDUE', 'if (process.env.NODE_ENV) {}'],
     ['E2E_CONTROL_RESIDUE', 'const command = "test.fault";'],
     ['EXCLUDED_PROVIDER_OR_MEDIA_FEATURE', 'chrome.tabCapture.capture();'],
+    ['EXCLUDED_PROVIDER_OR_MEDIA_FEATURE', 'const mode = "openai-compatible";'],
     ['CONCRETE_TOOL_RUNTIME_RESIDUE', 'const tool = "browser.observe";'],
     ['RAW_CDP_MODEL_TOOL_RESIDUE', 'const tool = "browser_cdp";'],
     ['RUNTIME_HOST_REQUEST_RESIDUE', 'chrome.permissions.request({ origins: ["https://x/*"] });'],
@@ -64,6 +65,18 @@ describe('production bundle audit', () => {
     const script = [
       'const tools = ["tavily_search", "tavily_extract", "tavily_crawl"];',
       'const endpoints = ["https://api.tavily.com/search", "https://api.tavily.com/extract", "https://api.tavily.com/crawl"];',
+    ].join('\n');
+
+    await expect(auditProductionBundle(await bundleFixture(script))).resolves.toMatchObject({
+      passed: true,
+      findings: [],
+    });
+  });
+
+  it('accepts the approved fixed-endpoint Volcengine Ark runtime surface', async () => {
+    const script = [
+      'const provider = "Volcengine Ark";',
+      'const endpoint = "https://ark.cn-beijing.volces.com/api/v3";',
     ].join('\n');
 
     await expect(auditProductionBundle(await bundleFixture(script))).resolves.toMatchObject({
