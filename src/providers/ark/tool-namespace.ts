@@ -182,11 +182,36 @@ export function encodeArkRequest(body: ResponseCreateParamsStreaming): ArkToolCo
   return codec;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Strips bulky Ark-specific `url_citation` payload fields (such as scraped multi-KB `summary`
+ * excerpts and empty `logo_url` strings) while preserving citation metadata (`title`, `url`,
+ * `site_name`, `publish_time`, indices).
+ */
+export function sanitizeArkAnnotation<T>(annotation: T): T {
+  if (!isPlainRecord(annotation) || annotation.type !== 'url_citation') return annotation;
+  const hasSummary = 'summary' in annotation;
+  const hasEmptyLogo =
+    typeof annotation.logo_url === 'string' && annotation.logo_url.trim().length === 0;
+  if (!hasSummary && !hasEmptyLogo) return annotation;
+  const cleaned: Record<string, unknown> = { ...annotation };
+  delete cleaned.summary;
+  if (hasEmptyLogo) delete cleaned.logo_url;
+  return cleaned as T;
+}
+
 /**
  * Decodes Ark wire output items back to canonical Agents SDK structures:
  * - Restores `function_call` `{ name, namespace }`.
  * - Ensures `reasoning` items always carry a `summary` array so `@openai/agents-openai`
  *   never throws if Ark returns reasoning text only in `content` or omits `summary`.
+ * - Trims bulky `url_citation.summary` blobs on `message` outputs so session storage and
+ *   multi-turn replays stay compact.
+ * - Normalizes `web_search_call.action` so `@openai/agents-openai` replay conversion never rejects
+ *   malformed or null actions.
  */
 export function decodeArkOutputItem(
   item: ResponseOutputItem,
@@ -222,6 +247,52 @@ export function decodeArkOutputItem(
         ...item,
         summary: fallbackSummary,
       } as ResponseOutputItem;
+    }
+  }
+
+  if (item.type === 'message' && Array.isArray(item.content)) {
+    let changed = false;
+    const sanitizedContent = item.content.map((part) => {
+      if (part.type !== 'output_text' || !Array.isArray(part.annotations)) return part;
+      let partChanged = false;
+      const sanitizedAnnotations = part.annotations.map((annotation) => {
+        const cleaned = sanitizeArkAnnotation(annotation);
+        if (cleaned !== annotation) partChanged = true;
+        return cleaned;
+      });
+      if (!partChanged) return part;
+      changed = true;
+      return {
+        ...part,
+        annotations: sanitizedAnnotations,
+      };
+    });
+    if (changed) {
+      return {
+        ...item,
+        content: sanitizedContent,
+      } as ResponseOutputItem;
+    }
+  }
+
+  if (item.type === 'web_search_call') {
+    const record = item as unknown as Record<string, unknown>;
+    if (record.action !== undefined) {
+      if (isPlainRecord(record.action)) {
+        if (typeof record.action.type !== 'string') {
+          const rest: Record<string, unknown> = { ...record };
+          if (Object.keys(record.action).length > 0) {
+            rest.action = { ...record.action, type: 'search' };
+          } else {
+            delete rest.action;
+          }
+          return rest as unknown as ResponseOutputItem;
+        }
+      } else {
+        const rest: Record<string, unknown> = { ...record };
+        delete rest.action;
+        return rest as unknown as ResponseOutputItem;
+      }
     }
   }
 

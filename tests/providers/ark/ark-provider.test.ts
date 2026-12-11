@@ -3,9 +3,11 @@ import type { AgentInputItem, ModelRequest } from '@openai/agents-core';
 import { ArkProvider, type FetchPort } from '../../../src/providers/ark/provider';
 import {
   ARK_API_BASE_URL,
+  ARK_WEB_SEARCH_MAX_KEYWORDS,
   buildArkReasoningParam,
   isChatCapableArkModel,
   reasoningProfileForArkModel,
+  supportsArkWebSearch,
 } from '../../../src/providers/ark/ark-constants';
 import { decodeArkOutputItem, encodeArkRequest } from '../../../src/providers/ark/tool-namespace';
 import { createProviders } from '../../../src/providers/discover';
@@ -129,6 +131,7 @@ describe('Ark provider discovery and capabilities', () => {
       defaultReasoningEffort: 'medium',
       reasoningEfforts: ['minimal', 'low', 'medium', 'high'],
       supportsReasoning: true,
+      supportsWebSearch: true,
     };
     expect(buildArkReasoningParam(seedMeta.id, 'low', seedMeta)).toEqual({ effort: 'low' });
     expect(buildArkReasoningParam(seedMeta.id, 'none', seedMeta)).toEqual({ effort: 'minimal' });
@@ -140,6 +143,7 @@ describe('Ark provider discovery and capabilities', () => {
       defaultReasoningEffort: 'none',
       reasoningEfforts: ['none'],
       supportsReasoning: false,
+      supportsWebSearch: false,
     };
     expect(buildArkReasoningParam(nonThinkingMeta.id, 'high', nonThinkingMeta)).toBeUndefined();
 
@@ -213,6 +217,14 @@ describe('Ark provider discovery and capabilities', () => {
       efforts: ['none'],
       supportsReasoning: false,
     });
+
+    expect(supportsArkWebSearch({ id: 'm1', features: { tools: { web_search: true } } })).toBe(
+      true,
+    );
+    expect(supportsArkWebSearch({ id: 'm2', features: { tools: { web_search: false } } })).toBe(
+      false,
+    );
+    expect(supportsArkWebSearch({ id: 'm3' })).toBe(true);
   });
 });
 
@@ -325,6 +337,88 @@ describe('Ark tool flattening and output normalization', () => {
       id: 'rs_1',
       summary: [{ type: 'summary_text', text: 'Step 1' }],
     });
+
+    // Bulky url_citation summaries and empty logo_url fields are stripped while preserving citation metadata.
+    const decodedMessage = decodeArkOutputItem(
+      {
+        id: 'msg_cite',
+        type: 'message',
+        role: 'assistant',
+        status: 'completed',
+        content: [
+          {
+            type: 'output_text',
+            text: 'Weather report',
+            annotations: [
+              {
+                type: 'url_citation',
+                title: 'Beijing Weather',
+                url: 'https://example.com/weather',
+                logo_url: '',
+                site_name: 'Weather Site',
+                publish_time: '2026-12-11T00:00:00Z',
+                summary: 'X'.repeat(2000),
+              },
+            ],
+          },
+        ],
+      } as unknown as ResponseOutputItem,
+      codec,
+    );
+    expect(decodedMessage).toEqual({
+      id: 'msg_cite',
+      type: 'message',
+      role: 'assistant',
+      status: 'completed',
+      content: [
+        {
+          type: 'output_text',
+          text: 'Weather report',
+          annotations: [
+            {
+              type: 'url_citation',
+              title: 'Beijing Weather',
+              url: 'https://example.com/weather',
+              site_name: 'Weather Site',
+              publish_time: '2026-12-11T00:00:00Z',
+            },
+          ],
+        },
+      ],
+    });
+
+    // Malformed web_search_call actions are normalized so SDK multi-turn replay never throws.
+    expect(
+      decodeArkOutputItem(
+        {
+          id: 'ws_null_action',
+          type: 'web_search_call',
+          status: 'completed',
+          action: null,
+        } as unknown as ResponseOutputItem,
+        codec,
+      ),
+    ).toEqual({
+      id: 'ws_null_action',
+      type: 'web_search_call',
+      status: 'completed',
+    });
+    expect(
+      decodeArkOutputItem(
+        {
+          id: 'ws_missing_type',
+          type: 'web_search_call',
+          status: 'completed',
+          action: { query: 'ark weather' },
+        } as unknown as ResponseOutputItem,
+        codec,
+      ),
+    ).toEqual({
+      id: 'ws_missing_type',
+      type: 'web_search_call',
+      status: 'completed',
+      action: { query: 'ark weather', type: 'search' },
+    });
   });
 });
 
@@ -418,7 +512,10 @@ describe('ArkProvider transport, streaming, catalog, and compaction', () => {
       stream: true,
       reasoning: { effort: 'medium' },
       include: ['reasoning.encrypted_content'],
-      tools: [expect.objectContaining({ type: 'function', name: 'browser__click' })],
+      tools: [
+        { type: 'web_search', max_keyword: ARK_WEB_SEARCH_MAX_KEYWORDS },
+        expect.objectContaining({ type: 'function', name: 'browser__click' }),
+      ],
     });
     expect(requests[0]?.body.thinking).toBeUndefined();
 
@@ -550,6 +647,216 @@ describe('ArkProvider transport, streaming, catalog, and compaction', () => {
     expect(sentBodies[0]?.include).toBeUndefined();
   });
 
+  it('injects built-in web_search, streams hosted_tool_done, trims citations, and replays multi-turn search history', async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    let callCount = 0;
+    const fetchPort: FetchPort = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/models')) {
+        return new Response(
+          JSON.stringify({
+            object: 'list',
+            data: [
+              {
+                id: 'model-with-search',
+                status: 'Published',
+                domain: 'LLM',
+                features: { tools: { function_calling: true, web_search: true } },
+              },
+              {
+                id: 'model-without-search',
+                status: 'Published',
+                domain: 'LLM',
+                features: { tools: { function_calling: true, web_search: false } },
+              },
+            ],
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      sentBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      callCount += 1;
+      if (callCount === 1) {
+        return completedTextResponse('今天北京多云', {
+          extraEvents: [
+            {
+              type: 'response.output_text.annotation.added',
+              item_id: 'msg_1',
+              output_index: 1,
+              content_index: 0,
+              annotation_index: 0,
+              annotation: {
+                type: 'url_citation',
+                title: '北京气象',
+                url: 'https://weather.example.com/bj',
+                logo_url: '',
+                site_name: '气象网',
+                summary: 'HUGE_SUMMARY_PAYLOAD'.repeat(100),
+              },
+            },
+          ],
+          items: [
+            {
+              id: 'ws_1',
+              type: 'web_search_call',
+              status: 'completed',
+              action: { type: 'search', query: '北京今天天气' },
+            },
+            {
+              id: 'msg_1',
+              type: 'message',
+              role: 'assistant',
+              status: 'completed',
+              content: [
+                {
+                  type: 'output_text',
+                  text: '今天北京多云',
+                  annotations: [
+                    {
+                      type: 'url_citation',
+                      title: '北京气象',
+                      url: 'https://weather.example.com/bj',
+                      logo_url: '',
+                      site_name: '气象网',
+                      publish_time: '2026-12-11T08:00:00Z',
+                      summary: 'HUGE_SUMMARY_PAYLOAD'.repeat(100),
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return completedTextResponse('穿羽绒服');
+    };
+
+    const provider = new ArkProvider({ getApiKey: async () => 'ark-key' }, fetchPort);
+    await provider.listModels(new AbortController().signal);
+
+    // 1. Model with web_search enabled emits hosted_tool_done and strips bulky citation summary.
+    const searchModel = await provider.getModel({
+      model: 'model-with-search',
+      reasoningEffort: 'low',
+    });
+    const turn1Events = [];
+    for await (const event of searchModel.getStreamedResponse({
+      ...baseRequest,
+      modelSettings: { ...baseRequest.modelSettings, toolChoice: 'auto' },
+    })) {
+      turn1Events.push(event);
+    }
+
+    expect(sentBodies[0]?.tools).toEqual([
+      { type: 'web_search', max_keyword: ARK_WEB_SEARCH_MAX_KEYWORDS },
+    ]);
+    const activities = turn1Events
+      .filter((event) => event.type === 'model')
+      .map((event) => event.event);
+    expect(activities).toContainEqual({
+      type: 'hosted_tool_done',
+      index: 0,
+      item: {
+        type: 'hosted_tool_call',
+        id: 'ws_1',
+        name: 'web_search_call',
+        status: 'completed',
+        providerData: {
+          id: 'ws_1',
+          type: 'web_search_call',
+          action: { type: 'search', query: '北京今天天气' },
+        },
+      },
+    });
+    const annotationEvent = activities.find(
+      (event) =>
+        typeof event === 'object' &&
+        event !== null &&
+        'type' in event &&
+        event.type === 'response.output_text.annotation.added',
+    ) as { annotation?: Record<string, unknown> } | undefined;
+    expect(annotationEvent?.annotation).toEqual({
+      type: 'url_citation',
+      title: '北京气象',
+      url: 'https://weather.example.com/bj',
+      site_name: '气象网',
+    });
+
+    const turn1Done = turn1Events.find((event) => event.type === 'response_done');
+    expect(turn1Done?.type).toBe('response_done');
+    const turn1Output = turn1Done?.type === 'response_done' ? turn1Done.response.output : [];
+    const outputMessage = turn1Output.find((item) => item.type === 'message');
+    expect(outputMessage).toBeDefined();
+    expect(JSON.stringify(outputMessage)).not.toContain('HUGE_SUMMARY_PAYLOAD');
+    expect(JSON.stringify(outputMessage)).toContain('https://weather.example.com/bj');
+
+    // 2. Multi-turn replay passes Turn 1's hosted_tool_call and trimmed message back cleanly.
+    const turn2Input: AgentInputItem[] = [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '北京天气' }] },
+      ...turn1Output,
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '穿什么？' }] },
+    ];
+    for await (const event of searchModel.getStreamedResponse({
+      ...baseRequest,
+      input: turn2Input,
+      modelSettings: { ...baseRequest.modelSettings, toolChoice: 'auto' },
+    })) {
+      expect(event).toBeDefined();
+    }
+    expect(sentBodies[1]?.input).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'web_search_call',
+          id: 'ws_1',
+          status: 'completed',
+          action: { type: 'search', query: '北京今天天气' },
+        }),
+      ]),
+    );
+    expect(JSON.stringify(sentBodies[1]?.input)).not.toContain('HUGE_SUMMARY_PAYLOAD');
+
+    // 3. Suppressed when toolChoice is 'none', 'required', or forced to a specific function.
+    for (const suppressedChoice of ['none', 'required', 'browser.click'] as const) {
+      for await (const event of searchModel.getStreamedResponse({
+        ...baseRequest,
+        tools: [
+          {
+            type: 'function',
+            name: 'click',
+            namespace: 'browser',
+            namespaceDescription: 'Browser',
+            description: 'Click',
+            parameters: {
+              type: 'object',
+              properties: {},
+              required: [],
+              additionalProperties: false,
+            },
+            strict: true,
+          },
+        ],
+        modelSettings: { ...baseRequest.modelSettings, toolChoice: suppressedChoice },
+      })) {
+        expect(event).toBeDefined();
+      }
+      const lastTools = (sentBodies.at(-1)?.tools as Array<{ type: string }> | undefined) ?? [];
+      expect(lastTools.some((tool) => tool.type === 'web_search')).toBe(false);
+    }
+
+    // 4. Suppressed when catalog reports features.tools.web_search === false.
+    const noSearchModel = await provider.getModel({
+      model: 'model-without-search',
+      reasoningEffort: 'low',
+    });
+    for await (const event of noSearchModel.getStreamedResponse({
+      ...baseRequest,
+      modelSettings: { ...baseRequest.modelSettings, toolChoice: 'auto' },
+    })) {
+      expect(event).toBeDefined();
+    }
+    expect((sentBodies.at(-1)?.tools as unknown[] | undefined) ?? []).toEqual([]);
+  });
+
   it.each([
     [401, { error: { code: 'AuthenticationError', message: 'invalid api key sk-secret' } }, 'AUTH'],
     [403, { error: { code: 'AccessDenied', message: 'forbidden' } }, 'FORBIDDEN'],
@@ -591,8 +898,10 @@ describe('ArkProvider transport, streaming, catalog, and compaction', () => {
 
   it('compacts long histories using summary compaction and retries on context limit', async () => {
     let calls = 0;
-    const provider = new ArkProvider({ getApiKey: async () => 'ark-key' }, async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const provider = new ArkProvider({ getApiKey: async () => 'ark-key' }, async (_input, init) => {
       calls += 1;
+      sentBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
       if (calls === 1) {
         return new Response(
           JSON.stringify({
@@ -623,6 +932,9 @@ describe('ArkProvider transport, streaming, catalog, and compaction', () => {
       { ...baseRequest, input: history },
     );
     expect(calls).toBe(2);
+    expect(
+      sentBodies.every((body) => ((body.tools as unknown[] | undefined) ?? []).length === 0),
+    ).toBe(true);
     expect(compacted.usage).toEqual({
       inputTokens: 40,
       outputTokens: 15,

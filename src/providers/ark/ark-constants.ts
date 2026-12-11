@@ -5,6 +5,7 @@ export const ARK_REQUEST_TIMEOUT_MS = 90_000;
 export const ARK_CATALOG_TIMEOUT_MS = 20_000;
 export const ARK_CATALOG_TTL_MS = 300_000;
 export const ARK_DEFAULT_CONTEXT_WINDOW = 256_000;
+export const ARK_WEB_SEARCH_MAX_KEYWORDS = 3;
 
 const EXCLUDED_STATUS_PATTERN = /^(?:deprecated|offline|stopped|deleted)$/i;
 const CHAT_DOMAIN_PATTERN = /^(?:llm|vlm)$/i;
@@ -60,6 +61,12 @@ export interface ArkCatalogEntryInput {
               readonly supported?: boolean | undefined;
             }
           | undefined;
+        readonly tools?:
+          | {
+              readonly function_calling?: boolean | undefined;
+              readonly web_search?: boolean | undefined;
+            }
+          | undefined;
       }
     | undefined;
   readonly modalities?:
@@ -88,6 +95,7 @@ export interface ArkModelMetadata {
   readonly defaultReasoningEffort: string;
   readonly reasoningEfforts: readonly string[];
   readonly supportsReasoning: boolean;
+  readonly supportsWebSearch: boolean;
 }
 
 export function normalizeArkModelId(id: string): string {
@@ -119,6 +127,10 @@ export function arkContextWindow(entry: ArkCatalogEntryInput): number {
     entry.token_limits?.max_input_token_length ??
     ARK_DEFAULT_CONTEXT_WINDOW
   );
+}
+
+export function supportsArkWebSearch(entry: ArkCatalogEntryInput): boolean {
+  return entry.features?.tools?.web_search !== false;
 }
 
 export function reasoningProfileForArkModel(entry: ArkCatalogEntryInput): ArkReasoningProfile {

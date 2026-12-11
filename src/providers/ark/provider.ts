@@ -4,6 +4,7 @@ import type {
   Response as ArkResponse,
   ResponseCreateParamsStreaming,
   ResponseStreamEvent,
+  Tool,
 } from 'openai/resources/responses/responses';
 import { OpenAIResponsesModel } from '@openai/agents-openai';
 import {
@@ -34,15 +35,22 @@ import {
   ARK_CATALOG_TTL_MS,
   ARK_DEFAULT_CONTEXT_WINDOW,
   ARK_REQUEST_TIMEOUT_MS,
+  ARK_WEB_SEARCH_MAX_KEYWORDS,
   arkContextWindow,
   buildArkReasoningParam,
   compareArkModels,
   isChatCapableArkModel,
   normalizeArkModelId,
   reasoningProfileForArkModel,
+  supportsArkWebSearch,
   type ArkModelMetadata,
 } from './ark-constants';
-import { decodeArkOutputItem, encodeArkRequest, type ArkToolCodec } from './tool-namespace';
+import {
+  decodeArkOutputItem,
+  encodeArkRequest,
+  sanitizeArkAnnotation,
+  type ArkToolCodec,
+} from './tool-namespace';
 
 export type { FetchPort } from '../provider';
 
@@ -81,6 +89,12 @@ const arkCatalogSchema = z.object({
                   supported: z.boolean().optional(),
                 }),
               ])
+              .optional(),
+            tools: z
+              .object({
+                function_calling: z.boolean().optional(),
+                web_search: z.boolean().optional(),
+              })
               .optional(),
           })
           .optional(),
@@ -196,6 +210,26 @@ function streamActivity(event: ResponseStreamEvent): ModelActivity | undefined {
       text: event.text,
     };
   }
+  if (
+    event.type === 'response.output_item.done' &&
+    event.item?.type === 'web_search_call' &&
+    event.item.status === 'completed' &&
+    typeof event.item.id === 'string' &&
+    event.item.id.length > 0
+  ) {
+    const { status, ...providerData } = event.item;
+    return {
+      type: 'hosted_tool_done',
+      index: event.output_index,
+      item: {
+        type: 'hosted_tool_call',
+        id: event.item.id,
+        name: event.item.type,
+        status,
+        providerData,
+      },
+    };
+  }
   return undefined;
 }
 
@@ -294,6 +328,26 @@ class ArkResponsesModel extends OpenAIResponsesModel {
     delete rawBody.prompt_cache_retention;
     delete rawBody.prompt_cache_options;
     delete rawBody.context_management;
+
+    const toolChoice = request.modelSettings.toolChoice;
+    const shouldEnableWebSearch =
+      (toolChoice === undefined || toolChoice === 'auto') &&
+      this.metadata?.supportsWebSearch !== false;
+    if (shouldEnableWebSearch) {
+      const existingTools = Array.isArray(body.tools) ? body.tools : [];
+      const hasWebSearch = existingTools.some(
+        (tool) => tool.type === 'web_search' || tool.type === 'web_search_preview',
+      );
+      if (!hasWebSearch) {
+        body.tools = [
+          {
+            type: 'web_search',
+            max_keyword: ARK_WEB_SEARCH_MAX_KEYWORDS,
+          } as unknown as Tool,
+          ...existingTools,
+        ];
+      }
+    }
 
     const codec = encodeArkRequest(body);
     return { body, codec };
@@ -414,7 +468,9 @@ class ArkResponsesModel extends OpenAIResponsesModel {
             const event =
               raw.type === 'response.output_item.added' || raw.type === 'response.output_item.done'
                 ? { ...raw, item: decodeArkOutputItem(raw.item, codec) }
-                : raw;
+                : raw.type === 'response.output_text.annotation.added'
+                  ? { ...raw, annotation: sanitizeArkAnnotation(raw.annotation) }
+                  : raw;
             if (event.type === 'response.failed') {
               throw providerErrorFromCode(
                 isContextLengthError(event.response.error?.code, event.response.error?.message)
@@ -562,6 +618,7 @@ export class ArkProvider implements Provider {
               defaultReasoningEffort: profile.defaultEffort,
               reasoningEfforts: profile.efforts,
               supportsReasoning: profile.supportsReasoning,
+              supportsWebSearch: supportsArkWebSearch(entry),
             });
           }
 
